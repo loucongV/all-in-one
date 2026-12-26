@@ -29,7 +29,8 @@ pub use handoff::{
 pub use models::*;
 pub use remote::{
     BOT_PROJECT_ID, DEFAULT_ILINK_BASE_URL, QrMatrix, RemoteActivityEntry, RemoteConnectionState,
-    RemoteDirection, WeixinRemoteConfig, WeixinRemoteSnapshot, is_internal_project_id,
+    RemoteDirection, WeixinRemoteConfig, WeixinRemoteIndicator, WeixinRemoteSnapshot,
+    is_internal_project_id,
 };
 pub use service::{
     CommandOutcome, ExistingWorktreeInfo, PromptDelivery, PromptDispatchOutcome, PromptRequest,

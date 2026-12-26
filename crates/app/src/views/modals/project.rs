@@ -6,12 +6,19 @@ use gpui::{
 };
 use gpui_component::button::ButtonVariants as _;
 
-use super::{field_label, field_label_with_error, form_input, inline_error, modal_shadow};
+use super::{
+    field_label, field_label_with_error, form_input, inline_error, modal_footer, modal_shell,
+};
 use crate::app_view::{AioApp, ModalErrorField};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, BG_ACTIVE, BG_CANVAS,
-    BG_CARD, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, ModalSize,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon, tip,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_RED, BG_CANVAS, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG,
+    BORDER_SUBTLE, IconName, ModalSize, RADIUS_LG, RADIUS_MD, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, action_button, c, compact_button, icon, primary_button, text_caption,
+    text_micro, text_ui, tip,
+};
+use crate::ui::{
+    BadgeTone, badge, icon_action_trigger, icon_badge_box, path_picker_nav_capsule,
+    segmented_item, segmented_track, surface_card,
 };
 
 impl AioApp {
@@ -26,18 +33,60 @@ impl AioApp {
             Some("选择本地或 WSL 项目目录".to_string())
         };
 
-        div()
-            .w(px(ModalSize::Lg.width_px()))
-            .max_w_full()
-            .rounded_xl()
-            .bg(c(BG_PANEL))
-            .border_1()
-            .border_color(c(BORDER_STRONG))
-            .shadow(modal_shadow())
-            .flex()
-            .flex_col()
+        modal_shell(ModalSize::Lg.width_px())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(self.render_modal_header("添加项目", subtitle, "modal-close-add-proj", cx))
+            .child(
+                // Unified Vibrancy modal header
+                div()
+                    .h(px(52.0))
+                    .px_5()
+                    .rounded_t(px(RADIUS_LG - 1.0))
+                    .bg(c(BG_PANEL))
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2p5()
+                            .child(icon_badge_box(
+                                28.0,
+                                IconName::FolderOpen,
+                                14.0,
+                                ACCENT_BLUE,
+                            ))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(text_ui())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("添加项目"),
+                            )
+                            .when_some(subtitle, |row, sub| {
+                                row.child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(text_caption())
+                                        .text_color(c(TEXT_MUTED))
+                                        .child(sub),
+                                )
+                            }),
+                    )
+                    .child(
+                        icon_action_trigger("modal-close-add-proj", false)
+                            .tooltip(tip("关闭 (Esc)"))
+                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
+                            .child(icon(IconName::X, 14.0)),
+                    ),
+            )
             .child(
                 div()
                     .p_5()
@@ -61,15 +110,24 @@ impl AioApp {
                                 .gap_1p5()
                                 .child(field_label("执行环境", None, false))
                                 .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .gap_1p5()
-                                        .child(self.env_pill(ExecutionEnv::Local, &local_label, cx))
-                                        .children(self.wsl_distros.iter().cloned().map(|distro| {
-                                            let label = format!("WSL: {distro}");
-                                            self.env_pill(ExecutionEnv::Wsl { distro }, &label, cx)
-                                        })),
+                                    div().flex().child(
+                                        segmented_track()
+                                            .child(self.env_pill(
+                                                ExecutionEnv::Local,
+                                                &local_label,
+                                                cx,
+                                            ))
+                                            .children(self.wsl_distros.iter().cloned().map(
+                                                |distro| {
+                                                    let label = format!("WSL: {distro}");
+                                                    self.env_pill(
+                                                        ExecutionEnv::Wsl { distro },
+                                                        &label,
+                                                        cx,
+                                                    )
+                                                },
+                                            )),
+                                    ),
                                 ),
                         )
                     })
@@ -93,220 +151,148 @@ impl AioApp {
                                             .when_some(path_err.clone(), |d, err| {
                                                 d.child(
                                                     div()
-                                                        .text_size(crate::theme::text_caption())
+                                                        .text_size(text_caption())
                                                         .text_color(c(ACCENT_RED))
                                                         .child(err),
                                                 )
                                             }),
                                     )
-                                    .child(
-                                        // Clean borderless icon toolbar (Up / Home / Toggle hidden)
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_0p5()
-                                            .child(
-                                                div()
-                                                    .id("browse-parent-btn")
-                                                    .w(px(24.0))
-                                                    .h(px(24.0))
-                                                    .rounded_sm()
-                                                    .cursor_pointer()
-                                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                                    .tooltip(tip("返回上级目录"))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.browse_parent_dir(window, cx);
-                                                    }))
-                                                    .child(
-                                                        icon(IconName::ArrowUp, 13.0)
-                                                            .text_color(c(TEXT_SECONDARY)),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id("browse-home-btn")
-                                                    .w(px(24.0))
-                                                    .h(px(24.0))
-                                                    .rounded_sm()
-                                                    .cursor_pointer()
-                                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                                    .tooltip(tip("跳转到主目录"))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.browse_home_dir(window, cx);
-                                                    }))
-                                                    .child(
-                                                        icon(IconName::House, 13.0)
-                                                            .text_color(c(TEXT_SECONDARY)),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id("browse-toggle-hidden-btn")
-                                                    .w(px(24.0))
-                                                    .h(px(24.0))
-                                                    .rounded_sm()
-                                                    .bg(if self.show_hidden_dirs {
-                                                        c(BG_ACTIVE)
-                                                    } else {
-                                                        c(BG_PANEL)
-                                                    })
-                                                    .cursor_pointer()
-                                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                                    .tooltip(tip(if self.show_hidden_dirs {
-                                                        "隐藏 . 开头目录"
-                                                    } else {
-                                                        "显示隐藏目录"
-                                                    }))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.show_hidden_dirs =
-                                                            !this.show_hidden_dirs;
-                                                        this.refresh_project_browse_entries(cx);
-                                                        cx.notify();
-                                                    }))
-                                                    .child(
-                                                        icon(
-                                                            if self.show_hidden_dirs {
-                                                                IconName::Eye
-                                                            } else {
-                                                                IconName::EyeOff
-                                                            },
-                                                            13.0,
-                                                        )
-                                                        .text_color(if self.show_hidden_dirs {
-                                                            c(TEXT_PRIMARY)
-                                                        } else {
-                                                            c(TEXT_MUTED)
-                                                        }),
-                                                    ),
-                                            ),
-                                    ),
+                                    .child(path_picker_nav_capsule(
+                                        "browse",
+                                        cx.listener(|this, _, window, cx| {
+                                            this.browse_parent_dir(window, cx);
+                                        }),
+                                        cx.listener(|this, _, window, cx| {
+                                            this.browse_home_dir(window, cx);
+                                        }),
+                                        Some(crate::ui::PathPickerHiddenToggle {
+                                            show_hidden: self.show_hidden_dirs,
+                                            hide_tip: "隐藏 . 开头目录",
+                                            show_tip: "显示隐藏目录",
+                                            on_toggle: Box::new(cx.listener(|this, _, _, cx| {
+                                                this.show_hidden_dirs = !this.show_hidden_dirs;
+                                                this.refresh_project_browse_entries(cx);
+                                                cx.notify();
+                                            })),
+                                        }),
+                                    )),
                             )
                             .child(form_input(&self.project_path_input, path_err.is_some())),
                     )
                     .child(
-                        // Fixed-height directory picker
-                        div()
-                            .h(px(268.0))
-                            .id("folder-browser-scroll")
-                            .overflow_y_scroll()
-                            .rounded_lg()
-                            .bg(c(BG_CHROME))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .p_1p5()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .when(subdirs.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .flex_1()
-                                        .h(px(240.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
-                                        .text_color(c(TEXT_MUTED))
-                                        .child(if self.project_browse_loading {
-                                            "正在读取目录…"
+                        // Lifted surface_card directory picker with concentric scrollable rows
+                        surface_card().h(px(268.0)).child(
+                            div()
+                                .id("folder-browser-scroll")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .p_1p5()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .when(subdirs.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .flex_1()
+                                            .h(px(240.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(text_caption())
+                                            .text_color(c(TEXT_MUTED))
+                                            .child(if self.project_browse_loading {
+                                                "正在读取目录…"
+                                            } else {
+                                                "当前路径下无可进入的子目录"
+                                            }),
+                                    )
+                                })
+                                .children(subdirs.into_iter().enumerate().map(
+                                    |(i, (name, full_path, repo_kind))| {
+                                        let is_single = matches!(repo_kind, RepoKind::SingleGit);
+                                        let multi_count = match &repo_kind {
+                                            RepoKind::MultiRepo(list) => Some(list.len()),
+                                            _ => None,
+                                        };
+                                        let is_git_like = is_single || multi_count.is_some();
+                                        let icon_col = if is_single {
+                                            ACCENT_BLUE
+                                        } else if multi_count.is_some() {
+                                            ACCENT_AMBER
                                         } else {
-                                            "当前路径下无可进入的子目录"
-                                        }),
-                                )
-                            })
-                            .children(subdirs.into_iter().enumerate().map(
-                                |(i, (name, full_path, repo_kind))| {
-                                    let is_single = matches!(repo_kind, RepoKind::SingleGit);
-                                    let multi_count = match &repo_kind {
-                                        RepoKind::MultiRepo(list) => Some(list.len()),
-                                        _ => None,
-                                    };
-                                    let is_git_like = is_single || multi_count.is_some();
-                                    div()
-                                        .id(SharedString::from(format!("dir-entry-{i}")))
-                                        .h(px(30.0))
-                                        .px_2p5()
-                                        .rounded_md()
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(c(BG_CARD)))
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.set_browse_dir(full_path.clone(), window, cx);
-                                        }))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(
-                                                    icon(
-                                                        if is_git_like {
-                                                            IconName::FolderGit2
-                                                        } else {
-                                                            IconName::Folder
-                                                        },
-                                                        13.0,
+                                            TEXT_MUTED
+                                        };
+                                        div()
+                                            .id(SharedString::from(format!("dir-entry-{i}")))
+                                            .h(px(30.0))
+                                            .px_2p5()
+                                            .rounded(px(RADIUS_MD))
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(c(BG_HOVER)))
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.set_browse_dir(full_path.clone(), window, cx);
+                                            }))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(
+                                                        icon(
+                                                            if is_git_like {
+                                                                IconName::FolderGit2
+                                                            } else {
+                                                                IconName::Folder
+                                                            },
+                                                            13.5,
+                                                        )
+                                                        .flex_shrink_0()
+                                                        .text_color(c(icon_col)),
                                                     )
-                                                    .text_color(if is_git_like {
-                                                        c(TEXT_SECONDARY)
-                                                    } else {
-                                                        c(TEXT_MUTED)
-                                                    }),
+                                                    .child(
+                                                        div()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_size(text_caption())
+                                                            .text_color(c(TEXT_PRIMARY))
+                                                            .child(name),
+                                                    ),
+                                            )
+                                            .when(is_single, |d| {
+                                                d.child(
+                                                    badge("Git", BadgeTone::Blue)
+                                                        .h(px(20.0))
+                                                        .px_2()
+                                                        .text_size(text_micro()),
                                                 )
-                                                .child(
-                                                    div()
-                                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
-                                                        .text_color(c(TEXT_PRIMARY))
-                                                        .child(name),
-                                                ),
-                                        )
-                                        .when(is_single, |d| {
-                                            d.child(
-                                                div()
-                                                    .px_1p5()
-                                                    .py_0p5()
-                                                    .rounded_sm()
-                                                    .bg(c(ACCENT_BLUE_BG))
-                                                    .text_size(crate::theme::text_micro())
-                                                    .text_color(c(ACCENT_BLUE))
-                                                    .child("Git"),
-                                            )
-                                        })
-                                        .when_some(multi_count, |d, count| {
-                                            d.child(
-                                                div()
-                                                    .px_1p5()
-                                                    .py_0p5()
-                                                    .rounded_sm()
-                                                    .bg(c(ACCENT_AMBER_BG))
-                                                    .text_size(crate::theme::text_caption())
-                                                    .text_color(c(ACCENT_AMBER))
-                                                    .child(format!("多仓 · {count}")),
-                                            )
-                                        })
-                                },
-                            )),
+                                            })
+                                            .when_some(multi_count, |d, count| {
+                                                d.child(
+                                                    badge(
+                                                        format!("多仓 · {count}"),
+                                                        BadgeTone::Amber,
+                                                    )
+                                                    .h(px(20.0))
+                                                    .px_2()
+                                                    .text_size(text_micro()),
+                                                )
+                                            })
+                                    },
+                                )),
+                        ),
                     ),
             )
             .child(
-                div()
-                    .px_5()
-                    .py_3p5()
-                    .border_t_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
+                // Unified Vibrancy modal footer
+                modal_footer()
+                    .h(px(52.0))
                     .justify_between()
                     .gap_3()
                     .child(inline_error(general_err))
@@ -316,13 +302,16 @@ impl AioApp {
                             .items_center()
                             .gap_2()
                             .child(
-                                action_button("modal-cancel-add-proj")
+                                compact_button("modal-cancel-add-proj")
+                                    .h(px(30.0))
+                                    .px_4()
                                     .label("取消")
                                     .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
                             )
                             .child(
-                                action_button("modal-confirm-add-proj")
-                                    .primary()
+                                primary_button("modal-confirm-add-proj")
+                                    .h(px(30.0))
+                                    .px_4()
                                     .label("添加项目")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.confirm_add_project(window, cx);
@@ -339,36 +328,13 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let active = self.new_project_env == env;
-        div()
-            .id(SharedString::from(format!("env-pill-{label}")))
-            .h(px(30.0))
+        segmented_item(SharedString::from(format!("env-pill-{label}")), active)
+            .h(px(26.0))
             .px_3()
-            .rounded_md()
-            .cursor_pointer()
-            .bg(if active { c(BG_ACTIVE) } else { c(BG_CHROME) })
-            .border_1()
-            .border_color(if active {
-                c(TEXT_MUTED)
-            } else {
-                c(BORDER_SUBTLE)
-            })
-            .hover(|s| s.bg(c(BG_CARD)))
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
-            .text_color(if active {
-                c(TEXT_PRIMARY)
-            } else {
-                c(TEXT_SECONDARY)
-            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select_new_project_env(env.clone(), window, cx);
             }))
             .child(label.to_string())
-            .when(active, |d| {
-                d.child(icon(IconName::Check, 11.0).text_color(c(TEXT_SECONDARY)))
-            })
     }
 
 
@@ -380,16 +346,7 @@ impl AioApp {
     ) -> impl IntoElement {
         let err = self.field_error(ModalErrorField::RenameValue);
 
-        div()
-            .w(px(ModalSize::Sm.width_px()))
-            .max_w_full()
-            .rounded_xl()
-            .bg(c(BG_PANEL))
-            .border_1()
-            .border_color(c(BORDER_STRONG))
-            .shadow(modal_shadow())
-            .flex()
-            .flex_col()
+        modal_shell(ModalSize::Sm.width_px())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(self.render_modal_header(title, None, "modal-close-rename", cx))
             .child(
@@ -402,15 +359,7 @@ impl AioApp {
                     .child(form_input(&self.rename_input, err.is_some())),
             )
             .child(
-                div()
-                    .px_5()
-                    .py_3p5()
-                    .border_t_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap_2()
+                modal_footer()
                     .child(
                         action_button("modal-cancel-rename")
                             .label("取消")
@@ -440,16 +389,7 @@ impl AioApp {
         let sess_count = self.service.list_sessions(Some(project_id)).len();
         let pid = project_id.to_string();
 
-        div()
-            .w(px(ModalSize::Sm.width_px()))
-            .max_w_full()
-            .rounded_xl()
-            .bg(c(BG_PANEL))
-            .border_1()
-            .border_color(c(BORDER_STRONG))
-            .shadow(modal_shadow())
-            .flex()
-            .flex_col()
+        modal_shell(ModalSize::Sm.width_px())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(self.render_modal_header("移除项目", None, "modal-close-del-proj", cx))
             .child(
@@ -474,15 +414,7 @@ impl AioApp {
                     ),
             )
             .child(
-                div()
-                    .px_5()
-                    .py_3p5()
-                    .border_t_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap_2()
+                modal_footer()
                     .child(
                         action_button("modal-cancel-del-proj")
                             .label("取消")
@@ -515,16 +447,7 @@ impl AioApp {
         let sid = session_id.to_string();
         let cleanup_wt = self.delete_worktree_on_remove && shared_wt_count <= 1;
 
-        div()
-            .w(px(ModalSize::Sm.width_px()))
-            .max_w_full()
-            .rounded_xl()
-            .bg(c(BG_PANEL))
-            .border_1()
-            .border_color(c(BORDER_STRONG))
-            .shadow(modal_shadow())
-            .flex()
-            .flex_col()
+        modal_shell(ModalSize::Sm.width_px())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(self.render_modal_header("删除会话", None, "modal-close-del-sess", cx))
             .child(
@@ -634,15 +557,7 @@ impl AioApp {
                     }),
             )
             .child(
-                div()
-                    .px_5()
-                    .py_3p5()
-                    .border_t_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap_2()
+                modal_footer()
                     .child(
                         action_button("modal-cancel-del-sess")
                             .label("取消")

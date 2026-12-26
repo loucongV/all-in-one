@@ -6,19 +6,26 @@ use std::sync::Arc;
 
 use aio_db::ide_core::CancellationToken;
 use aio_db::ide_db::{DbColor, QueryResult, SortKey};
-use aio_db::{DbKernel, SqlRisk, classify_sql_risk, export};
-use gpui::{AppContext as _, ClipboardItem, Context, EntityInputHandler as _, Window};
+use aio_db::{DbKernel, SqlRisk, classify_sql_risk};
+use gpui::{App, AppContext as _, ClipboardItem, Context, EntityInputHandler as _, Window};
 use gpui_base::input::{EditorState, InputHighlighter, InputHighlighterFactory};
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::table::{ColumnSort, TableEvent, TableState};
+use gpui_component::table::{ColumnSort, TableDelegate as _, TableEvent, TableState};
 use uuid::Uuid;
 
 use super::grid::{RemoteSortHandler, SqlResultTableDelegate};
 use super::highlight::SqlInputHighlighter;
 use super::{
-    BottomPaneTab, ConsoleResultSet, HistoryDrawerState, ResultCopyFormat, SqlOverlay, SqlTab,
-    SqlTabKind, SqlWorkbenchView, extract_sql_table_hint, result_tab_title, sql_log_snippet,
+    BottomPaneTab, ConsoleResultSet, DataExtractor, HistoryDrawerState, ResultSetMeta, SqlOverlay,
+    SqlTab, SqlTabKind, SqlWorkbenchView, extract_sql_table_hint, result_tab_title,
+    sql_log_snippet,
 };
+
+struct ActiveResultTable {
+    table: gpui::Entity<TableState<SqlResultTableDelegate>>,
+    selected_cell: Option<(usize, usize)>,
+    table_hint: String,
+}
 
 impl SqlWorkbenchView {
     pub fn run_active_console(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -124,10 +131,11 @@ impl SqlWorkbenchView {
         cx: &mut Context<Self>,
     ) {
         let cancel = CancellationToken::new();
-        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+        let Some(seq) = self.tabs.iter_mut().find(|t| t.id == tab_id).map(|tab| {
             if let Some(prev) = &tab.cancel {
                 prev.cancel();
             }
+            tab.request_seq = tab.request_seq.wrapping_add(1);
             tab.running = true;
             tab.cancel = Some(cancel.clone());
             if let SqlTabKind::Console {
@@ -139,7 +147,10 @@ impl SqlWorkbenchView {
                 *last_error = None;
                 *last_message = Some(format!("正在执行 {} 条语句...", statements.len()));
             }
-        }
+            tab.request_seq
+        }) else {
+            return;
+        };
         cx.notify();
 
         let source_id = aio_db::ide_db::split_target(&target_id).0.to_owned();
@@ -195,6 +206,14 @@ impl SqlWorkbenchView {
                 .await;
 
             let _ = this.update_in(cx, |view, window, cx| {
+                // Ignore stale completions when a newer query was already launched on this tab.
+                if !view
+                    .tabs
+                    .iter()
+                    .any(|t| t.id == tab_id && t.request_seq == seq)
+                {
+                    return;
+                }
                 // Auto-reveal result panel when a query finishes.
                 if view.store.result_collapsed {
                     view.store.result_collapsed = false;
@@ -208,10 +227,12 @@ impl SqlWorkbenchView {
                             let result_id = Uuid::new_v4().to_string();
                             let table_hint = extract_sql_table_hint(&sql);
                             let title = result_tab_title(stmt_no, table_hint.as_deref());
-                            let delegate = SqlResultTableDelegate::from_result(&qr, 0, None);
+                            let meta = ResultSetMeta::from_result(&qr);
+                            let delegate = SqlResultTableDelegate::from_result(qr, 0, None, None);
                             let table = cx.new(|cx| {
                                 TableState::new(delegate, window, cx)
                                     .cell_selectable(true)
+                                    .row_header(false)
                                     .row_selectable(true)
                             });
                             let tid_sub = tab_id.clone();
@@ -246,15 +267,17 @@ impl SqlWorkbenchView {
                                     _ => {}
                                 },
                             );
+                            let table_obs = cx.observe(&table, |_, _, cx| cx.notify());
                             sets.push(ConsoleResultSet {
                                 id: result_id,
                                 title,
                                 table_hint,
                                 sql,
-                                result: qr,
+                                meta,
                                 table,
                                 selected_cell: None,
                                 _table_sub: table_sub,
+                                _table_obs: table_obs,
                             });
                         }
                         (sets, logs, first_error)
@@ -526,8 +549,10 @@ impl SqlWorkbenchView {
         let table = cx.new(|cx| {
             TableState::new(SqlResultTableDelegate::empty(), window, cx)
                 .cell_selectable(true)
+                .row_header(false)
                 .row_selectable(true)
         });
+        let sub_table_obs = cx.observe(&table, |_, _, cx| cx.notify());
         let sub_table = cx.subscribe(&table, move |this, _, ev: &TableEvent, cx| match ev {
             TableEvent::SelectCell(r, c) => {
                 if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tid_sel)
@@ -556,6 +581,7 @@ impl SqlWorkbenchView {
             source_id: Some(source_id.clone()),
             database: db_opt.clone(),
             running: false,
+            request_seq: 0,
             cancel: None,
             kind: SqlTabKind::TableData {
                 source_id,
@@ -567,11 +593,11 @@ impl SqlWorkbenchView {
                 offset: 0,
                 limit,
                 table,
-                last_result: None,
+                last_meta: None,
                 details: None,
                 last_error: None,
                 selected_cell: None,
-                _subs: vec![sub_filter, sub_table],
+                _subs: vec![sub_filter, sub_table, sub_table_obs],
             },
         });
         self.active_tab_id = Some(tab_id.clone());
@@ -618,6 +644,11 @@ impl SqlWorkbenchView {
         };
 
         let cancel = CancellationToken::new();
+        if let Some(prev) = &tab.cancel {
+            prev.cancel();
+        }
+        tab.request_seq = tab.request_seq.wrapping_add(1);
+        let seq = tab.request_seq;
         tab.running = true;
         tab.cancel = Some(cancel.clone());
         cx.notify();
@@ -629,6 +660,16 @@ impl SqlWorkbenchView {
         let weak_self = cx.entity().downgrade();
         let tid_sort = tab_id.clone();
 
+        let active_sort = sort.as_ref().map(|(column, ascending)| {
+            (
+                column.clone(),
+                if *ascending {
+                    ColumnSort::Ascending
+                } else {
+                    ColumnSort::Descending
+                },
+            )
+        });
         let sort_keys: Vec<SortKey> = sort
             .into_iter()
             .map(|(column, ascending)| SortKey {
@@ -661,11 +702,14 @@ impl SqlWorkbenchView {
                 let Some(tab) = view.tabs.iter_mut().find(|t| t.id == tab_id) else {
                     return;
                 };
+                if tab.request_seq != seq {
+                    return;
+                }
                 tab.running = false;
                 tab.cancel = None;
                 if let SqlTabKind::TableData {
                     table,
-                    last_result,
+                    last_meta,
                     details,
                     last_error,
                     selected_cell,
@@ -703,16 +747,21 @@ impl SqlWorkbenchView {
                                     });
                                 }
                             });
+                            let meta = ResultSetMeta::from_result(&page.result);
+                            let active_sort_ref = active_sort
+                                .as_ref()
+                                .map(|(col, dir)| (col.as_str(), *dir));
                             let delegate = SqlResultTableDelegate::from_result(
-                                &page.result,
+                                page.result,
                                 page.offset as usize,
                                 Some(remote_sort),
+                                active_sort_ref,
                             );
                             table.update(cx, |st, cx| {
                                 *st.delegate_mut() = delegate;
                                 st.refresh(cx);
                             });
-                            *last_result = Some(Box::new(page.result));
+                            *last_meta = Some(meta);
                             *details = Some(Box::new(page.details));
                         }
                         Ok(Err(err)) => {
@@ -801,6 +850,7 @@ impl SqlWorkbenchView {
                         source_id: Some(source_id),
                         database: (!database.is_empty()).then_some(database),
                         running: false,
+                        request_seq: 0,
                         cancel: None,
                         kind: SqlTabKind::Ddl { editor },
                     });
@@ -824,79 +874,285 @@ impl SqlWorkbenchView {
     // Copy & Export Helpers
     // -------------------------------------------------------------------------
 
-    pub fn copy_active_result(&mut self, fmt: ResultCopyFormat, cx: &mut Context<Self>) {
-        let Some(tab) = self.active_tab() else {
-            return;
-        };
-        let (result, table, selected_cell, table_hint) = match &tab.kind {
+    fn active_table_context(&self) -> Option<ActiveResultTable> {
+        let tab = self.active_tab()?;
+        match &tab.kind {
             SqlTabKind::Console {
                 result_sets,
                 bottom_tab,
                 ..
             } => {
                 let active_rs = match bottom_tab {
-                    BottomPaneTab::Result(ix) => result_sets.get(*ix).or_else(|| result_sets.first()),
-                    _ => result_sets.first(),
-                };
-                let Some(rs) = active_rs else {
-                    self.set_transient_notice("当前结果为空，无可复制内容", 3, cx);
-                    cx.notify();
-                    return;
-                };
-                (
-                    Some(&rs.result),
-                    &rs.table,
-                    rs.selected_cell,
-                    rs.table_hint.as_deref().unwrap_or("query_result"),
-                )
+                    BottomPaneTab::Result(ix) => {
+                        result_sets.get(*ix).or_else(|| result_sets.first())
+                    }
+                    _ => return None,
+                }?;
+                Some(ActiveResultTable {
+                    table: active_rs.table.clone(),
+                    selected_cell: active_rs.selected_cell,
+                    table_hint: active_rs
+                        .table_hint
+                        .clone()
+                        .unwrap_or_else(|| "query_result".to_owned()),
+                })
             }
             SqlTabKind::TableData {
-                last_result,
                 table,
                 selected_cell,
                 table_name,
                 ..
-            } => (
-                last_result.as_deref(),
-                table,
-                *selected_cell,
-                table_name.as_str(),
-            ),
-            SqlTabKind::Ddl { .. } | SqlTabKind::RedisBrowser(_) => return,
+            } => Some(ActiveResultTable {
+                table: table.clone(),
+                selected_cell: *selected_cell,
+                table_hint: table_name.clone(),
+            }),
+            SqlTabKind::Ddl { .. } | SqlTabKind::RedisBrowser(_) => None,
+        }
+    }
+
+    pub(super) fn is_active_table_focused(&self, window: &Window, cx: &App) -> bool {
+        use gpui::Focusable as _;
+        self.active_table_context().is_some_and(|ctx| {
+            ctx.table
+                .read(cx)
+                .focus_handle(cx)
+                .contains_focused(window, cx)
+        })
+    }
+
+    pub(super) fn set_data_extractor(
+        &mut self,
+        extractor: DataExtractor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui::Focusable as _;
+        self.data_extractor = extractor;
+        if let Some(ctx) = self.active_table_context() {
+            let handle = ctx.table.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn select_all_active_table_rows(&mut self, cx: &mut Context<Self>) {
+        let Some(ctx) = self.active_table_context() else {
+            return;
+        };
+        ctx.table.update(cx, |st, cx| {
+            st.delegate_mut().select_all_rows();
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub(super) fn clear_active_table_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(ctx) = self.active_table_context() else {
+            return false;
+        };
+        let had_selection = ctx.table.read(cx).delegate().selected_row_count() > 0;
+        if had_selection {
+            ctx.table.update(cx, |st, cx| {
+                st.delegate_mut().clear_row_selection();
+                cx.notify();
+            });
+            cx.notify();
+        }
+        had_selection
+    }
+
+    /// Copies the currently selected rows (or single focused cell) using the active
+    /// `DataExtractor`, triggered by `Ctrl+C / Cmd+C` on the result grid.
+    pub fn copy_active_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(ActiveResultTable {
+            table,
+            selected_cell,
+            table_hint,
+        }) = self.active_table_context()
+        else {
+            return;
+        };
+        let extractor = self.data_extractor;
+        let (selected_rows, row_mode, cell_value, total_rows) = {
+            let state = table.read(cx);
+            let delegate = state.delegate();
+            let rows = delegate.selected_row_indices();
+            let row_mode = delegate.is_row_selection_mode();
+            let cell_val = selected_cell.and_then(|(r, c)| delegate.cell_text(r, c));
+            (rows, row_mode, cell_val, delegate.rows_count(cx))
         };
 
-        let text = match fmt {
-            ResultCopyFormat::Cell => {
-                let Some((r, c)) = selected_cell else {
-                    self.set_transient_notice("请先点击结果集中的单元格", 3, cx);
-                    cx.notify();
-                    return;
-                };
-                table.read(cx).delegate().cell_text(r, c).unwrap_or_default()
-            }
-            ResultCopyFormat::RowTsv => {
-                let Some((r, _)) = selected_cell else {
-                    self.set_transient_notice("请先点击结果集中的一行", 3, cx);
-                    cx.notify();
-                    return;
-                };
-                table.read(cx).delegate().row_tsv(r).unwrap_or_default()
-            }
-            ResultCopyFormat::Csv => result.map(export::to_csv).unwrap_or_default(),
-            ResultCopyFormat::Json => result.map(export::to_json).unwrap_or_default(),
-            ResultCopyFormat::SqlInsert => result
-                .map(|r| export::to_sql_inserts(table_hint, r))
-                .unwrap_or_default(),
-        };
-
-        if text.is_empty() {
-            self.set_transient_notice("当前结果为空，无可复制内容", 3, cx);
+        if total_rows == 0 {
+            self.set_transient_notice("当前结果为空，无可复制内容", 2, cx);
             cx.notify();
             return;
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.set_transient_notice(fmt.copied_notice(), 3, cx);
-        cx.notify();
+
+        // Plain single-cell copy when default TSV is active and user only clicked one data cell.
+        if !row_mode
+            && selected_rows.len() <= 1
+            && extractor == DataExtractor::Tsv
+            && let Some((_, c)) = selected_cell
+            && c > 0
+            && let Some(text) = cell_value
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.set_transient_notice("已复制单元格内容", 2, cx);
+            cx.notify();
+            return;
+        }
+
+        let target_rows: Vec<usize> = if !selected_rows.is_empty() {
+            selected_rows
+        } else if let Some((r, _)) = selected_cell {
+            vec![r]
+        } else {
+            self.set_transient_notice("请先选择要复制的行或单元格", 2, cx);
+            cx.notify();
+            return;
+        };
+
+        let row_count = target_rows.len();
+        let snapshot = table
+            .read(cx)
+            .delegate()
+            .export_snapshot(Some(&target_rows));
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let formatted = runtime
+                .spawn_blocking(move || {
+                    let data = snapshot.into_query_result();
+                    extractor.format(&table_hint, &data)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                match formatted {
+                    Ok(text) if !text.is_empty() => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        view.set_transient_notice(
+                            format!("已复制 {row_count} 行（{}）", extractor.label()),
+                            2,
+                            cx,
+                        );
+                    }
+                    Ok(_) => {
+                        view.set_transient_notice("当前选中内容为空", 2, cx);
+                    }
+                    Err(err) => {
+                        view.set_notice(format!("复制结果失败：{err}"), true);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Exports the active result grid (selected rows when multi-row selection is active,
+    /// otherwise all loaded rows) to a local file using the active `DataExtractor`.
+    pub fn export_active_result_to_file(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ActiveResultTable {
+            table, table_hint, ..
+        }) = self.active_table_context()
+        else {
+            self.set_transient_notice("当前结果为空，无可导出内容", 2, cx);
+            cx.notify();
+            return;
+        };
+
+        let extractor = self.data_extractor;
+        let (snapshot, selected_scope) = {
+            let state = table.read(cx);
+            let delegate = state.delegate();
+            if delegate.is_row_selection_mode() {
+                let rows = delegate.selected_row_indices();
+                (delegate.export_snapshot(Some(&rows)), true)
+            } else {
+                (delegate.export_snapshot(None), false)
+            }
+        };
+
+        let row_count = snapshot.row_count();
+        if row_count == 0 {
+            self.set_transient_notice("当前结果为空，无可导出内容", 2, cx);
+            cx.notify();
+            return;
+        }
+
+        let sanitized: String = table_hint
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let stem = if sanitized.trim_matches('_').is_empty() {
+            "query_result"
+        } else {
+            sanitized.trim_matches('_')
+        };
+        let suggested = format!("{stem}.{}", extractor.file_extension());
+        let default_dir = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+
+        let prompt = cx.prompt_for_new_path(&default_dir, Some(&suggested));
+        let runtime = self.runtime.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(dest))) = prompt.await else {
+                return;
+            };
+            let dest_for_io = dest.clone();
+            let write_res = runtime
+                .spawn_blocking(move || -> std::io::Result<bool> {
+                    let data = snapshot.into_query_result();
+                    let content = extractor.format(&table_hint, &data);
+                    if content.is_empty() {
+                        return Ok(false);
+                    }
+                    std::fs::write(&dest_for_io, content.as_bytes())?;
+                    Ok(true)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                match write_res {
+                    Ok(Ok(true)) => {
+                        let fname = dest
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| dest.to_string_lossy().into_owned());
+                        let scope_label = if selected_scope { "选中 " } else { "" };
+                        view.set_transient_notice(
+                            format!(
+                                "已导出{scope_label}{row_count} 行（{}）到 {fname}",
+                                extractor.label()
+                            ),
+                            3,
+                            cx,
+                        );
+                    }
+                    Ok(Ok(false)) => {
+                        view.set_transient_notice("当前结果为空，无可导出内容", 2, cx);
+                    }
+                    Ok(Err(err)) => {
+                        view.set_notice(format!("导出文件失败：{err}"), true);
+                    }
+                    Err(err) => {
+                        view.set_notice(format!("导出任务异常：{err}"), true);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn insert_sql_into_console(

@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod app_view;
+mod charts;
 mod theme;
 mod ui;
 mod views;
@@ -67,6 +68,7 @@ fn main() -> anyhow::Result<()> {
 
             let installed = cx.text_system().all_font_names();
             let preferred_ui_font = [
+                "Inter",
                 "PingFang SC",
                 "Segoe UI Variable Text",
                 "Segoe UI",
@@ -112,11 +114,15 @@ fn main() -> anyhow::Result<()> {
             is_resizable: true,
             is_minimizable: true,
             app_id: Some(aio_platform::profile::app_namespace()),
-            // On Windows, `Transparent` forces DWM alpha-blended DirectComposition across the
-            // entire surface; on macOS, `Opaque` avoids compositing artifacts under the transparent
-            // titlebar while Linux keeps `Transparent` for client-side rounded corners.
-            window_background: if cfg!(any(target_os = "windows", target_os = "macos")) {
-                WindowBackgroundAppearance::Opaque
+            // Native desktop vibrancy backdrop: Windows 11 uses `MicaAltBackdrop` (safely
+            // ignored on Windows 10), macOS uses `Blurred`, and Linux keeps `Transparent` for
+            // client-side rounded corners. `AioApp` paints a single translucent `BG_SHELL`
+            // tint on top so wallpaper luminance softly bleeds into chrome & sidebars while
+            // the rounded inner workspace island (`BG_CANVAS`) stays razor-sharp and opaque.
+            window_background: if cfg!(target_os = "windows") {
+                WindowBackgroundAppearance::MicaAltBackdrop
+            } else if cfg!(target_os = "macos") {
+                WindowBackgroundAppearance::Blurred
             } else {
                 WindowBackgroundAppearance::Transparent
             },

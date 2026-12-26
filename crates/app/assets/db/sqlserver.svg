@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none">
+  <!-- Microsoft SQL Server database cylinder -->
+  <path d="M4.2 6.6v10.8c0 1.8 3.5 3.3 7.8 3.3s7.8-1.5 7.8-3.3V6.6H4.2Z" fill="#2589D8"/>
+  <ellipse cx="12" cy="6.6" rx="7.8" ry="3.2" fill="#63BEFF"/>
+  <!-- Mid cylinder band highlights -->
+  <path d="M4.2 11.4c0 1.8 3.5 3.2 7.8 3.2s7.8-1.4 7.8-3.2" stroke="#1869AE" stroke-width="1.2"/>
+  <path d="M4.2 15.2c0 1.7 3.5 3.1 7.8 3.1s7.8-1.4 7.8-3.1" stroke="#1869AE" stroke-width="1.2"/>
+  <!-- Signature crimson-red SQL Server corner accent badge -->
+  <path d="M13.5 13.8c2.6-.1 5-.9 6.3-2.1v5.7c0 1.5-2.6 2.8-6.3 3.2v-6.8Z" fill="#E84C3D"/>
+</svg>

@@ -1,6 +1,12 @@
 use super::*;
+use crate::ui::{
+    BadgeTone, control_inset_shadow, count_pill, icon_action_trigger, menu_danger_row,
+    menu_divider, menu_item_row, menu_label, menu_panel, search_filter_input, status_badge,
+    subtle_chip, surface_shadow,
+};
 
 const FAVORITE_WIDTH: f32 = 22.;
+const HOST_SUBBAR_HEIGHT: f32 = 44.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RowLayout {
@@ -21,28 +27,28 @@ impl RowLayout {
     }
 
     fn actions_width(self) -> f32 {
-        if self == Self::Wide { 108. } else { 52. }
+        if self == Self::Wide { 88. } else { 58. }
     }
 }
 
 impl HostsView {
-    fn reachable(&self, host: &Host) -> bool {
-        self.connected(host) || self.delay(host).is_some()
-    }
-    fn state(&self, h: &Host) -> (&'static str, u32) {
+    fn state(&self, h: &Host) -> (&'static str, BadgeTone, u32) {
         if self.connected(h) {
-            ("已连接", ACCENT_GREEN)
+            ("已连接", BadgeTone::Green, ACCENT_GREEN)
         } else if self.delay(h).is_some() {
-            ("可达", ACCENT_GREEN)
+            ("可达", BadgeTone::Green, ACCENT_GREEN)
+        } else if self.metrics_for(h).is_some_and(|m| m.data.is_some()) {
+            ("在线", BadgeTone::Green, ACCENT_GREEN)
         } else if self
             .result(h)
             .is_some_and(|p| matches!(p.result, Some(Err(_))))
+            || self.metrics_for(h).is_some_and(|m| m.error.is_some())
         {
-            ("不可达", ACCENT_RED)
-        } else if self.result(h).is_some() {
-            ("检测中", ACCENT_BLUE)
+            ("不可达", BadgeTone::Red, ACCENT_RED)
+        } else if self.result(h).is_some() || self.metrics_for(h).is_some_and(|m| m.loading) {
+            ("检测中", BadgeTone::Blue, ACCENT_BLUE)
         } else {
-            ("未检测", TEXT_MUTED)
+            ("未检测", BadgeTone::Neutral, TEXT_MUTED)
         }
     }
     fn filters(&self) -> Vec<(&'static str, Vec<Category>)> {
@@ -69,37 +75,55 @@ impl HostsView {
     }
 
     fn sidebar(&self, layout: SidebarLayout, cx: &mut Context<Self>) -> AnyElement {
-        let mut panel = layout
-            .panel()
-            .id("host-library")
-            .py_4()
-            .px_2()
-            .overflow_y_scroll();
+        let mut content = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .px_2p5()
+            .py_3()
+            .gap_4();
+
         for (heading, filters) in self.filters() {
-            panel = panel.child(
+            let is_library_section = matches!(filters.first(), Some(Category::All));
+            let active_ssh = self.active.len();
+            let mut section = div().w_full().flex().flex_col().gap_0p5().child(
                 row()
                     .flex_shrink_0()
+                    .h(px(26.))
                     .pl_2()
-                    .pr_1()
-                    .pb_1()
+                    .pr_1p5()
                     .justify_between()
-                    .child(muted(heading).text_size(crate::theme::text_caption()))
+                    .child(
+                        div()
+                            .text_size(crate::theme::text_caption())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c(TEXT_MUTED))
+                            .child(heading),
+                    )
+                    .when(is_library_section && active_ssh > 0, |d| {
+                        d.child(status_badge(format!("{active_ssh} SSH"), BadgeTone::Green))
+                    })
                     .when(matches!(filters.first(), Some(Category::Group(_))), |d| {
                         d.child(
-                            tool("add-group", IconName::Plus, "新建主机分组")
-                                .xsmall()
+                            icon_action_trigger("add-group", false)
+                                .w(px(22.))
+                                .h(px(22.))
+                                .tooltip(tip("新建主机分组"))
                                 .on_click(
                                     cx.listener(|this, _, w, cx| this.edit_group(None, w, cx)),
-                                ),
+                                )
+                                .child(icon(IconName::Plus, 13.)),
                         )
                     }),
             );
             if filters.is_empty() {
-                panel = panel.child(
-                    muted("在主机资料中添加标签")
+                section = section.child(
+                    div()
                         .px_2()
-                        .py_1()
-                        .text_size(crate::theme::text_caption()),
+                        .py_1p5()
+                        .text_size(crate::theme::text_caption())
+                        .text_color(c(TEXT_MUTED))
+                        .child("在主机资料中添加标签"),
                 );
             }
             for (i, filter) in filters.into_iter().enumerate() {
@@ -113,16 +137,21 @@ impl HostsView {
                     Category::Group(_) => IconName::Circle,
                     Category::Tag(_) => IconName::Hash,
                 };
-                panel = panel.child(
-                    row()
-                        .id((heading, i))
-                        .h(px(31.))
-                        .px_2()
+                section = section.child(
+                    crate::ui::sidebar_selectable_row((heading, i), active)
+                        .h(px(32.))
+                        .pl_3()
+                        .pr_2()
                         .flex_shrink_0()
-                        .rounded_md()
-                        .when(active, |d| d.bg(c(BG_ACTIVE)))
-                        .when(!active, |d| d.hover(|s| s.bg(c(BG_HOVER))))
-                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(crate::theme::text_ui())
+                        .font_weight(if active {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
                         .text_color(c(if active { TEXT_PRIMARY } else { TEXT_SECONDARY }))
                         .child(if matches!(filter, Category::Group(_)) {
                             div()
@@ -139,14 +168,14 @@ impl HostsView {
                                 .into_any_element()
                         } else {
                             icon(glyph, 14.)
-                                .text_color(c(if active { ACCENT_BLUE } else { TEXT_SECONDARY }))
+                                .text_color(c(if active { ACCENT_BLUE } else { TEXT_MUTED }))
                                 .into_any_element()
                         })
                         .child(div().flex_1().min_w_0().truncate().child(label.clone()))
                         .tooltip(move |window, cx| {
                             gpui_component::tooltip::Tooltip::new(label.clone()).build(window, cx)
                         })
-                        .child(muted(count.to_string()).text_size(crate::theme::text_caption()))
+                        .when(count > 0, |d| d.child(count_pill(count, active)))
                         .when(active, |d| match &filter {
                             Category::Group(name) if !name.is_empty() => {
                                 d.child(self.group_menu(name.clone(), cx))
@@ -158,75 +187,109 @@ impl HostsView {
                         })),
                 );
             }
-            panel = panel.child(div().h(px(22.)).flex_shrink_0());
+            content = content.child(section);
         }
-        panel.into_any_element()
-    }
 
-    pub(super) fn status_bar(&self, hosts: &[&Host]) -> Div {
-        let total = self.hosts.len();
-        let count = if hosts.len() == total {
-            format!("{total} 台主机")
-        } else {
-            format!("显示 {} / {total} 台主机", hosts.len())
-        };
-        row()
-            .h(px(STATUSBAR_HEIGHT))
-            .flex_shrink_0()
-            .bg(c(BG_CHROME))
-            .px_3()
-            .text_size(crate::theme::text_caption())
-            .text_color(c(TEXT_SECONDARY))
-            .child(dot(ACCENT_GREEN))
-            .child("本地主机库")
-            .child(count)
-            .when(!hosts.is_empty(), |d| {
-                let reachable = hosts.iter().filter(|h| self.reachable(h)).count();
-                d.child(muted("·")).child(format!("{reachable} 台可达"))
-            })
-            .child(div().mx_1().h(px(12.)).w(px(1.)).bg(c(BORDER_STRONG)))
-            .child(icon(IconName::Terminal, 13.))
-            .child(format!("{} 个 SSH 连接", self.active.len()))
-            .child(div().flex_1())
-            .child("OpenSSH")
+        layout
+            .panel()
+            .id("host-library")
+            .child(
+                div()
+                    .id("host-library-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(content),
+            )
+            .into_any_element()
     }
 
     fn category_picker(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
-        let filters = self.filters();
+        let filters: Vec<Category> = self
+            .filters()
+            .into_iter()
+            .flat_map(|(_, list)| list)
+            .collect();
         let current = self.category.clone();
-        tool("host-filter", IconName::PanelLeft, "主机分类")
+        let trigger = compact_button("host-filter")
+            .h(px(32.))
+            .icon(IconName::PanelLeft)
+            .tooltip(current.title())
             .when(!compact && current != Category::All, |button| {
-                button
-                    .child(div().max_w(px(104.)).truncate().child(current.title()))
-                    .tooltip(current.title())
-            })
-            .dropdown_menu(move |mut menu, _, _| {
-                for filter in filters.iter().flat_map(|(_, list)| list) {
-                    let view = view.clone();
-                    let filter = filter.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(filter.title())
-                            .checked(filter == current)
-                            .on_click(move |_, _, cx| {
-                                let _ = view
-                                    .update(cx, |this, cx| this.choose_filter(filter.clone(), cx));
-                            }),
-                    );
-                }
-                menu.max_h(px(360.)).scrollable(true)
+                button.child(div().max_w(px(104.)).truncate().child(current.title()))
+            });
+        Popover::new("host-filter-popover")
+            .anchor(Anchor::TopLeft)
+            .appearance(false)
+            .trigger(trigger)
+            .content(move |_, _, cx| {
+                let pop = cx.entity();
+                menu_panel().min_w(px(180.)).child(
+                    div()
+                        .id("host-filter-list")
+                        .max_h(px(340.))
+                        .overflow_y_scroll()
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .children(filters.iter().enumerate().map(|(i, filter)| {
+                                    let selected = *filter == current;
+                                    let view = view.clone();
+                                    let pop = pop.clone();
+                                    let filter = filter.clone();
+                                    menu_item_row(("host-filter-item", i), selected)
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(filter.title()),
+                                        )
+                                        .when(selected, |d| {
+                                            d.child(
+                                                icon(IconName::Check, 13.)
+                                                    .text_color(c(ACCENT_BLUE)),
+                                            )
+                                        })
+                                        .on_click(move |_, w, cx| {
+                                            pop.update(cx, |st, cx| st.dismiss(w, cx));
+                                            let _ = view.update(cx, |this, cx| {
+                                                this.choose_filter(filter.clone(), cx);
+                                            });
+                                        })
+                                })),
+                        ),
+                )
             })
             .into_any_element()
     }
 
-    fn toolbar(&self, available: f32, collapsed: bool, cx: &mut Context<Self>) -> Div {
+    fn toolbar(
+        &self,
+        available: f32,
+        collapsed: bool,
+        visible_count: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         row()
             .w_full()
+            .h(px(HOST_SUBBAR_HEIGHT))
+            .px_4()
             .flex_shrink_0()
+            .justify_between()
+            .gap_3()
+            .border_b_1()
+            .border_color(c(BORDER_SUBTLE))
             .child(
                 row()
                     .flex_1()
                     .min_w_0()
+                    .gap_2p5()
                     .when(collapsed, |d| {
                         d.child(self.category_picker(available < 540., cx))
                     })
@@ -234,13 +297,33 @@ impl HostsView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .max_w(px(350.))
-                            .child(form_input(&self.search, false)),
-                    ),
+                            .max_w(px(360.))
+                            .child(search_filter_input(
+                                "hosts-search-frame",
+                                "hosts-search-clear",
+                                &self.search,
+                                window,
+                                cx,
+                            )),
+                    )
+                    .when(available >= 560., |d| {
+                        d.child(
+                            subtle_chip()
+                                .child(self.category.title())
+                                .child(
+                                    div()
+                                        .font_family("JetBrains Mono")
+                                        .text_size(crate::theme::text_micro())
+                                        .text_color(c(TEXT_MUTED))
+                                        .child(visible_count.to_string()),
+                                ),
+                        )
+                    }),
             )
             .child(
-                action_button("add-host")
-                    .primary()
+                compact_button("add-host")
+                    .h(px(32.))
+                    .px_3()
                     .icon(IconName::Plus)
                     .label("新建主机")
                     .on_click(cx.listener(|this, _, w, cx| this.new_host(w, cx))),
@@ -293,6 +376,7 @@ impl HostsView {
         width: f32,
         sidebar: Option<SidebarLayout>,
         inspector: InspectorLayout,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let recent = self.category == Category::Recent;
@@ -301,11 +385,9 @@ impl HostsView {
         let available = stage_width - selected.map_or(0., |_| inspector.occupied_width());
         let layout = RowLayout::for_width(available);
         let compact = layout != RowLayout::Wide;
-        let mut body = column().flex_1().h_full().p_4().gap_3().child(self.toolbar(
-            available,
-            sidebar.is_none(),
-            cx,
-        ));
+        let mut body = column().flex_1().h_full().overflow_hidden().child(
+            self.toolbar(available, sidebar.is_none(), hosts.len(), window, cx),
+        );
         if hosts.is_empty() {
             let empty = self.hosts.is_empty();
             let empty_group = matches!(&self.category, Category::Group(name)
@@ -315,13 +397,21 @@ impl HostsView {
                     .flex_1()
                     .justify_center()
                     .items_center()
+                    .p_6()
                     .gap_3()
                     .child(
                         div()
-                            .rounded_xl()
-                            .p_3()
+                            .w(px(52.))
+                            .h(px(52.))
+                            .rounded(px(RADIUS_LG))
                             .bg(c(BG_PANEL))
-                            .child(icon(IconName::Server, 28.).text_color(c(TEXT_SECONDARY))),
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .shadow(surface_shadow())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(IconName::Server, 24.).text_color(c(TEXT_SECONDARY))),
                     )
                     .child(
                         title(if empty_group {
@@ -340,33 +430,58 @@ impl HostsView {
                     } else {
                         "尝试其他关键词或清除筛选条件。"
                     }))
+                    .when(empty || empty_group, |d| {
+                        d.child(
+                            primary_button("empty-add-host")
+                                .icon(IconName::Plus)
+                                .label("新建主机")
+                                .on_click(cx.listener(|this, _, w, cx| this.new_host(w, cx))),
+                        )
+                    })
                     .when(!empty && !empty_group, |d| {
                         d.child(
-                            action_button("clear-filters")
-                                .secondary()
+                            compact_button("clear-filters")
                                 .label("清除筛选")
                                 .on_click(cx.listener(|this, _, w, cx| this.reset(w, cx))),
                         )
                     }),
             );
         } else {
-            let mut list = column()
-                .id("host-list")
-                .flex_1()
-                .overflow_y_scroll()
+            let mut list_content = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .px_2p5()
+                .py_2()
                 .gap_1();
             body = body.child(
                 row()
+                    .text_size(crate::theme::text_micro())
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(c(TEXT_MUTED))
-                    .px_3()
-                    .h(gpui::rems(1.75))
+                    .px_5()
+                    .h(px(32.))
                     .flex_shrink_0()
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
                     .child(div().w(px(FAVORITE_WIDTH)).flex_shrink_0())
-                    .child(div().flex_1().min_w_0().whitespace_nowrap().truncate().child("名称"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child("名称"),
+                    )
                     .when(layout != RowLayout::Stacked, |d| {
-                        d.child(div().flex_1().min_w_0().whitespace_nowrap().truncate().child("地址"))
+                        d.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child("地址"),
+                        )
                     })
                     .when(!compact, |d| {
                         d.child(
@@ -380,7 +495,7 @@ impl HostsView {
                     })
                     .child(
                         div()
-                            .w(gpui::rems(6.25))
+                            .w(gpui::rems(6.75))
                             .flex_shrink_0()
                             .whitespace_nowrap()
                             .truncate()
@@ -421,7 +536,7 @@ impl HostsView {
                     let collapsed = self.group_expansion.is_collapsed(&first.group);
                     let selected_in_group =
                         section.iter().any(|host| Some(host.id) == self.selected);
-                    list = list.child(self.group_header(
+                    list_content = list_content.child(self.group_header(
                         &first.group,
                         n,
                         collapsed,
@@ -432,25 +547,39 @@ impl HostsView {
                         continue;
                     }
                 }
-                list = list.child(
+                list_content = list_content.child(
                     column()
                         .flex_shrink_0()
-                        .gap_0p5()
+                        .gap_1()
                         .children(section.iter().map(|h| self.entry(h, layout, cx))),
                 );
             }
-            body = body.child(list);
+            body = body.child(
+                div()
+                    .id("host-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(list_content),
+            );
         }
-        row()
+        div()
             .relative()
             .flex_1()
             .min_h_0()
-            .gap_0()
+            .w_full()
+            .flex()
+            .overflow_hidden()
             .when_some(sidebar, |d, layout| d.child(self.sidebar(layout, cx)))
             .child(
-                crate::ui::island_surface()
-                    .flex_row()
-                    .child(body)
+                crate::ui::stage_island_row(sidebar.is_some())
+                    .child(
+                        crate::ui::island_frame(BG_CANVAS)
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .child(body),
+                    )
                     .when_some(selected, |d, host| {
                         d.child(self.details(host, inspector, cx))
                     }),
@@ -500,12 +629,6 @@ impl HostsView {
             }))
     }
 
-    fn probe_host(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        if let Some(host) = self.hosts.iter().find(|host| host.id == id) {
-            self.probe(host.clone(), cx);
-        }
-    }
-
     fn host_actions(
         &self,
         id: Uuid,
@@ -514,11 +637,6 @@ impl HostsView {
     ) -> impl IntoElement + use<> {
         let compact = layout != RowLayout::Wide;
         let view = cx.entity().downgrade();
-        let button = |action: &str, icon, label| {
-            tool(SharedString::from(format!("{action}-{id}")), icon, label)
-                .xsmall()
-                .w(px(24.))
-        };
         row()
             .id(SharedString::from(format!("host-actions-{id}")))
             .gap_1()
@@ -526,74 +644,94 @@ impl HostsView {
             .w(px(layout.actions_width()))
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
-                button("connect", IconName::Terminal, "打开终端")
-                    .on_click(cx.listener(move |this, _, _, cx| this.connect(id, None, cx))),
+                icon_action_trigger(SharedString::from(format!("connect-{id}")), false)
+                    .w(px(26.))
+                    .h(px(26.))
+                    .tooltip(tip("打开终端"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.connect(id, None, cx)))
+                    .child(icon(IconName::Terminal, 14.)),
             )
             .when(!compact, |d| {
                 d.child(
-                    button("probe", IconName::Activity, "测试连接")
-                        .on_click(cx.listener(move |this, _, _, cx| this.probe_host(id, cx))),
-                )
-                .child(
-                    button("edit", IconName::Pencil, "编辑主机")
-                        .on_click(cx.listener(move |this, _, w, cx| this.edit(id, false, w, cx))),
+                    icon_action_trigger(SharedString::from(format!("edit-{id}")), false)
+                        .w(px(26.))
+                        .h(px(26.))
+                        .tooltip(tip("编辑主机"))
+                        .on_click(cx.listener(move |this, _, w, cx| this.edit(id, false, w, cx)))
+                        .child(icon(IconName::Pencil, 13.5)),
                 )
             })
             .child(
-                button("more", IconName::Ellipsis, "更多操作").dropdown_menu(
-                    move |mut menu, _, _| {
-                        if compact {
-                            let probe = view.clone();
-                            let edit = view.clone();
-                            menu = menu
-                                .item(
-                                    PopupMenuItem::new("测试连接")
-                                        .icon(IconName::Activity)
-                                        .on_click(move |_, _, cx| {
-                                            let _ = probe
-                                                .update(cx, |this, cx| this.probe_host(id, cx));
-                                        }),
+                Popover::new(SharedString::from(format!("host-more-pop-{id}")))
+                    .anchor(Anchor::TopRight)
+                    .appearance(false)
+                    .trigger(
+                        Button::new(SharedString::from(format!("more-{id}")))
+                            .xsmall()
+                            .ghost()
+                            .w(px(26.))
+                            .h(px(26.))
+                            .rounded(px(RADIUS_MD))
+                            .icon(IconName::Ellipsis)
+                            .tooltip("更多操作"),
+                    )
+                    .content(move |_, _, cx| {
+                        let pop = cx.entity();
+                        let edit_view = view.clone();
+                        let edit_pop = pop.clone();
+                        let dup_view = view.clone();
+                        let dup_pop = pop.clone();
+                        let del_view = view.clone();
+                        let del_pop = pop.clone();
+                        menu_panel()
+                            .min_w(px(152.))
+                            .when(compact, |m| {
+                                m.child(
+                                    menu_item_row(
+                                        SharedString::from(format!("host-menu-edit-{id}")),
+                                        false,
+                                    )
+                                    .child(menu_label(IconName::Pencil, TEXT_SECONDARY, "编辑主机"))
+                                    .on_click(move |_, w, cx| {
+                                        edit_pop.update(cx, |st, cx| st.dismiss(w, cx));
+                                        let _ = edit_view
+                                            .update(cx, |this, cx| this.edit(id, false, w, cx));
+                                    }),
                                 )
-                                .item(
-                                    PopupMenuItem::new("编辑主机")
-                                        .icon(IconName::Pencil)
-                                        .on_click(move |_, w, cx| {
-                                            let _ = edit
-                                                .update(cx, |this, cx| this.edit(id, false, w, cx));
-                                        }),
-                                );
-                        }
-                        let duplicate = view.clone();
-                        let delete = view.clone();
-                        menu.item(
-                            PopupMenuItem::new("复制主机")
-                                .icon(IconName::Copy)
+                            })
+                            .child(
+                                menu_item_row(
+                                    SharedString::from(format!("host-menu-dup-{id}")),
+                                    false,
+                                )
+                                .child(menu_label(IconName::Copy, TEXT_SECONDARY, "复制主机"))
                                 .on_click(move |_, w, cx| {
-                                    let _ =
-                                        duplicate.update(cx, |this, cx| this.edit(id, true, w, cx));
+                                    dup_pop.update(cx, |st, cx| st.dismiss(w, cx));
+                                    let _ = dup_view
+                                        .update(cx, |this, cx| this.edit(id, true, w, cx));
                                 }),
-                        )
-                        .separator()
-                        .item(
-                            PopupMenuItem::new("删除主机…")
-                                .icon(IconName::Trash)
-                                .on_click(move |_, _, cx| {
-                                    let _ = delete.update(cx, |this, cx| {
-                                        this.dialog = Some(Dialog::Delete(id));
-                                        this.error = None;
-                                        cx.notify();
-                                    });
-                                }),
-                        )
-                    },
-                ),
+                            )
+                            .child(menu_divider())
+                            .child(
+                                menu_danger_row(SharedString::from(format!("host-menu-del-{id}")))
+                                    .child(menu_label(IconName::Trash, ACCENT_RED, "删除主机"))
+                                    .on_click(move |_, w, cx| {
+                                        del_pop.update(cx, |st, cx| st.dismiss(w, cx));
+                                        let _ = del_view.update(cx, |this, cx| {
+                                            this.dialog = Some(Dialog::Delete(id));
+                                            this.error = None;
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                    }),
             )
     }
 
     fn entry(&self, h: &Host, layout: RowLayout, cx: &mut Context<Self>) -> AnyElement {
         let id = h.id;
         let selected = self.selected == Some(id);
-        let (state, color) = self.state(h);
+        let (state_text, tone, color) = self.state(h);
         let compact = layout != RowLayout::Wide;
         let label = if h.favorite { "取消收藏" } else { "收藏" };
         let favorite = Button::new(SharedString::from(format!("favorite-{id}")))
@@ -615,17 +753,26 @@ impl HostsView {
         let name = row()
             .min_w_0()
             .child(dot(color))
-            .child(title(h.name.clone()).truncate().min_w_0());
+            .child(
+                title(h.name.clone())
+                    .text_size(crate::theme::text_ui())
+                    .truncate()
+                    .min_w_0(),
+            );
         let delay = self
             .delay(h)
             .map(|d| format!("{} ms", d.as_millis()))
-            .unwrap_or_else(|| state.into());
+            .unwrap_or_else(|| state_text.into());
         let failure = self
             .result(h)
             .and_then(|probe| probe.result.as_ref()?.as_ref().err());
-        let status = muted(delay)
+        let status = div()
             .id(SharedString::from(format!("host-status-{id}")))
-            .text_size(crate::theme::text_caption())
+            .w(gpui::rems(6.75))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .child(status_badge(delay, tone))
             .when_some(failure, |label, error| {
                 let error = error.clone();
                 label.tooltip(move |window, cx| {
@@ -636,16 +783,28 @@ impl HostsView {
             .id(SharedString::from(format!("host-{id}")))
             .min_w_0()
             .flex()
-            .rounded_md()
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .border_color(gpui::transparent_black())
             .cursor_pointer()
-            .px_3()
-            .when(selected, |d| d.bg(c(ACCENT_BLUE_BG)))
-            .when(!selected, |d| {
-                d.bg(c(BG_PANEL)).hover(|s| s.bg(c(BG_HOVER)))
+            .px_2p5()
+            .when(selected, |d| {
+                d.bg(c(BG_ACTIVE))
+                    .border_color(c(BORDER_STRONG))
+                    .shadow(control_inset_shadow())
             })
+            .when(!selected, |d| d.hover(|s| s.bg(c(BG_HOVER))))
             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                let changed = this.selected != Some(id);
+                let uncollected = !this.metrics.contains_key(&id);
                 this.selected = Some(id);
                 this.error = None;
+                if changed || uncollected {
+                    this.maybe_auto_fetch_metrics(id, cx);
+                }
+                if changed {
+                    this.sync_metrics_poll_for_selection(cx);
+                }
                 if e.click_count() == 2 {
                     this.connect(id, None, cx);
                 }
@@ -653,7 +812,7 @@ impl HostsView {
             }))
             .items_center()
             .gap_2()
-            .h(px(49.))
+            .h(px(46.))
             .flex_shrink_0()
             .child(favorite)
             .child(
@@ -671,6 +830,7 @@ impl HostsView {
                     .when(layout == RowLayout::Stacked, |d| {
                         d.child(
                             muted(h.endpoint())
+                                .font_family("JetBrains Mono")
                                 .text_size(crate::theme::text_caption())
                                 .pl(px(14.))
                                 .truncate(),
@@ -678,19 +838,28 @@ impl HostsView {
                     }),
             )
             .when(layout != RowLayout::Stacked, |d| {
-                d.child(muted(h.endpoint()).flex_1().min_w_0().truncate())
+                d.child(
+                    muted(h.endpoint())
+                        .font_family("JetBrains Mono")
+                        .text_size(crate::theme::text_caption())
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                )
             })
             .when(!compact, |d| {
                 d.child(tag_list(h).w(gpui::rems(8.0)).flex_shrink_0())
             })
-            .child(status.w(gpui::rems(6.25)).flex_shrink_0().truncate())
+            .child(status)
             .when(!compact, |d| {
                 d.child(
-                    muted(last_used(h))
+                    div()
                         .w(gpui::rems(5.75))
                         .flex_shrink_0()
                         .truncate()
-                        .text_size(crate::theme::text_caption()),
+                        .text_size(crate::theme::text_caption())
+                        .text_color(c(TEXT_MUTED))
+                        .child(last_used(h)),
                 )
             })
             .child(self.host_actions(id, layout, cx))
@@ -698,81 +867,47 @@ impl HostsView {
     }
 
     fn details(&self, h: &Host, layout: InspectorLayout, cx: &mut Context<Self>) -> AnyElement {
-        let (state, color) = self.state(h);
-        let panel = layout
-            .panel()
-            .id("host-detail")
-            .rounded_r(px(crate::theme::RADIUS_LG - 1.0))
-            .bg(c(BG_PANEL))
-            .overflow_y_scroll()
-            .p_3()
-            .gap_3()
-            .child(row().child(title("主机详情")).child(div().flex_1()).child(
+        let header = row()
+            .h(px(HOST_SUBBAR_HEIGHT))
+            .px_4()
+            .flex_shrink_0()
+            .justify_between()
+            .border_b_1()
+            .border_color(c(BORDER_SUBTLE))
+            .child(
+                title("主机详情")
+                    .text_size(crate::theme::text_ui())
+                    .text_color(c(TEXT_PRIMARY)),
+            )
+            .child(
                 tool("hide-details", IconName::X, "关闭详情").on_click(cx.listener(
                     |this, _, _, cx| {
                         this.close_details(cx);
                     },
                 )),
-            ))
+            );
+
+        let body = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .p_3()
+            .gap_2p5()
+            .child(self.render_metrics_dashboard(h, layout.width, cx));
+
+        layout
+            .panel(BG_PANEL)
+            .id("host-detail")
+            .child(header)
             .child(
-                column()
-                    .items_center()
-                    .gap_2()
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .p_3()
-                            .rounded_xl()
-                            .bg(c(BG_ACTIVE))
-                            .child(icon(IconName::Server, 24.).text_color(c(TEXT_SECONDARY))),
-                    )
-                    .child(
-                        title(h.name.clone())
-                            .text_size(crate::theme::text_subtitle())
-                            .max_w_full()
-                            .truncate(),
-                    )
-                    .child(
-                        row()
-                            .child(dot(color))
-                            .child(muted(format!("{state} · {}", h.env.label()))),
-                    ),
+                div()
+                    .id("host-detail-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
             )
-            .child(muted("连接"))
-            .child(info(&[
-                ("地址", h.address.clone()),
-                ("端口", h.port.to_string()),
-                (
-                    "用户",
-                    if h.user.is_empty() {
-                        "当前用户".into()
-                    } else {
-                        h.user.clone()
-                    },
-                ),
-                ("认证", h.auth.label().into()),
-                ("上次连接", last_used(h)),
-            ]))
-            .child(muted("资料"))
-            .child(info(&[
-                ("主机分组", filters::group_label(&h.group).to_owned()),
-                ("备注", h.notes.clone()),
-            ]))
-            .child(muted("标签"))
-            .when(h.tags.is_empty(), |d| d.child(muted("暂无标签")))
-            .when(!h.tags.is_empty(), |d| {
-                d.child(row().flex_wrap().flex_shrink_0().gap_1p5().children(
-                    h.tags.iter().enumerate().map(|(i, tag)| {
-                        let tag = tag.clone();
-                        chip(tag.clone())
-                            .id(("detail-tag", i))
-                            .tooltip(move |window, cx| {
-                                gpui_component::tooltip::Tooltip::new(tag.clone()).build(window, cx)
-                            })
-                    }),
-                ))
-            });
-        panel.into_any_element()
+            .into_any_element()
     }
 
     pub(super) fn probe_label(&self, h: &Host) -> Div {
@@ -831,30 +966,4 @@ fn last_used(h: &Host) -> String {
         s @ 3600..86400 => format!("{} 小时前", s / 3600),
         s => format!("{} 天前", s / 86400),
     }
-}
-
-fn info(entries: &[(&'static str, String)]) -> Div {
-    column()
-        .bg(c(BG_CARD))
-        .rounded_md()
-        .px_3()
-        .flex_shrink_0()
-        .children(entries.iter().enumerate().map(|(i, (key, value))| {
-            row()
-                .min_h(px(33.))
-                .py_1()
-                .when(i > 0, |d| d.border_t_1().border_color(c(BORDER_STRONG)))
-                .child(muted(*key).w(px(54.)).flex_shrink_0())
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .text_right()
-                        .child(if value.is_empty() {
-                            "—".into()
-                        } else {
-                            value.clone()
-                        }),
-                )
-        }))
 }

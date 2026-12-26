@@ -4,9 +4,25 @@ use super::controls::{menu_item, tool};
 use super::*;
 use aio_terminal::{Color, CursorShape, Flags, Frame, NamedColor, Size};
 
-const SURFACE_PAD_LEFT: f32 = 22.0;
+const SURFACE_PAD_LEFT: f32 = 16.0;
 const SURFACE_PAD_RIGHT: f32 = 10.0;
 const SURFACE_PAD_Y: f32 = 8.0;
+
+/// Estimates initial PTY `cols × rows` from target container pixel dimensions before
+/// the first GPUI canvas paint has measured font metrics.
+pub(super) fn estimate_size_for_pixels(pane_w: f32, pane_h: f32, font_size_px: f32) -> Size {
+    let font_px = font_size_px.clamp(10.0, 32.0);
+    let cell_w = (font_px * 0.56).max(4.0);
+    let cell_h = (font_px * 1.42).round().max(8.0);
+    let grid_w = (pane_w - SURFACE_PAD_LEFT - SURFACE_PAD_RIGHT).max(cell_w * 12.0);
+    let grid_h = (pane_h - SURFACE_PAD_Y * 2.0).max(cell_h * 4.0);
+    Size {
+        cols: (grid_w / cell_w).floor().clamp(12., 1024.) as u16,
+        rows: (grid_h / cell_h).floor().clamp(4., 512.) as u16,
+        cell_width: cell_w.round() as u16,
+        cell_height: cell_h as u16,
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Geometry {
@@ -16,6 +32,24 @@ pub(super) struct Geometry {
 }
 
 impl Geometry {
+    /// Projects the target PTY dimensions for a newly opened or split pane so shells
+    /// start with accurate `cols × rows` from frame 0 instead of reflowing from `100×26`.
+    pub(super) fn projected_size(&self, split: Option<Axis>) -> Size {
+        let raw_w = f32::from(self.bounds.size.width);
+        let raw_h = f32::from(self.bounds.size.height);
+        let (target_w, target_h) = match split {
+            Some(Axis::Horizontal) => ((raw_w - 4.0) * 0.5, raw_h),
+            Some(Axis::Vertical) => (raw_w, (raw_h - 32.0) * 0.5),
+            None => (raw_w, raw_h),
+        };
+        Size {
+            cols: (target_w / self.width).floor().clamp(12., 1024.) as u16,
+            rows: (target_h / self.height).floor().clamp(4., 512.) as u16,
+            cell_width: self.width.round().max(4.) as u16,
+            cell_height: self.height.round().max(8.) as u16,
+        }
+    }
+
     fn cell(&self, position: Point<Pixels>) -> (usize, usize, bool) {
         let x = f32::from(position.x - self.bounds.left()) / self.width;
         let y = f32::from(position.y - self.bounds.top()) / self.height;
@@ -220,6 +254,13 @@ impl TerminalView {
                                 }
                             }),
                         )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, _, _, cx| {
+                                this.workspace.focus(id);
+                                cx.notify();
+                            }),
+                        )
                         .child(
                             div()
                                 .rounded_sm()
@@ -288,7 +329,6 @@ impl TerminalView {
             );
         }
         let selection_bubble = if active
-            && self.dock_launch.is_none()
             && self.dialog.is_none()
             && !self.searching
             && !self.selecting
@@ -460,7 +500,12 @@ impl TerminalView {
                         else {
                             return;
                         };
-                        if let Err(error) = term.resize(viewport) {
+                        let dragging = state.drag.is_some()
+                            || state.files.resize.is_some()
+                            || state
+                                .external_resizing
+                                .load(std::sync::atomic::Ordering::Relaxed);
+                        if let Err(error) = term.resize_coalesced(viewport, dragging) {
                             view.update(cx, |this, _| this.notice = Some(error.to_string()));
                             return;
                         }
@@ -474,7 +519,7 @@ impl TerminalView {
                             };
                             let dot = Bounds::new(
                                 point(
-                                    bounds.left() - px(14.),
+                                    bounds.left() - px(11.),
                                     bounds.top() + px((command.row as f32 + 0.5) * height - 3.),
                                 ),
                                 size(px(6.), px(6.)),
@@ -486,9 +531,19 @@ impl TerminalView {
                         } else {
                             String::new()
                         };
-                        let cursor = window.with_content_mask(Some(ContentMask { bounds }), |w| {
-                            geometry.paint(frame, (font, font_size), focused, &marked, w, cx)
-                        });
+                        // Allow a small right-side margin inside `SURFACE_PAD_RIGHT` so
+                        // Nerd Font / italic glyphs on the last column are never sliced in half.
+                        let mask_bounds = Bounds::new(
+                            bounds.origin,
+                            size(
+                                bounds.size.width + px(SURFACE_PAD_RIGHT),
+                                bounds.size.height,
+                            ),
+                        );
+                        let cursor =
+                            window.with_content_mask(Some(ContentMask { bounds: mask_bounds }), |w| {
+                                geometry.paint(frame, (font, font_size), focused, &marked, w, cx)
+                            });
                         view.update(cx, |this, _| {
                             this.bounds.insert(id, geometry);
                             if active {
@@ -502,10 +557,15 @@ impl TerminalView {
             // Floating selection bubble anchored directly at the selected terminal text (same UX as Code).
             .when_some(selection_bubble, |d, (pill_x, pill_y, line_count)| {
                 d.child(self.render_selection_quote_popover(id, pill_x, pill_y, line_count, cx))
-            })
+            });
+        // Attach the context menu on the entire pane (`body`, covering both pane header and
+        // terminal screen) and explicitly bind `id` on every action so right-clicking any
+        // split pane (even unfocused) always acts on that exact pane.
+        body.child(surface)
             .context_menu(move |menu, _, _| {
                 menu.item(
-                    menu_item(&weak, "引用到 AI 对话   Ctrl+L", |this, _, cx| {
+                    menu_item(&weak, "引用到 AI 对话   Ctrl+Shift+L", move |this, _, cx| {
+                        this.workspace.focus(id);
                         this.trigger_quote_selection_to_ai(cx);
                     })
                     .icon(IconName::Sparkles),
@@ -514,28 +574,49 @@ impl TerminalView {
                 .item(menu_item(
                     &weak,
                     "复制      Ctrl+Shift+C",
-                    |this, _, cx| this.copy(cx),
+                    move |this, _, cx| {
+                        this.workspace.focus(id);
+                        this.copy(cx);
+                    },
                 ))
                 .item(menu_item(
                     &weak,
                     "粘贴      Ctrl+Shift+V",
-                    |this, w, cx| this.paste_clipboard(w, cx),
+                    move |this, w, cx| {
+                        this.workspace.focus(id);
+                        this.paste_clipboard(w, cx);
+                    },
                 ))
                 .separator()
-                .item(menu_item(&weak, "搜索输出", |this, w, cx| {
-                    this.open_search(w, cx)
-                }))
-                .item(menu_item(&weak, "左右分屏", |this, w, cx| {
-                    this.duplicate(Some(Axis::Horizontal), w, cx)
-                }))
-                .item(menu_item(&weak, "上下分屏", |this, w, cx| {
-                    this.duplicate(Some(Axis::Vertical), w, cx)
-                }))
+                .item(menu_item(
+                    &weak,
+                    "搜索输出   Ctrl+Shift+F",
+                    move |this, w, cx| {
+                        this.workspace.focus(id);
+                        this.open_search(w, cx);
+                    },
+                ))
+                .item(menu_item(
+                    &weak,
+                    "左右分屏   Ctrl+Shift+D",
+                    move |this, w, cx| {
+                        this.workspace.focus(id);
+                        this.duplicate(Some(Axis::Horizontal), w, cx);
+                    },
+                ))
+                .item(menu_item(
+                    &weak,
+                    "上下分屏   Ctrl+Shift+E",
+                    move |this, w, cx| {
+                        this.workspace.focus(id);
+                        this.duplicate(Some(Axis::Vertical), w, cx);
+                    },
+                ))
                 .item(menu_item(&weak, "关闭面板", move |this, w, cx| {
                     this.close_panes(vec![id], w, cx)
                 }))
-            });
-        body.child(surface).into_any_element()
+            })
+            .into_any_element()
     }
 }
 
@@ -699,7 +780,8 @@ impl Geometry {
                     // and ignores in-memory fonts registered via `add_fonts`. Route Nerd Font
                     // Private-Use glyphs directly to our bundled `Symbols Nerd Font Mono` face so
                     // Starship / Powerlevel10k / Oh-My-Posh prompts render cleanly on Windows.
-                    let font = if is_nerd_font_symbol(text_str) {
+                    let is_symbol = is_nerd_font_symbol(text_str);
+                    let font = if is_symbol {
                         gpui::font(super::settings::SYMBOL_FONT)
                     } else {
                         let mut font = base.clone();
@@ -724,9 +806,14 @@ impl Geometry {
                         underline: None,
                         strikethrough: None,
                     };
+                    let shaped_size = if is_symbol {
+                        px((f32::from(font_size) * 0.88).max(9.0))
+                    } else {
+                        font_size
+                    };
                     window.text_system().shape_line(
                         SharedString::from(text_str.to_owned()),
-                        font_size,
+                        shaped_size,
                         &[run],
                         None,
                     )
@@ -778,14 +865,17 @@ fn color(color: Color) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::compute_selection_bubble_position;
+    use super::{
+        Axis, Bounds, Geometry, SURFACE_PAD_LEFT, SURFACE_PAD_RIGHT,
+        compute_selection_bubble_position, point, px, size,
+    };
 
     #[test]
     fn selection_bubble_anchors_above_selection_and_flips_below_near_top_edge() {
         // Middle of terminal (row 5, col 4): places directly above row 5.
         let (x_mid, y_mid) =
             compute_selection_bubble_position(4, 5, 6, 8.0, 20.0, 800.0, 400.0).unwrap();
-        assert_eq!(x_mid, 22.0 + 32.0);
+        assert_eq!(x_mid, SURFACE_PAD_LEFT + 32.0);
         // sel_top = 8 + 5*20 = 108; y = 108 - 28 - 6 = 74.
         assert_eq!(y_mid, 74.0);
 
@@ -798,6 +888,23 @@ mod tests {
         // Near right edge: clamps cleanly inside surface width.
         let (x_right, _) =
             compute_selection_bubble_position(95, 5, 5, 8.0, 20.0, 800.0, 400.0).unwrap();
-        assert_eq!(x_right, 832.0 - 132.0 - 10.0);
+        assert_eq!(x_right, 800.0 + SURFACE_PAD_LEFT + SURFACE_PAD_RIGHT - 132.0 - 10.0);
+    }
+
+    #[test]
+    fn projected_size_halves_relevant_dimension_for_splits() {
+        let geom = Geometry {
+            bounds: Bounds::new(point(px(0.), px(0.)), size(px(804.), px(432.))),
+            width: 8.0,
+            height: 20.0,
+        };
+        let full = geom.projected_size(None);
+        assert_eq!((full.cols, full.rows), (100, 21));
+
+        let horiz = geom.projected_size(Some(Axis::Horizontal));
+        assert_eq!((horiz.cols, horiz.rows), (50, 21));
+
+        let vert = geom.projected_size(Some(Axis::Vertical));
+        assert_eq!((vert.cols, vert.rows), (100, 10));
     }
 }

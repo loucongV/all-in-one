@@ -187,7 +187,10 @@ pub struct WorkbenchService {
     pub(crate) persistence: persistence::SessionPersistence,
     connecting: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     in_flight_turns: std::sync::Mutex<HashMap<String, usize>>,
+    cancel_requested_at: std::sync::Mutex<HashMap<String, std::time::Instant>>,
     pending_handoff_switches: std::sync::Mutex<HashMap<String, AgentKind>>,
+    /// Coalesced background `ui_prefs` writer state: `(latest_pending_prefs, worker_in_flight)`.
+    ui_prefs_save: std::sync::Mutex<(Option<UiPrefs>, bool)>,
 }
 
 impl WorkbenchService {
@@ -281,7 +284,9 @@ impl WorkbenchService {
             persistence: persistence::SessionPersistence::new(initial_revisions),
             connecting: Default::default(),
             in_flight_turns: Default::default(),
+            cancel_requested_at: Default::default(),
             pending_handoff_switches: Default::default(),
+            ui_prefs_save: std::sync::Mutex::new((None, false)),
         });
         if !is_in_memory {
             service.start_quota_poller();
@@ -314,11 +319,40 @@ impl WorkbenchService {
         }
     }
 
-    /// Persists UI preferences off the UI thread so resizing or session switching never blocks GPUI.
+    /// Persists UI preferences off the UI thread with single-worker coalescing so rapid
+    /// resizing or tab switching never causes out-of-order concurrent SQLite overwrites.
     pub fn spawn_save_ui_prefs(self: &Arc<Self>, prefs: UiPrefs) {
+        let should_spawn = {
+            let mut state = self.ui_prefs_save.lock().unwrap_or_else(|e| e.into_inner());
+            state.0 = Some(prefs);
+            if state.1 {
+                false
+            } else {
+                state.1 = true;
+                true
+            }
+        };
+        if !should_spawn {
+            return;
+        }
         let this = Arc::clone(self);
         self.runtime.spawn_blocking(move || {
-            this.save_ui_prefs(&prefs);
+            loop {
+                let next = {
+                    let mut state = this.ui_prefs_save.lock().unwrap_or_else(|e| e.into_inner());
+                    match state.0.take() {
+                        Some(p) => Some(p),
+                        None => {
+                            state.1 = false;
+                            None
+                        }
+                    }
+                };
+                match next {
+                    Some(p) => this.save_ui_prefs(&p),
+                    None => break,
+                }
+            }
         });
     }
 
@@ -1562,6 +1596,7 @@ impl WorkbenchService {
 
         // Immediately record the user's visible message and enter Running state so the UI
         // responds instantaneously even when an uncached long `@会话` triggers AI distillation.
+        self.cancel_requested_at.lock().unwrap().remove(session_id);
         self.mutate_session(session_id, |s| {
             s.record.status = SessionStatus::Running;
             s.record.last_error = None;
@@ -1667,12 +1702,72 @@ impl WorkbenchService {
         Ok(())
     }
 
+    /// Gracefully requests cancellation of the active turn.
+    /// - If no live Agent connection exists (orphaned `Running` state), resets immediately.
+    /// - If a graceful cancel was already requested >=1.5s ago and the Agent is still stuck
+    ///   (e.g. a wedged child command blocking `session/prompt`), force-disconnects cleanly so
+    ///   the session and queued prompts recover without restarting AIO.
     pub fn cancel_turn(&self, session_id: &str) -> Result<()> {
-        let guard = self.live.read().expect("live lock");
-        let Some(live) = guard.get(session_id) else {
+        const FORCE_DISCONNECT_AFTER: std::time::Duration = std::time::Duration::from_millis(1500);
+        let live_target = {
+            let guard = self.live.read().expect("live lock");
+            guard
+                .get(session_id)
+                .map(|live| (Arc::clone(&live.client), live.native_session_id.clone()))
+        };
+        let Some((client, native_id)) = live_target else {
+            self.in_flight_turns.lock().unwrap().remove(session_id);
+            self.cancel_requested_at.lock().unwrap().remove(session_id);
+            let mut reset = false;
+            self.mutate_session(session_id, |s| {
+                if matches!(
+                    s.record.status,
+                    SessionStatus::Running
+                        | SessionStatus::Connecting
+                        | SessionStatus::WaitingPermission
+                ) {
+                    s.record.status = SessionStatus::Interrupted;
+                    s.pending_permissions.clear();
+                    s.push_timeline(TimelineItem::SystemNotice {
+                        level: NoticeLevel::Warning,
+                        message: "当前会话无活动进程，已重置状态，可直接继续发送。".to_string(),
+                    });
+                    reset = true;
+                }
+            });
+            if reset {
+                self.persist_session(session_id);
+            }
             return Ok(());
         };
-        live.client.cancel(&live.native_session_id)
+
+        let should_force_disconnect = {
+            let mut cancels = self.cancel_requested_at.lock().unwrap();
+            let now = std::time::Instant::now();
+            match cancels.get(session_id).copied() {
+                Some(first) if now.duration_since(first) >= FORCE_DISCONNECT_AFTER => true,
+                Some(_) => false,
+                None => {
+                    cancels.insert(session_id.to_owned(), now);
+                    false
+                }
+            }
+        };
+
+        if should_force_disconnect {
+            self.disconnect_session(session_id)?;
+            self.mutate_session(session_id, |s| {
+                s.push_timeline(TimelineItem::SystemNotice {
+                    level: NoticeLevel::Warning,
+                    message: "Agent 未响应取消请求，已强制断开当前连接；发送新消息将自动续接会话。"
+                        .to_string(),
+                });
+            });
+            self.persist_session(session_id);
+            return Ok(());
+        }
+
+        client.cancel(&native_id)
     }
 
     pub fn respond_permission(
@@ -1764,6 +1859,7 @@ impl WorkbenchService {
 
     pub fn disconnect_session(&self, session_id: &str) -> Result<()> {
         self.in_flight_turns.lock().unwrap().remove(session_id);
+        self.cancel_requested_at.lock().unwrap().remove(session_id);
         let live = self.live.write().expect("live lock").remove(session_id);
         if let Some(live) = live {
             self.runtime.spawn(async move {
@@ -1817,6 +1913,7 @@ impl WorkbenchService {
     fn evict_session_state(&self, session_id: &str) {
         self.connecting.lock().unwrap().remove(session_id);
         self.in_flight_turns.lock().unwrap().remove(session_id);
+        self.cancel_requested_at.lock().unwrap().remove(session_id);
         self.pending_handoff_switches
             .lock()
             .unwrap()
@@ -1838,6 +1935,7 @@ impl WorkbenchService {
     pub fn shutdown_all(&self) {
         self.remote.shutdown();
         self.in_flight_turns.lock().unwrap().clear();
+        self.cancel_requested_at.lock().unwrap().clear();
         let all: Vec<LiveSession> = self
             .live
             .write()
@@ -1965,6 +2063,7 @@ impl WorkbenchService {
         settlement: TurnSettlement,
     ) -> Option<QueuedPrompt> {
         self.in_flight_turns.lock().unwrap().remove(session_id);
+        self.cancel_requested_at.lock().unwrap().remove(session_id);
         match settlement {
             TurnSettlement::Completed
             | TurnSettlement::Compacted
@@ -2956,5 +3055,33 @@ mod tests {
             .expect("reused session");
         assert_eq!(reused.cwd, "/tmp/demo-wt");
         assert_eq!(reused.worktree_branch.as_deref(), Some("feat/demo"));
+    }
+
+    #[tokio::test]
+    async fn cancel_turn_recovers_orphaned_running_session_and_clears_in_flight() {
+        let db = Database::open_in_memory().expect("db");
+        let svc =
+            WorkbenchService::new(db, tokio::runtime::Handle::current(), registry()).expect("svc");
+        let project = svc
+            .add_project("demo".into(), "/tmp/demo".into(), ExecutionEnv::Local)
+            .expect("project");
+        let session = svc
+            .create_session(&project.id, AgentKind::Agy, Some("orphaned".into()), false, None, Vec::new())
+            .await
+            .expect("session");
+
+        svc.mutate_session(&session.id, |s| {
+            s.record.status = SessionStatus::Running;
+        });
+        svc.in_flight_turns
+            .lock()
+            .unwrap()
+            .insert(session.id.clone(), 1);
+
+        svc.cancel_turn(&session.id).expect("cancel_turn");
+
+        let snap = svc.session_snapshot(&session.id).expect("snapshot");
+        assert_eq!(snap.record.status, SessionStatus::Interrupted);
+        assert!(!svc.in_flight_turns.lock().unwrap().contains_key(&session.id));
     }
 }

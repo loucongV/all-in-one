@@ -49,7 +49,7 @@ pub fn new_markdown_editor_state(
 }
 
 /// Compact 3-way view-mode switcher (`编辑` / `分屏` / `预览`) meant to sit inline inside
-/// a document's top `38px` sub-toolbar.
+/// a document's top `38px` sub-toolbar, pixel-aligned (`28px`, `RADIUS_MD`) with toolbar buttons.
 pub fn render_markdown_mode_switcher<V: 'static>(
     id_prefix: &'static str,
     mode: MarkdownEditorMode,
@@ -62,25 +62,23 @@ pub fn render_markdown_mode_switcher<V: 'static>(
                     target: MarkdownEditorMode| {
         let active = mode == target;
         let handler = on_mode_change.clone();
-        crate::ui::segmented_item(
+        crate::ui::toolbar_group_item(
             SharedString::from(format!("{id_prefix}-{suffix}")),
             active,
         )
         .w(px(26.0))
-        .h(px(22.0))
-        .px_0()
         .tooltip(tip(tooltip_text))
         .on_click(cx.listener(move |this, _, _, cx| {
             handler(this, target, cx);
         }))
-        .child(icon(ic, 13.0).text_color(if active {
+        .child(icon(ic, 13.5).text_color(if active {
             c(TEXT_PRIMARY)
         } else {
             c(TEXT_MUTED)
         }))
     };
 
-    crate::ui::segmented_track()
+    crate::ui::toolbar_group()
         .child(mode_btn(
             "mode-edit",
             IconName::Pencil,
@@ -170,8 +168,7 @@ pub fn render_markdown_code_canvas<V: 'static>(
                             .line_height(crate::theme::lh_body())
                             .text_color(c(crate::theme::TEXT_PRIMARY))
                             .child(
-                                TextView::new(&tv_state)
-                                    .style(crate::theme::markdown_prose_style())
+                                crate::theme::apply_prose_text_view(TextView::new(&tv_state))
                                     .selectable(true),
                             )
                             .into_any_element()

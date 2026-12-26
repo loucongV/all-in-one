@@ -3,6 +3,7 @@ mod editor;
 mod filters;
 mod groups;
 mod library;
+mod metrics_panel;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -19,7 +20,7 @@ use gpui_component::{
     Sizable,
     button::{Button, ButtonVariants},
     input::{InputEvent, InputState},
-    menu::{DropdownMenu, PopupMenuItem},
+    popover::Popover,
 };
 use uuid::Uuid;
 
@@ -45,6 +46,22 @@ struct Probe {
     result: Option<Result<Duration, String>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum ProcessSort {
+    #[default]
+    Cpu,
+    Memory,
+}
+
+pub(super) struct MetricsState {
+    pub host: Host,
+    pub loading: bool,
+    pub data: Option<ssh::metrics::HostMetrics>,
+    pub cpu_history: Vec<f32>,
+    pub error: Option<String>,
+    pub permanent_failure: bool,
+}
+
 enum Dialog {
     Edit(Box<Editor>),
     Delete(Uuid),
@@ -59,6 +76,9 @@ pub struct HostsView {
     load_error: Option<String>,
     active: HashMap<PaneId, Host>,
     probes: HashMap<Uuid, Probe>,
+    metrics: HashMap<Uuid, MetricsState>,
+    metrics_poll_generation: u64,
+    metrics_proc_sort: ProcessSort,
     category: Category,
     selected: Option<Uuid>,
     search: Entity<InputState>,
@@ -101,6 +121,9 @@ impl HostsView {
             load_error,
             active: HashMap::new(),
             probes: HashMap::new(),
+            metrics: HashMap::new(),
+            metrics_poll_generation: 0,
+            metrics_proc_sort: ProcessSort::Cpu,
             category: Category::All,
             search,
             _search_input: sub,
@@ -237,6 +260,150 @@ impl HostsView {
         cx.notify();
     }
 
+    pub(super) fn metrics_for(&self, h: &Host) -> Option<&MetricsState> {
+        self.metrics.get(&h.id).filter(|m| m.host.same_login(h))
+    }
+
+    pub(super) fn refresh_host_metrics(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if let Some(host) = self.hosts.iter().find(|h| h.id == id).cloned() {
+            self.fetch_metrics(host, cx);
+        }
+    }
+
+    pub(super) fn maybe_auto_fetch_metrics(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let Some(host) = self.hosts.iter().find(|h| h.id == id).cloned() else {
+            return;
+        };
+        if !host.can_collect_metrics_silently() {
+            return;
+        }
+        let now = chrono::Utc::now().timestamp();
+        let is_fresh = self.metrics_for(&host).is_some_and(|m| {
+            m.loading
+                || m.data
+                    .as_ref()
+                    .is_some_and(|d| now.saturating_sub(d.collected_at_epoch) < 30)
+        });
+        if !is_fresh {
+            self.fetch_metrics(host, cx);
+        }
+    }
+
+    pub(super) fn fetch_metrics(&mut self, host: Host, cx: &mut Context<Self>) {
+        let id = host.id;
+        if self.metrics_for(&host).is_some_and(|m| m.loading) {
+            return;
+        }
+        let (existing_data, existing_history) = self
+            .metrics
+            .get(&id)
+            .filter(|m| m.host.same_login(&host))
+            .map(|m| (m.data.clone(), m.cpu_history.clone()))
+            .unwrap_or((None, Vec::new()));
+        self.metrics.insert(
+            id,
+            MetricsState {
+                host: host.clone(),
+                loading: true,
+                data: existing_data,
+                cpu_history: existing_history,
+                error: None,
+                permanent_failure: false,
+            },
+        );
+        let target = host.clone();
+        let job = self
+            .service
+            .runtime()
+            .spawn(async move { target.collect_metrics().await });
+        cx.spawn(async move |this, cx| {
+            let result = match job.await {
+                Ok(out) => out,
+                Err(_) => Err(ssh::metrics::MetricsCollectError::Other(
+                    "指标采集任务中断".into(),
+                )),
+            };
+            let _ = this.update(cx, |this, cx| {
+                if let Some(state) = this.metrics.get_mut(&id)
+                    && state.host.same_login(&host)
+                {
+                    state.loading = false;
+                    match result {
+                        Ok(metrics) => {
+                            if let Some(pct) = metrics.cpu.as_ref().and_then(|c| c.usage_percent) {
+                                state.cpu_history.push(pct.clamp(0.0, 100.0));
+                                if state.cpu_history.len() > 30 {
+                                    let drain = state.cpu_history.len() - 30;
+                                    state.cpu_history.drain(..drain);
+                                }
+                            }
+                            state.data = Some(metrics);
+                            state.error = None;
+                            state.permanent_failure = false;
+                        }
+                        Err(err) => {
+                            state.permanent_failure = err.is_permanent_auth_failure();
+                            state.error = Some(err.to_string());
+                        }
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn sync_metrics_poll_for_selection(&mut self, cx: &mut Context<Self>) {
+        self.metrics_poll_generation = self.metrics_poll_generation.wrapping_add(1);
+        if let Some(id) = self.selected
+            && self
+                .hosts
+                .iter()
+                .find(|h| h.id == id)
+                .is_some_and(Host::can_collect_metrics_silently)
+        {
+            self.spawn_metrics_poll_loop(id, self.metrics_poll_generation, cx);
+        }
+    }
+
+    fn spawn_metrics_poll_loop(&self, id: Uuid, generation: u64, cx: &mut Context<Self>) {
+        let runtime = self.service.runtime().clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                runtime
+                    .spawn(async { tokio::time::sleep(Duration::from_secs(5)).await })
+                    .await
+                    .ok();
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        if this.metrics_poll_generation != generation
+                            || this.selected != Some(id)
+                        {
+                            return false;
+                        }
+                        let Some(host) = this.hosts.iter().find(|h| h.id == id).cloned() else {
+                            return false;
+                        };
+                        if !host.can_collect_metrics_silently() {
+                            return false;
+                        }
+                        // Stop automatic retries on persistent auth/host-key failures until user fixes or retries.
+                        if this.metrics_for(&host).is_some_and(|m| m.permanent_failure) {
+                            return false;
+                        }
+                        this.fetch_metrics(host, cx);
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.category = Category::All;
         self.clear_search(window, cx);
@@ -254,6 +421,8 @@ impl HostsView {
             self.dialog = None;
             self.error = None;
             self.probes
+                .retain(|id, _| self.hosts.iter().any(|h| h.id == *id));
+            self.metrics
                 .retain(|id, _| self.hosts.iter().any(|h| h.id == *id));
             cx.notify();
         }
@@ -288,6 +457,7 @@ impl HostsView {
             }
             if self.selected == Some(id) {
                 self.selected = None;
+                self.on_leave_domain();
             }
             self.dismiss(cx);
         }
@@ -300,8 +470,24 @@ impl HostsView {
         self.dialog.is_none() && self.load_error.is_none()
     }
 
+    pub fn list_hosts(&self) -> &[Host] {
+        &self.hosts
+    }
+
+    pub fn on_enter_domain(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.selected {
+            self.maybe_auto_fetch_metrics(id, cx);
+            self.sync_metrics_poll_for_selection(cx);
+        }
+    }
+
+    pub fn on_leave_domain(&mut self) {
+        self.metrics_poll_generation = self.metrics_poll_generation.wrapping_add(1);
+    }
+
     pub fn close_details(&mut self, cx: &mut Context<Self>) {
         self.selected = None;
+        self.metrics_poll_generation = self.metrics_poll_generation.wrapping_add(1);
         cx.notify();
     }
 
@@ -322,7 +508,6 @@ impl HostsView {
             .relative()
             .flex()
             .flex_col()
-            .bg(c(BG_CHROME))
             .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
             .text_color(c(TEXT_PRIMARY))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
@@ -340,8 +525,7 @@ impl HostsView {
         }
         let hosts = self.visible_hosts(cx);
         root = root
-            .child(self.library(&hosts, width, sidebar, inspector, cx))
-            .child(self.status_bar(&hosts))
+            .child(self.library(&hosts, width, sidebar, inspector, window, cx))
             .when(self.dialog.is_none(), |d| {
                 d.when_some(self.error.clone(), |d, msg| {
                     d.child(div().p_2().text_color(c(ACCENT_AMBER)).child(msg))
@@ -381,16 +565,12 @@ fn dot(color: u32) -> Div {
         .bg(c(color))
 }
 fn chip(text: impl Into<SharedString>) -> Div {
-    div()
-        .rounded_md()
-        .px_1p5()
-        .py_0p5()
-        .text_size(crate::theme::text_caption())
-        .text_color(c(TEXT_SECONDARY))
-        .bg(c(BG_ACTIVE))
-        .truncate()
+    crate::ui::subtle_chip()
+        .h(px(22.))
+        .px_2()
+        .text_size(crate::theme::text_micro())
         .max_w(px(112.))
-        .child(text.into())
+        .child(div().min_w_0().truncate().child(text.into()))
 }
 fn title(text: impl Into<SharedString>) -> Div {
     div().font_weight(FontWeight::SEMIBOLD).child(text.into())

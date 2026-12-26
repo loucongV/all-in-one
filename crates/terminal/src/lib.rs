@@ -18,6 +18,86 @@ use std::sync::{
     mpsc,
 };
 use std::thread;
+use std::time::{Duration, Instant};
+
+const PTY_RESIZE_DEBOUNCE: Duration = Duration::from_millis(80);
+
+#[derive(Debug)]
+struct PtyResizeCoalescer {
+    applied: Size,
+    pending: Option<(Size, Instant)>,
+    last_applied: Option<Instant>,
+    was_dragging: bool,
+}
+
+impl PtyResizeCoalescer {
+    fn new(initial: Size) -> Self {
+        Self {
+            applied: initial,
+            pending: None,
+            last_applied: None,
+            was_dragging: false,
+        }
+    }
+
+    fn mark_applied(&mut self, size: Size, now: Instant) {
+        self.applied = size;
+        self.pending = None;
+        self.last_applied = Some(now);
+    }
+
+    /// Returns `Some(size)` when `master.resize` should run right now, or `None` when the
+    /// resize has been coalesced into `pending` to avoid spamming Windows ConPTY during drags.
+    fn request(&mut self, size: Size, dragging: bool, now: Instant) -> Option<Size> {
+        self.was_dragging = dragging;
+        if size == self.applied && self.pending.is_none() {
+            return None;
+        }
+        let rapid = self
+            .last_applied
+            .is_some_and(|prev| now.saturating_duration_since(prev) < PTY_RESIZE_DEBOUNCE);
+        if dragging || (rapid && size != self.applied) {
+            if size == self.applied {
+                self.pending = None;
+            } else {
+                self.pending = Some((size, now));
+            }
+            return None;
+        }
+        if size == self.applied {
+            self.pending = None;
+            return None;
+        }
+        self.mark_applied(size, now);
+        Some(size)
+    }
+
+    /// Flushes any coalesced resize once a drag transitions from active to released or after
+    /// `PTY_RESIZE_DEBOUNCE` of quiet. Sub-cell repaints while not dragging must not bypass
+    /// the debounce timer.
+    fn poll_same_size(&mut self, dragging: bool, now: Instant) -> Option<Size> {
+        let ended_drag = self.was_dragging && !dragging;
+        self.was_dragging = dragging;
+        if dragging {
+            return None;
+        }
+        self.poll_flush(ended_drag, now)
+    }
+
+    /// Flushes any coalesced resize once the drag stops or after `PTY_RESIZE_DEBOUNCE` of quiet.
+    fn poll_flush(&mut self, force: bool, now: Instant) -> Option<Size> {
+        let (size, queued_at) = self.pending?;
+        if !force && now.saturating_duration_since(queued_at) < PTY_RESIZE_DEBOUNCE {
+            return None;
+        }
+        self.pending = None;
+        if size == self.applied {
+            return None;
+        }
+        self.mark_applied(size, now);
+        Some(size)
+    }
+}
 
 use alacritty_terminal::{
     Term,
@@ -125,6 +205,7 @@ pub struct Terminal {
     sftp: Option<aio_platform::ssh::sftp::Endpoint>,
     writer: Arc<mpsc::Sender<Vec<u8>>>,
     size: Arc<Mutex<Size>>,
+    pty_resize: Mutex<PtyResizeCoalescer>,
     screen: Arc<Mutex<Term<Replies>>>,
     commands: Arc<Mutex<CommandHistory>>,
     dirty: Arc<AtomicBool>,
@@ -133,8 +214,17 @@ pub struct Terminal {
 
 impl Terminal {
     pub fn spawn(shell: &Shell, cwd: Option<&str>, settings: &TerminalSettings) -> Result<Self> {
+        Self::spawn_with_size(shell, cwd, settings, None)
+    }
+
+    pub fn spawn_with_size(
+        shell: &Shell,
+        cwd: Option<&str>,
+        settings: &TerminalSettings,
+        initial_size: Option<Size>,
+    ) -> Result<Self> {
         let command = shell.command(cwd, settings.prompt)?;
-        Self::spawn_command(command, settings.history)
+        Self::spawn_command_with_size(command, settings.history, initial_size)
     }
 
     pub fn spawn_ssh(host: &aio_platform::ssh::Host, history: usize) -> Result<Self> {
@@ -145,6 +235,15 @@ impl Terminal {
         host: &aio_platform::ssh::Host,
         history: usize,
         temporary: Option<Arc<aio_platform::ssh::OneTimeCredential>>,
+    ) -> Result<Self> {
+        Self::spawn_ssh_with_credential_and_size(host, history, temporary, None)
+    }
+
+    pub fn spawn_ssh_with_credential_and_size(
+        host: &aio_platform::ssh::Host,
+        history: usize,
+        temporary: Option<Arc<aio_platform::ssh::OneTimeCredential>>,
+        initial_size: Option<Size>,
     ) -> Result<Self> {
         use aio_platform::{ExecutionEnv, ssh::ASKPASS_ID};
         let mut invocation = host.invocation(temporary.as_deref())?;
@@ -172,7 +271,7 @@ impl Terminal {
             command.env("SSH_ASKPASS", askpass);
             command.env("SSH_ASKPASS_REQUIRE", "force");
         }
-        let mut terminal = Self::spawn_command(command, history)?;
+        let mut terminal = Self::spawn_command_with_size(command, history, initial_size)?;
         terminal.ssh_credential = temporary;
         terminal.sftp = Some(sftp);
         Ok(terminal)
@@ -187,13 +286,24 @@ impl Terminal {
         (commands.authenticated, commands.location.clone())
     }
 
+    #[cfg(test)]
     fn spawn_command(command: portable_pty::CommandBuilder, history: usize) -> Result<Self> {
-        let size = Size {
-            cols: 100,
-            rows: 26,
-            cell_width: 8,
-            cell_height: 19,
-        };
+        Self::spawn_command_with_size(command, history, None)
+    }
+
+    fn spawn_command_with_size(
+        command: portable_pty::CommandBuilder,
+        history: usize,
+        initial_size: Option<Size>,
+    ) -> Result<Self> {
+        let size = initial_size
+            .filter(|s| s.cols >= 2 && s.rows >= 1)
+            .unwrap_or(Size {
+                cols: 100,
+                rows: 26,
+                cell_width: 8,
+                cell_height: 19,
+            });
         let pair = native_pty_system().openpty(size.pty())?;
         let mut reader = pair.master.try_clone_reader()?;
         let mut output = pair.master.take_writer()?;
@@ -248,6 +358,7 @@ impl Terminal {
             sftp: None,
             writer,
             size: viewport,
+            pty_resize: Mutex::new(PtyResizeCoalescer::new(size)),
             screen,
             commands,
             dirty,
@@ -276,6 +387,16 @@ impl Terminal {
         if self.ssh_credential.is_some() && self.commands.lock().unwrap().authenticated {
             self.ssh_credential = None;
         }
+        if self.exit.is_none() {
+            let pending = self
+                .pty_resize
+                .lock()
+                .unwrap()
+                .poll_flush(false, Instant::now());
+            if let Some(size) = pending {
+                let _ = self.master.resize(size.pty());
+            }
+        }
         if let Some(child) = &mut self.child {
             match child.try_wait() {
                 Ok(Some(exit)) => self.exit = Some(format!("已退出 · {}", exit.exit_code())),
@@ -292,14 +413,55 @@ impl Terminal {
     pub fn resize(&self, size: Size) -> Result<()> {
         ensure!(size.cols >= 2 && size.rows >= 1, "终端尺寸无效");
         if self.size() == size {
+            if self.exit.is_none()
+                && let Some(pending) = self
+                    .pty_resize
+                    .lock()
+                    .unwrap()
+                    .poll_flush(true, Instant::now())
+            {
+                self.master.resize(pending.pty())?;
+            }
             return Ok(());
         }
         if self.exit.is_none() {
             self.master.resize(size.pty())?;
+            self.pty_resize
+                .lock()
+                .unwrap()
+                .mark_applied(size, Instant::now());
         }
         let mut screen = self.grid();
         *self.size.lock().unwrap() = size;
         screen.resize(size);
+        Ok(())
+    }
+
+    /// Updates the rendered terminal grid immediately while coalescing rapid OS PTY
+    /// `master.resize` calls (e.g. live seam dragging on Windows ConPTY) so shells receive
+    /// a single clean `SIGWINCH` once resizing settles.
+    pub fn resize_coalesced(&self, size: Size, dragging: bool) -> Result<()> {
+        ensure!(size.cols >= 2 && size.rows >= 1, "终端尺寸无效");
+        let now = Instant::now();
+        let grid_changed = self.size() != size;
+        if grid_changed {
+            let mut screen = self.grid();
+            *self.size.lock().unwrap() = size;
+            screen.resize(size);
+        }
+        if self.exit.is_none() {
+            let pty_size = {
+                let mut coalescer = self.pty_resize.lock().unwrap();
+                if grid_changed {
+                    coalescer.request(size, dragging, now)
+                } else {
+                    coalescer.poll_same_size(dragging, now)
+                }
+            };
+            if let Some(target) = pty_size {
+                self.master.resize(target.pty())?;
+            }
+        }
         Ok(())
     }
 
@@ -952,6 +1114,64 @@ PROMPT_COMMAND=starship_precmd
         assert!(match_password_prompt_line("let password = get_password();").is_none());
         assert!(match_password_prompt_line("echo password done").is_none());
         assert!(match_password_prompt_line("// TODO: check password:").is_none());
+    }
+
+    #[test]
+    fn pty_resize_coalescer_batches_rapid_drags_and_flushes_final_size() {
+        let mk = |cols: u16, rows: u16| Size {
+            cols,
+            rows,
+            cell_width: 8,
+            cell_height: 20,
+        };
+        let t0 = Instant::now();
+        let mut c = PtyResizeCoalescer::new(mk(100, 26));
+
+        // Discrete first toggle applies immediately (0ms lag).
+        assert_eq!(c.request(mk(72, 26), false, t0), Some(mk(72, 26)));
+
+        // Rapid live drag updates within the debounce window are coalesced.
+        assert_eq!(
+            c.request(mk(68, 26), true, t0 + Duration::from_millis(16)),
+            None
+        );
+        assert_eq!(
+            c.request(mk(64, 26), true, t0 + Duration::from_millis(32)),
+            None
+        );
+        // Before quiet window elapses, timer poll does not flush.
+        assert_eq!(c.poll_flush(false, t0 + Duration::from_millis(60)), None);
+        // Once quiet window elapses, only the latest size flushes once.
+        assert_eq!(
+            c.poll_flush(false, t0 + Duration::from_millis(120)),
+            Some(mk(64, 26))
+        );
+        assert_eq!(c.poll_flush(false, t0 + Duration::from_millis(200)), None);
+
+        // Ending a drag flushes immediately on mouse-up (`dragging: true -> false`).
+        assert_eq!(
+            c.request(mk(58, 26), true, t0 + Duration::from_millis(210)),
+            None
+        );
+        assert_eq!(
+            c.poll_same_size(false, t0 + Duration::from_millis(220)),
+            Some(mk(58, 26))
+        );
+
+        // Non-drag rapid resize (e.g. OS window resize) followed by a sub-cell repaint
+        // on the same cell size must still respect the 80ms debounce window.
+        assert_eq!(
+            c.request(mk(54, 26), false, t0 + Duration::from_millis(235)),
+            None
+        );
+        assert_eq!(
+            c.poll_same_size(false, t0 + Duration::from_millis(245)),
+            None
+        );
+        assert_eq!(
+            c.poll_same_size(false, t0 + Duration::from_millis(320)),
+            Some(mk(54, 26))
+        );
     }
 }
 

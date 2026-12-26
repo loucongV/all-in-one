@@ -163,7 +163,7 @@ impl HostsView {
         self.dialog = Some(Dialog::Edit(Box::new(editor)));
         cx.on_next_frame(w, |this, w, cx| {
             if let Some(Dialog::Edit(editor)) = &this.dialog {
-                editor.address.update(cx, |input, cx| input.focus(w, cx));
+                editor.name.update(cx, |input, cx| input.focus(w, cx));
             }
         });
         self.discover_keys(cx);
@@ -355,46 +355,15 @@ impl HostsView {
         self.selected = Some(id);
         if connect {
             self.connect(id, temporary, cx);
+        } else {
+            self.maybe_auto_fetch_metrics(id, cx);
+            self.sync_metrics_poll_for_selection(cx);
         }
     }
 
-    pub(super) fn editor_view(&self, e: &Editor, height: f32, cx: &mut Context<Self>) -> Div {
-        let mut body = column()
-            .gap_3()
-            .when(height < 700., |d| d.gap_2())
-            .flex_shrink_0();
-
-        body = body
-            .child(form_row(
-                "主机地址",
-                row()
-                    .w_full()
-                    .gap_3()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .child(form_input(&e.address, false)),
-                    )
-                    .child(muted("端口").flex_shrink_0())
-                    .child(
-                        div()
-                            .w(px(96.))
-                            .flex_shrink_0()
-                            .child(form_input(&e.port, false)),
-                    ),
-            ))
-            .child(form_row("登录用户", form_input(&e.user, false)))
-            .child(form_row("认证方式", self.auth_selector(e.host.auth, cx)));
-
-        if e.host.auth == Auth::Key {
-            body = body.child(form_row("私钥文件", self.identity_picker(e, cx)));
-        }
-        if e.host.auth != Auth::Agent {
-            body = body.child(self.credential_row(e, cx));
-        }
-        let check = action_button("test-editor")
-            .secondary()
+    pub(super) fn editor_probe_bar(&self, e: &Editor, cx: &mut Context<Self>) -> Div {
+        let check = compact_button("test-editor")
+            .h(px(30.))
             .icon(IconName::Activity)
             .label("测试连接")
             .tooltip("检测服务响应，不验证登录")
@@ -403,27 +372,91 @@ impl HostsView {
             .probes
             .get(&e.host.id)
             .filter(|probe| e.read(cx).is_ok_and(|host| host.same_login(&probe.host)));
-        body = body
+        row()
+            .min_w_0()
+            .gap_2p5()
+            .child(check)
+            .when_some(result, |d, probe| {
+                d.child(
+                    self.probe_label(&probe.host)
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_size(crate::theme::text_caption()),
+                )
+            })
+    }
+
+    pub(super) fn editor_view(&self, e: &Editor, height: f32, cx: &mut Context<Self>) -> Div {
+        let gap_tight = height < 700.;
+        let mut connection_section = column()
+            .gap_3()
+            .when(gap_tight, |d| d.gap_2())
+            .flex_shrink_0()
+            .child(form_row("显示名称", form_input(&e.name, false)))
             .child(form_row(
-                "",
+                "主机地址",
                 row()
-                    .flex_wrap()
-                    .gap_3()
-                    .child(check)
-                    .when_some(result, |d, probe| d.child(self.probe_label(&probe.host))),
+                    .w_full()
+                    .gap_2p5()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .child(form_input(&e.address, false)),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(crate::theme::text_caption())
+                            .text_color(c(TEXT_SECONDARY))
+                            .child("端口"),
+                    )
+                    .child(
+                        div()
+                            .w(px(84.))
+                            .flex_shrink_0()
+                            .child(form_input(&e.port, false)),
+                    ),
             ))
+            .child(form_row("登录用户", form_input(&e.user, false)))
+            .child(form_row("认证方式", self.auth_selector(e.host.auth, cx)));
+
+        if e.host.auth == Auth::Key {
+            connection_section =
+                connection_section.child(form_row("私钥文件", self.identity_picker(e, cx)));
+        }
+        if e.host.auth != Auth::Agent {
+            connection_section = connection_section.child(self.credential_row(e, cx));
+        }
+
+        let profile_section = column()
+            .gap_3()
+            .when(gap_tight, |d| d.gap_2())
+            .flex_shrink_0()
             .child(
                 row()
-                    .gap_3()
+                    .gap_2p5()
                     .pt_1()
-                    .child(title("主机资料"))
-                    .child(div().flex_1().h(px(1.)).bg(c(BORDER_STRONG))),
+                    .child(
+                        div()
+                            .text_size(crate::theme::text_micro())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c(TEXT_MUTED))
+                            .child("更多资料"),
+                    )
+                    .child(div().flex_1().h(px(1.)).bg(c(BORDER_SUBTLE))),
             )
-            .child(form_row("显示名称", form_input(&e.name, false)))
             .child(form_row("主机分组", self.group_picker(e, cx)))
             .child(form_row("标签", self.tag_editor(e, cx)))
             .child(form_row("备注", form_input(&e.notes, false)));
-        body
+
+        column()
+            .gap_3()
+            .when(gap_tight, |d| d.gap_2())
+            .flex_shrink_0()
+            .child(connection_section)
+            .child(profile_section)
     }
 
     fn group_picker(&self, editor: &Editor, cx: &mut Context<Self>) -> AnyElement {
@@ -444,58 +477,99 @@ impl HostsView {
                 .into_any_element();
         }
         let selected = editor.host.group.clone();
-        let names = self.groups.clone();
+        let names: Vec<String> = std::iter::once(String::new())
+            .chain(self.groups.iter().cloned())
+            .collect();
         let view = cx.entity().downgrade();
         let label = filters::group_label(&selected).to_owned();
-        selector(
-            "pick-group",
-            format!("主机分组，{label}"),
-            div().min_w_0().flex_1().truncate().child(label),
-        )
-        .dropdown_menu(move |mut menu, w, _| {
-            for name in std::iter::once(String::new()).chain(names.iter().cloned()) {
-                let view = view.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(filters::group_label(&name).to_owned())
-                        .checked(name == selected)
-                        .on_click(move |_, _, cx| {
-                            let _ = view.update(cx, |this, cx| {
-                                if let Some(Dialog::Edit(editor)) = &mut this.dialog {
-                                    editor.host.group = name.clone();
-                                    cx.notify();
-                                }
-                            });
-                        }),
-                );
-            }
-            let view = view.clone();
-            let width = menu_width(w);
-            menu.separator()
-                .item(
-                    PopupMenuItem::new("新建分组…")
-                        .icon(IconName::Plus)
-                        .on_click(move |_, w, cx| {
-                            let _ = view.update(cx, |this, cx| {
-                                if let Some(Dialog::Edit(editor)) = &mut this.dialog {
-                                    let input = cx.new(|cx| {
-                                        InputState::new(w, cx)
-                                            .placeholder("输入分组名称，随主机一同保存")
-                                    });
-                                    editor.new_group = Some(input.clone());
-                                    cx.on_next_frame(w, move |_, w, cx| {
-                                        input.update(cx, |state, cx| state.focus(w, cx));
-                                    });
-                                    cx.notify();
-                                }
-                            });
-                        }),
-                )
-                .min_w(width)
-                .max_w(width)
-                .max_h(px(260.))
-                .scrollable(true)
-        })
-        .into_any_element()
+        Popover::new("host-pick-group-popover")
+            .anchor(Anchor::TopLeft)
+            .appearance(false)
+            .trigger(selector(
+                "pick-group",
+                format!("主机分组，{label}"),
+                div().min_w_0().flex_1().truncate().child(label),
+            ))
+            .content(move |_, w, cx| {
+                let pop = cx.entity();
+                let width = menu_width(w);
+                let new_view = view.clone();
+                let new_pop = pop.clone();
+                crate::ui::menu_panel()
+                    .w(width)
+                    .child(
+                        div()
+                            .id("host-group-picker-scroll")
+                            .max_h(px(220.))
+                            .overflow_y_scroll()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .children(names.iter().enumerate().map(|(i, name)| {
+                                        let is_sel = *name == selected;
+                                        let item_name = name.clone();
+                                        let view = view.clone();
+                                        let pop = pop.clone();
+                                        crate::ui::menu_item_row(("pick-group-item", i), is_sel)
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .child(
+                                                        filters::group_label(&item_name).to_owned(),
+                                                    ),
+                                            )
+                                            .when(is_sel, |d| {
+                                                d.child(
+                                                    icon(IconName::Check, 13.)
+                                                        .text_color(c(ACCENT_BLUE)),
+                                                )
+                                            })
+                                            .on_click(move |_, w, cx| {
+                                                pop.update(cx, |st, cx| st.dismiss(w, cx));
+                                                let _ = view.update(cx, |this, cx| {
+                                                    if let Some(Dialog::Edit(editor)) =
+                                                        &mut this.dialog
+                                                    {
+                                                        editor.host.group = item_name.clone();
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            })
+                                    })),
+                            ),
+                    )
+                    .child(crate::ui::menu_divider())
+                    .child(
+                        crate::ui::menu_item_row("pick-group-new", false)
+                            .child(crate::ui::menu_label(
+                                IconName::Plus,
+                                ACCENT_BLUE,
+                                "新建分组",
+                            ))
+                            .on_click(move |_, w, cx| {
+                                new_pop.update(cx, |st, cx| st.dismiss(w, cx));
+                                let _ = new_view.update(cx, |this, cx| {
+                                    if let Some(Dialog::Edit(editor)) = &mut this.dialog {
+                                        let input = cx.new(|cx| {
+                                            InputState::new(w, cx)
+                                                .placeholder("输入分组名称，随主机一同保存")
+                                        });
+                                        editor.new_group = Some(input.clone());
+                                        cx.on_next_frame(w, move |_, w, cx| {
+                                            input.update(cx, |state, cx| state.focus(w, cx));
+                                        });
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    )
+            })
+            .into_any_element()
     }
 
     fn add_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -547,60 +621,88 @@ impl HostsView {
     fn auth_selector(&self, selected: Auth, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
         let (name, description) = auth_text(selected);
-        selector(
-            "ssh-auth-type",
-            format!("认证方式，{name}，{description}"),
-            row()
-                .flex_1()
-                .min_w_0()
-                .gap_3()
-                .child(title(name).flex_shrink_0())
-                .child(muted(description).truncate().min_w_0().flex_1()),
-        )
-        .dropdown_menu(move |mut menu, w, _| {
-            for method in [Auth::Password, Auth::Key, Auth::Agent] {
-                let view = view.clone();
-                let (name, description) = auth_text(method);
-                menu = menu.item(
-                    PopupMenuItem::element(move |_, _| {
-                        row()
-                            .w_full()
-                            .gap_3()
-                            .child(div().w(px(80.)).flex_shrink_0().child(name))
-                            .child(muted(description).min_w_0().flex_1().truncate())
-                    })
-                    .accessibility_label(format!("{name}，{description}"))
-                    .checked(selected == method)
-                    .on_click(move |_, w, cx| {
-                        let _ = view.update(cx, |this, cx| {
-                            if let Some(Dialog::Edit(e)) = &mut this.dialog
-                                && e.host.auth != method
-                            {
-                                e.host.auth = method;
-                                // Never reuse a password as a private key passphrase.
-                                let saved = this.hosts.iter().any(|h| {
-                                    h.id == e.host.id
-                                        && h.env == e.host.env
-                                        && h.auth == method
-                                        && h.credential.is_some()
-                                });
-                                e.remember_passphrase = method == Auth::Key && saved;
-                                e.forget_password = false;
-                                e.secret.update(cx, |st, cx| {
-                                    st.set_value("", w, cx);
-                                    st.set_placeholder(credential_hint(method, saved), w, cx);
-                                });
-                                this.error = None;
-                                cx.notify();
-                            }
-                        });
-                    }),
-                );
-            }
-            let menu_width = menu_width(w);
-            menu.min_w(menu_width).max_w(menu_width)
-        })
-        .into_any_element()
+        Popover::new("ssh-auth-type-popover")
+            .anchor(Anchor::TopLeft)
+            .appearance(false)
+            .trigger(selector(
+                "ssh-auth-type",
+                format!("认证方式，{name}，{description}"),
+                row()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2p5()
+                    .child(title(name).flex_shrink_0())
+                    .child(muted(description).truncate().min_w_0().flex_1()),
+            ))
+            .content(move |_, w, cx| {
+                let pop = cx.entity();
+                let width = menu_width(w);
+                crate::ui::menu_panel().w(width).children(
+                    [Auth::Password, Auth::Key, Auth::Agent]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, method)| {
+                            let is_sel = selected == method;
+                            let view = view.clone();
+                            let pop = pop.clone();
+                            let (name, description) = auth_text(method);
+                            crate::ui::menu_item_row(("ssh-auth-opt", i), is_sel)
+                                .child(
+                                    row()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_2p5()
+                                        .child(
+                                            div()
+                                                .w(px(68.))
+                                                .flex_shrink_0()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(name),
+                                        )
+                                        .child(
+                                            muted(description)
+                                                .min_w_0()
+                                                .flex_1()
+                                                .text_size(crate::theme::text_caption())
+                                                .truncate(),
+                                        ),
+                                )
+                                .when(is_sel, |d| {
+                                    d.child(icon(IconName::Check, 13.).text_color(c(ACCENT_BLUE)))
+                                })
+                                .on_click(move |_, w, cx| {
+                                    pop.update(cx, |st, cx| st.dismiss(w, cx));
+                                    let _ = view.update(cx, |this, cx| {
+                                        if let Some(Dialog::Edit(e)) = &mut this.dialog
+                                            && e.host.auth != method
+                                        {
+                                            e.host.auth = method;
+                                            // Never reuse a password as a private key passphrase.
+                                            let saved = this.hosts.iter().any(|h| {
+                                                h.id == e.host.id
+                                                    && h.env == e.host.env
+                                                    && h.auth == method
+                                                    && h.credential.is_some()
+                                            });
+                                            e.remember_passphrase = method == Auth::Key && saved;
+                                            e.forget_password = false;
+                                            e.secret.update(cx, |st, cx| {
+                                                st.set_value("", w, cx);
+                                                st.set_placeholder(
+                                                    credential_hint(method, saved),
+                                                    w,
+                                                    cx,
+                                                );
+                                            });
+                                            this.error = None;
+                                            cx.notify();
+                                        }
+                                    });
+                                })
+                        }),
+                )
+            })
+            .into_any_element()
     }
 
     fn credential_row(&self, e: &Editor, cx: &mut Context<Self>) -> Div {
@@ -706,26 +808,48 @@ impl HostsView {
             )
             .when(!keys.is_empty(), |d| {
                 d.child(
-                    tool("identity-discovered", IconName::ChevronDown, "已探测的私钥")
-                        .dropdown_menu(move |mut menu, _, _| {
-                            for key in &keys {
-                                let input = input.clone();
-                                let path = key.clone();
-                                menu = menu.item(PopupMenuItem::new(key.clone()).on_click(
-                                    move |_, w, cx| {
-                                        input.update(cx, |state, cx| {
-                                            state.set_value(path.clone(), w, cx)
-                                        });
-                                    },
-                                ));
-                            }
-                            menu
+                    Popover::new("identity-discovered-popover")
+                        .anchor(Anchor::TopRight)
+                        .appearance(false)
+                        .trigger(
+                            compact_button("identity-discovered")
+                                .h(px(34.))
+                                .w(px(32.))
+                                .px_0()
+                                .icon(IconName::ChevronDown)
+                                .tooltip("已探测的私钥"),
+                        )
+                        .content(move |_, _, cx| {
+                            let pop = cx.entity();
+                            crate::ui::menu_panel().min_w(px(260.)).children(
+                                keys.iter().enumerate().map(|(i, key)| {
+                                    let input = input.clone();
+                                    let path = key.clone();
+                                    let pop = pop.clone();
+                                    crate::ui::menu_item_row(("identity-key-opt", i), false)
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .font_family("JetBrains Mono")
+                                                .text_size(crate::theme::text_caption())
+                                                .truncate()
+                                                .child(key.clone()),
+                                        )
+                                        .on_click(move |_, w, cx| {
+                                            pop.update(cx, |st, cx| st.dismiss(w, cx));
+                                            input.update(cx, |state, cx| {
+                                                state.set_value(path.clone(), w, cx)
+                                            });
+                                        })
+                                }),
+                            )
                         }),
                 )
             })
             .child(
-                action_button("pick-identity")
-                    .secondary()
+                compact_button("pick-identity")
+                    .h(px(34.))
                     .icon(IconName::FolderOpen)
                     .label("选择文件")
                     .on_click(cx.listener(|this, _, w, cx| this.pick_key(w, cx))),
@@ -733,31 +857,15 @@ impl HostsView {
     }
 }
 
-const LABEL_WIDTH: f32 = 86.;
+const LABEL_WIDTH: f32 = 72.;
 
 fn append_tags(tags: &mut Vec<String>, value: &str) {
-    for tag in value
-        .split([',', '，'])
-        .map(|tag| tag.trim().trim_start_matches('#').trim_start())
-        .filter(|t| !t.is_empty())
-    {
-        if !tags.iter().any(|existing| existing == tag) {
-            tags.push(tag.to_owned());
-        }
-    }
+    crate::ui::append_unique_tags(tags, value);
 }
 
 fn selector(id: &'static str, label: String, value: impl IntoElement) -> Button {
-    Button::new(id)
-        .ghost()
-        .small()
-        .w_full()
-        .h(px(34.))
+    crate::ui::select_trigger_button(id)
         .px_2p5()
-        .rounded_md()
-        .border_1()
-        .border_color(c(BORDER_STRONG))
-        .bg(c(BG_INPUT))
         .accessibility_label(label)
         .child(
             row()
@@ -769,8 +877,7 @@ fn selector(id: &'static str, label: String, value: impl IntoElement) -> Button 
 }
 
 fn menu_width(window: &Window) -> Pixels {
-    let modal =
-        (f32::from(window.viewport_size().width) - RAIL_WIDTH - 40.).min(ModalSize::Md.width_px());
+    let modal = (f32::from(window.viewport_size().width) - 40.).min(ModalSize::Md.width_px());
     px(modal - 42. - LABEL_WIDTH - 12.)
 }
 
@@ -783,6 +890,8 @@ fn form_row(label: &'static str, control: impl IntoElement) -> Div {
             div()
                 .w(px(LABEL_WIDTH))
                 .flex_shrink_0()
+                .text_size(crate::theme::text_caption())
+                .text_color(c(TEXT_SECONDARY))
                 .when(!label.is_empty(), |d| d.h(px(34.)).flex().items_center())
                 .child(label),
         )

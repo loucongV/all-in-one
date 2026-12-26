@@ -455,17 +455,8 @@ impl GitRepoInfo {
     }
 
     pub async fn create_branch(&self, name: &str, checkout: bool) -> Result<String> {
-        let trimmed = name.trim();
-        if trimmed.is_empty() {
-            bail!("新分支名称不能为空");
-        }
-        let args = if checkout {
-            vec!["checkout", "-b", trimmed]
-        } else {
-            vec!["branch", trimmed]
-        };
-        let out = self.run_git_checked(&args).await?;
-        Ok(out.trim().to_owned())
+        self.create_branch_with_options(name, None, checkout, false)
+            .await
     }
 
     pub async fn create_branch_from(
@@ -474,19 +465,32 @@ impl GitRepoInfo {
         start_point: &str,
         checkout: bool,
     ) -> Result<String> {
-        let trimmed = name.trim();
         let base = start_point.trim();
+        self.create_branch_with_options(name, (!base.is_empty()).then_some(base), checkout, false)
+            .await
+    }
+
+    pub async fn create_branch_with_options(
+        &self,
+        name: &str,
+        start_point: Option<&str>,
+        checkout: bool,
+        overwrite: bool,
+    ) -> Result<String> {
+        let trimmed = name.trim();
         if trimmed.is_empty() {
             bail!("新分支名称不能为空");
         }
-        if base.is_empty() {
-            return self.create_branch(trimmed, checkout).await;
-        }
-        let args = if checkout {
-            vec!["checkout", "-b", trimmed, base]
-        } else {
-            vec!["branch", trimmed, base]
+        let base = start_point.map(str::trim).filter(|s| !s.is_empty());
+        let mut args: Vec<&str> = match (checkout, overwrite) {
+            (true, true) => vec!["checkout", "-B", trimmed],
+            (true, false) => vec!["checkout", "-b", trimmed],
+            (false, true) => vec!["branch", "-f", trimmed],
+            (false, false) => vec!["branch", trimmed],
         };
+        if let Some(base) = base {
+            args.push(base);
+        }
         let out = self.run_git_checked(&args).await?;
         Ok(out.trim().to_owned())
     }
@@ -509,6 +513,15 @@ impl GitRepoInfo {
         Ok(out.trim().to_owned())
     }
 
+    pub async fn rebase_onto(&self, target: &str) -> Result<String> {
+        let trimmed = target.trim();
+        if trimmed.is_empty() {
+            bail!("变基目标分支不能为空");
+        }
+        let out = self.run_git_checked(&["rebase", trimmed]).await?;
+        Ok(out.trim().to_owned())
+    }
+
     pub async fn delete_branch(&self, name: &str, force: bool) -> Result<String> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
@@ -516,6 +529,20 @@ impl GitRepoInfo {
         }
         let flag = if force { "-D" } else { "-d" };
         let out = self.run_git_checked(&["branch", flag, trimmed]).await?;
+        Ok(out.trim().to_owned())
+    }
+
+    pub async fn delete_remote_branch(&self, remote_ref: &str) -> Result<String> {
+        let trimmed = remote_ref.trim();
+        let Some((remote, branch)) = trimmed.split_once('/') else {
+            bail!("无效的远程分支格式：{trimmed}");
+        };
+        if remote.is_empty() || branch.is_empty() {
+            bail!("无效的远程分支格式：{trimmed}");
+        }
+        let out = self
+            .run_git_checked(&["push", remote, "--delete", branch])
+            .await?;
         Ok(out.trim().to_owned())
     }
 

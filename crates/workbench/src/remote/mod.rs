@@ -165,6 +165,14 @@ pub enum RemoteConnectionState {
 }
 
 /// Read-only snapshot rendered by Settings → 远程控制, the titlebar/status bar, and Bot dock.
+/// Zero-allocation status dot indicator for high-frequency chrome rendering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeixinRemoteIndicator {
+    None,
+    Connected,
+    Attention,
+}
+
 #[derive(Debug, Clone)]
 pub struct WeixinRemoteSnapshot {
     pub state: RemoteConnectionState,
@@ -228,6 +236,24 @@ impl RemoteBridge {
     pub fn should_auto_start(&self) -> bool {
         let cfg = self.config.read().unwrap();
         cfg.is_bound() && cfg.enabled
+    }
+
+    /// Zero-allocation status dot indicator for high-frequency chrome rendering.
+    pub fn indicator(&self) -> WeixinRemoteIndicator {
+        let state = self.state.read().unwrap();
+        match *state {
+            RemoteConnectionState::Connected => WeixinRemoteIndicator::Connected,
+            RemoteConnectionState::SessionExpired { .. }
+            | RemoteConnectionState::Error { .. } => {
+                drop(state);
+                if self.config.read().unwrap().is_bound() {
+                    WeixinRemoteIndicator::Attention
+                } else {
+                    WeixinRemoteIndicator::None
+                }
+            }
+            _ => WeixinRemoteIndicator::None,
+        }
     }
 
     pub fn snapshot(&self, bot_workspace_dir: String) -> WeixinRemoteSnapshot {
@@ -551,6 +577,11 @@ impl WorkbenchService {
             Vec::new(),
             PromptDelivery::QueueIfBusy,
         )
+    }
+
+    /// Zero-allocation status dot indicator for high-frequency titlebar rendering.
+    pub fn weixin_remote_indicator(&self) -> WeixinRemoteIndicator {
+        self.remote.indicator()
     }
 
     /// Returns the current WeChat iLink remote control state and recent activity log.

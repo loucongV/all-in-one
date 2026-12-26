@@ -94,12 +94,27 @@ pub struct WorkspaceBuildConfig {
     /// Active Maven profile IDs (`-Pprof1,prof2`).
     #[serde(default)]
     pub maven_active_profiles: Vec<String>,
-    /// Preferred Node package manager for `package.json` scripts.
+    /// Preferred Node package manager for `package.json` scripts (legacy enum fallback).
     #[serde(default)]
     pub node_package_manager: NodePackageManager,
+    /// Custom `node` runtime binary path (empty = auto-detect from PATH / version manager).
+    #[serde(default)]
+    pub node_executable: String,
+    /// Custom Node package manager binary path (empty = auto-detect by lockfile).
+    #[serde(default)]
+    pub node_package_manager_executable: String,
     /// Custom `go` binary path (empty = `go`).
     #[serde(default)]
     pub go_executable: String,
+    /// Custom `GOROOT` directory (empty = follow Go default).
+    #[serde(default)]
+    pub go_root: String,
+    /// Custom `GOPATH` directory (empty = follow `go env GOPATH`).
+    #[serde(default)]
+    pub go_path: String,
+    /// Custom `GOPROXY` value (e.g. `https://goproxy.cn,direct`, empty = follow `go env GOPROXY`).
+    #[serde(default)]
+    pub go_proxy: String,
     /// Custom `python` binary path (empty = auto-detect `.venv` or `python3`).
     #[serde(default)]
     pub python_executable: String,
@@ -244,8 +259,12 @@ pub struct WorkspaceToolchainProbe {
     pub maven_local_repos: Vec<ToolchainCandidate>,
     pub java_homes: Vec<ToolchainCandidate>,
     pub go_executables: Vec<ToolchainCandidate>,
+    pub go_roots: Vec<ToolchainCandidate>,
+    pub go_paths: Vec<ToolchainCandidate>,
+    pub go_proxies: Vec<ToolchainCandidate>,
     pub python_executables: Vec<ToolchainCandidate>,
     pub cargo_executables: Vec<ToolchainCandidate>,
+    pub node_executables: Vec<ToolchainCandidate>,
     pub node_managers: Vec<ToolchainCandidate>,
 }
 
@@ -264,6 +283,26 @@ pub fn extract_maven_local_repository(xml: &str) -> Option<String> {
     extract_first_tag_text(&cleaned, "localRepository")
 }
 
+/// Picks a POSIX-compatible login shell on macOS so `sh`-syntax probe/build scripts work
+/// even when the user's `$SHELL` is `fish`, `nu`, or `tcsh`.
+pub fn macos_posix_login_shell() -> String {
+    resolve_posix_login_shell(std::env::var("SHELL").ok().as_deref())
+}
+
+fn resolve_posix_login_shell(shell_env: Option<&str>) -> String {
+    const POSIX_SHELLS: &[&str] = &["zsh", "bash", "sh", "ksh", "dash"];
+    if let Some(raw) = shell_env.map(str::trim).filter(|s| !s.is_empty()) {
+        let base = Path::new(raw)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if POSIX_SHELLS.contains(&base) {
+            return raw.to_owned();
+        }
+    }
+    "/bin/zsh".to_owned()
+}
+
 /// Probes installed Maven, settings.xml, local repos, JDKs, Go, Python, Cargo, and Node package
 /// managers in the workspace's target `ExecutionEnv` (Local or WSL).
 pub async fn probe_workspace_toolchains(workspace_root: &Path) -> WorkspaceToolchainProbe {
@@ -276,10 +315,7 @@ pub async fn probe_workspace_toolchains(workspace_root: &Path) -> WorkspaceToolc
 
     if matches!(env, ExecutionEnv::Wsl { .. }) || !cfg!(windows) {
         let shell = if matches!(env, ExecutionEnv::Local) && cfg!(target_os = "macos") {
-            std::env::var("SHELL")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| "/bin/zsh".to_owned())
+            macos_posix_login_shell()
         } else {
             "sh".to_owned()
         };
@@ -299,8 +335,22 @@ pub async fn probe_workspace_toolchains(workspace_root: &Path) -> WorkspaceToolc
 }
 
 const UNIX_TOOLCHAIN_PROBE_SCRIPT: &str = r#"
-# Ensure Homebrew and common user bin directories are searchable even when launched from macOS Finder/Dock.
-for extra_bin in /opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin "$HOME/.local/bin"; do
+# Ensure Homebrew, SDKMAN current, and common user/toolchain bin directories are searchable
+# even in non-interactive shells (WSL `sh -lc` or macOS Finder/Dock launchd PATH).
+for extra_bin in \
+  "$HOME/.sdkman/candidates/java/current/bin" \
+  "$HOME/.sdkman/candidates/maven/current/bin" \
+  "$HOME/.local/share/vite-plus/fallback-bin" \
+  "$HOME/.local/share/pnpm" \
+  "$HOME/.local/share/mise/shims" \
+  "$HOME/.volta/bin" \
+  "$HOME/.cargo/bin" \
+  "$HOME/go/bin" \
+  /usr/local/go/bin \
+  /opt/homebrew/bin \
+  /opt/homebrew/sbin \
+  /usr/local/bin \
+  "$HOME/.local/bin"; do
   if [ -d "$extra_bin" ]; then
     case ":$PATH:" in
       *":$extra_bin:"*) ;;
@@ -308,6 +358,10 @@ for extra_bin in /opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin "$HOME/.loc
     esac
   fi
 done
+if [ -z "${JAVA_HOME:-}" ] && [ -d "$HOME/.sdkman/candidates/java/current" ]; then
+  JAVA_HOME=$(readlink -f "$HOME/.sdkman/candidates/java/current" 2>/dev/null || printf '%s' "$HOME/.sdkman/candidates/java/current")
+  export JAVA_HOME
+fi
 export PATH
 
 emit() { printf '%s|%s|%s|%s\n' "$1" "$2" "$3" "$4"; }
@@ -326,8 +380,9 @@ if p=$(command -v mvn 2>/dev/null); then
 fi
 for cand in "$HOME"/.sdkman/candidates/maven/*/bin/mvn /opt/homebrew/bin/mvn /opt/*maven*/bin/mvn /usr/share/maven/bin/mvn /usr/local/apache-maven*/bin/mvn; do
   if [ -x "$cand" ]; then
-    dir=$(dirname "$(dirname "$cand")")
-    emit "MVN" "Maven ($(basename "$dir"))" "$cand" "本机已安装"
+    real_cand=$(readlink -f "$cand" 2>/dev/null || printf '%s' "$cand")
+    dir=$(dirname "$(dirname "$real_cand")")
+    emit "MVN" "Maven ($(basename "$dir"))" "$real_cand" "本机已安装"
   fi
 done
 
@@ -374,16 +429,33 @@ if jp=$(command -v java 2>/dev/null); then
   emit_jdk "$(dirname "$(dirname "$real_j")")" "PATH 默认"
 fi
 for d in /usr/lib/jvm/* "$HOME"/.jdks/* "$HOME"/.sdkman/candidates/java/* /opt/jdk* /opt/java* /usr/local/jdk* /Library/Java/JavaVirtualMachines/*/Contents/Home "$HOME"/Library/Java/JavaVirtualMachines/*/Contents/Home /opt/homebrew/opt/*/libexec/openjdk.jdk/Contents/Home; do
-  [ -d "$d" ] && emit_jdk "$d" "本机已安装"
+  if [ -d "$d" ]; then
+    real_d=$(readlink -f "$d" 2>/dev/null || printf '%s' "$d")
+    emit_jdk "$real_d" "本机已安装"
+  fi
 done
 
-# 5. Go
+# 5. Go (executable + GOROOT + GOPATH + GOPROXY)
 if gp=$(command -v go 2>/dev/null); then
   gv=$(go version 2>/dev/null | awk '{print $3}')
   emit "GO" "Go ${gv#go}" "$gp" "PATH 默认"
+  gr=$(go env GOROOT 2>/dev/null)
+  [ -n "$gr" ] && [ -d "$gr" ] && emit "GOROOT" "Go ${gv#go} ($(basename "$gr"))" "$gr" "go env GOROOT"
+  gpath=$(go env GOPATH 2>/dev/null)
+  [ -n "$gpath" ] && emit "GOPATH" "$(basename "$gpath")" "$gpath" "go env GOPATH"
+  gproxy=$(go env GOPROXY 2>/dev/null)
+  [ -n "$gproxy" ] && emit "GOPROXY" "$gproxy" "$gproxy" "go env GOPROXY"
 fi
-for g in /usr/local/go/bin/go "$HOME"/sdk/go*/bin/go; do
-  [ -x "$g" ] && emit "GO" "Go ($g)" "$g" "本机已安装"
+[ -n "$GOROOT" ] && [ -d "$GOROOT" ] && emit "GOROOT" "GOROOT ($(basename "$GOROOT"))" "$GOROOT" "环境变量 GOROOT"
+[ -n "$GOPATH" ] && emit "GOPATH" "$(basename "$GOPATH")" "$GOPATH" "环境变量 GOPATH"
+[ -d "$HOME/go" ] && emit "GOPATH" "默认 GOPATH (~/go)" "$HOME/go" "Go 默认"
+for g in /usr/local/go/bin/go "$HOME"/sdk/go*/bin/go "$HOME"/.gvm/gos/*/bin/go /opt/homebrew/opt/go/libexec/bin/go; do
+  if [ -x "$g" ]; then
+    gv=$("$g" version 2>/dev/null | awk '{print $3}')
+    root_dir=$(dirname "$(dirname "$g")")
+    emit "GO" "Go ${gv#go}" "$g" "本机已安装"
+    emit "GOROOT" "Go ${gv#go} ($(basename "$root_dir"))" "$root_dir" "本机已安装"
+  fi
 done
 
 # 6. Python
@@ -412,11 +484,29 @@ elif [ -x "$HOME/.cargo/bin/cargo" ]; then
   emit "CARGO" "cargo" "$HOME/.cargo/bin/cargo" "~/.cargo"
 fi
 
-# 8. Node package managers
+# 8. Node.js runtimes (PATH + nvm / fnm / volta / mise / asdf / vite-plus)
+if node_p=$(command -v node 2>/dev/null); then
+  node_v=$("$node_p" --version 2>/dev/null | head -n 1 | sed 's/^v//')
+  emit "NODERUN" "node" "$node_p" "${node_v:-PATH 默认}"
+fi
+for np in \
+  "$HOME"/.nvm/versions/node/*/bin/node \
+  "$HOME"/.fnm/node-versions/*/installation/bin/node \
+  "$HOME"/.volta/tools/image/node/*/bin/node \
+  "$HOME"/.local/share/mise/installs/node/*/bin/node \
+  "$HOME"/.asdf/installs/nodejs/*/bin/node \
+  "$HOME"/.local/share/vite-plus/fallback-bin/node; do
+  if [ -x "$np" ]; then
+    node_v=$("$np" --version 2>/dev/null | head -n 1 | sed 's/^v//')
+    emit "NODERUN" "node" "$np" "${node_v:-本机已安装}"
+  fi
+done
+
+# 9. Node package managers
 for pm in pnpm npm yarn bun; do
   if np=$(command -v "$pm" 2>/dev/null); then
-    nv=$("$pm" --version 2>/dev/null | head -n 1)
-    emit "NODE" "$pm${nv:+ v$nv}" "$pm" "$np"
+    nv=$("$pm" --version 2>/dev/null | head -n 1 | sed 's/^v//')
+    emit "NODE" "$pm" "$np" "${nv:-PATH 默认}"
   fi
 done
 "#;
@@ -456,8 +546,12 @@ pub fn parse_toolchain_probe_output(raw: &str, env: ExecutionEnv) -> WorkspaceTo
             "REPO" => "REPO",
             "JDK" => "JDK",
             "GO" => "GO",
+            "GOROOT" => "GOROOT",
+            "GOPATH" => "GOPATH",
+            "GOPROXY" => "GOPROXY",
             "PY" => "PY",
             "CARGO" => "CARGO",
+            "NODERUN" => "NODERUN",
             "NODE" => "NODE",
             _ => continue,
         };
@@ -479,8 +573,12 @@ pub fn parse_toolchain_probe_output(raw: &str, env: ExecutionEnv) -> WorkspaceTo
             "REPO" => probe.maven_local_repos.push(cand),
             "JDK" => probe.java_homes.push(cand),
             "GO" => probe.go_executables.push(cand),
+            "GOROOT" => probe.go_roots.push(cand),
+            "GOPATH" => probe.go_paths.push(cand),
+            "GOPROXY" => probe.go_proxies.push(cand),
             "PY" => probe.python_executables.push(cand),
             "CARGO" => probe.cargo_executables.push(cand),
+            "NODERUN" => probe.node_executables.push(cand),
             "NODE" => probe.node_managers.push(cand),
             _ => {}
         }
@@ -603,12 +701,82 @@ fn probe_windows_local_blocking(workspace_root: &Path) -> WorkspaceToolchainProb
 
     // 4. Go / Python / Cargo / Node
     if let Some(go_path) = find_in_path_windows("go.exe") {
+        if let Some(root_dir) = Path::new(&go_path).parent().and_then(Path::parent) {
+            push_unique(
+                &mut probe.go_roots,
+                ToolchainCandidate {
+                    label: "Go (PATH)".into(),
+                    value: root_dir.to_string_lossy().into_owned(),
+                    detail: Some("PATH 默认".into()),
+                },
+            );
+        }
         push_unique(
             &mut probe.go_executables,
             ToolchainCandidate {
                 label: "Go (PATH)".into(),
                 value: go_path,
                 detail: Some("PATH 默认".into()),
+            },
+        );
+    }
+    if let Ok(gr) = std::env::var("GOROOT")
+        && Path::new(&gr).is_dir()
+    {
+        push_unique(
+            &mut probe.go_roots,
+            ToolchainCandidate {
+                label: "GOROOT".into(),
+                value: gr,
+                detail: Some("环境变量 GOROOT".into()),
+            },
+        );
+    }
+    let default_go_root = PathBuf::from(r"C:\Program Files\Go");
+    if default_go_root.is_dir() {
+        push_unique(
+            &mut probe.go_roots,
+            ToolchainCandidate {
+                label: "Go (Program Files)".into(),
+                value: default_go_root.to_string_lossy().into_owned(),
+                detail: Some("本机已安装".into()),
+            },
+        );
+    }
+    if let Ok(gp) = std::env::var("GOPATH")
+        && !gp.trim().is_empty()
+    {
+        push_unique(
+            &mut probe.go_paths,
+            ToolchainCandidate {
+                label: "GOPATH".into(),
+                value: gp,
+                detail: Some("环境变量 GOPATH".into()),
+            },
+        );
+    }
+    if let Some(home) = dirs::home_dir() {
+        let default_gopath = home.join("go");
+        if default_gopath.is_dir() {
+            push_unique(
+                &mut probe.go_paths,
+                ToolchainCandidate {
+                    label: "默认 GOPATH (~/go)".into(),
+                    value: default_gopath.to_string_lossy().into_owned(),
+                    detail: Some("Go 默认".into()),
+                },
+            );
+        }
+    }
+    if let Ok(gproxy) = std::env::var("GOPROXY")
+        && !gproxy.trim().is_empty()
+    {
+        push_unique(
+            &mut probe.go_proxies,
+            ToolchainCandidate {
+                label: gproxy.clone(),
+                value: gproxy,
+                detail: Some("环境变量 GOPROXY".into()),
             },
         );
     }
@@ -647,6 +815,39 @@ fn probe_windows_local_blocking(workspace_root: &Path) -> WorkspaceToolchainProb
             },
         );
     }
+    if let Some(node_path) = find_in_path_windows("node.exe") {
+        push_unique(
+            &mut probe.node_executables,
+            ToolchainCandidate {
+                label: "node".into(),
+                value: node_path,
+                detail: Some("PATH 默认".into()),
+            },
+        );
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let nvm_root = PathBuf::from(appdata).join("nvm");
+        if let Ok(rd) = fs::read_dir(&nvm_root) {
+            for entry in rd.flatten() {
+                let candidate = entry.path().join("node.exe");
+                if candidate.is_file() {
+                    let ver = entry
+                        .file_name()
+                        .to_string_lossy()
+                        .trim_start_matches('v')
+                        .to_owned();
+                    push_unique(
+                        &mut probe.node_executables,
+                        ToolchainCandidate {
+                            label: "node".into(),
+                            value: candidate.to_string_lossy().into_owned(),
+                            detail: Some(ver),
+                        },
+                    );
+                }
+            }
+        }
+    }
     for pm in ["pnpm", "npm", "yarn", "bun"] {
         if let Some(p) = find_in_path_windows(&format!("{pm}.cmd"))
             .or_else(|| find_in_path_windows(&format!("{pm}.exe")))
@@ -655,8 +856,8 @@ fn probe_windows_local_blocking(workspace_root: &Path) -> WorkspaceToolchainProb
                 &mut probe.node_managers,
                 ToolchainCandidate {
                     label: pm.to_owned(),
-                    value: pm.to_owned(),
-                    detail: Some(p),
+                    value: p,
+                    detail: Some("PATH 默认".into()),
                 },
             );
         }
@@ -799,14 +1000,14 @@ pub fn default_maven_lifecycles() -> Vec<BuildTaskItem> {
             detail: None,
         },
         BuildTaskItem {
-            label: "clean compile".into(),
-            goals: vec!["clean".into(), "compile".into()],
-            detail: Some("清理并重新编译".into()),
+            label: "site".into(),
+            goals: vec!["site".into()],
+            detail: None,
         },
         BuildTaskItem {
-            label: "clean install".into(),
-            goals: vec!["clean".into(), "install".into()],
-            detail: Some("清理并安装到本地仓库".into()),
+            label: "deploy".into(),
+            goals: vec!["deploy".into()],
+            detail: None,
         },
     ]
 }
@@ -1187,10 +1388,28 @@ pub fn build_command_spec(
             (program, args)
         }
         BuildKind::Node => {
-            let pm = cfg.node_package_manager.command_name(&project.host_root);
-            (pm.to_owned(), task.goals.clone())
+            if let Some(bin_dir) = parent_bin_dir(cfg.node_executable.trim()) {
+                env_vars.push(("AIO_NODE_BIN_DIR".to_owned(), bin_dir));
+            }
+            let pm = if !cfg.node_package_manager_executable.trim().is_empty() {
+                cfg.node_package_manager_executable.trim().to_owned()
+            } else {
+                cfg.node_package_manager
+                    .command_name(&project.host_root)
+                    .to_owned()
+            };
+            (pm, task.goals.clone())
         }
         BuildKind::Go => {
+            if !cfg.go_root.trim().is_empty() {
+                env_vars.push(("GOROOT".to_owned(), cfg.go_root.trim().to_owned()));
+            }
+            if !cfg.go_path.trim().is_empty() {
+                env_vars.push(("GOPATH".to_owned(), cfg.go_path.trim().to_owned()));
+            }
+            if !cfg.go_proxy.trim().is_empty() {
+                env_vars.push(("GOPROXY".to_owned(), cfg.go_proxy.trim().to_owned()));
+            }
             let prog = if cfg.go_executable.trim().is_empty() {
                 "go".to_owned()
             } else {
@@ -1240,6 +1459,18 @@ pub fn build_command_spec(
         args,
         env_vars,
     }
+}
+
+fn parent_bin_dir(exec_path: &str) -> Option<String> {
+    let trimmed = exec_path.trim().trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let idx = trimmed.rfind(['/', '\\'])?;
+    if idx == 0 {
+        return Some(trimmed[..1].to_owned());
+    }
+    Some(trimmed[..idx].to_owned())
 }
 
 /// Parses a compiler error file/line reference from Maven/javac, Cargo, Go, or TypeScript output.
@@ -1607,7 +1838,11 @@ mod tests {
             "SETTINGS|settings.xml|/home/dev/.m2/settings.xml|~/.m2 :: /data/maven/repo\n",
             "REPO|配置仓库 (settings.xml)|/data/maven/repo|来自 /home/dev/.m2/settings.xml\n",
             "JDK|JDK 17.0.12 (java-17-openjdk)|/usr/lib/jvm/java-17-openjdk|环境变量 JAVA_HOME\n",
-            "NODE|pnpm v9.15.0|pnpm|/usr/local/bin/pnpm\n",
+            "GOROOT|Go 1.23.4 (go)|/usr/local/go|go env GOROOT\n",
+            "GOPATH|go|/home/dev/go|go env GOPATH\n",
+            "GOPROXY|https://goproxy.cn,direct|https://goproxy.cn,direct|go env GOPROXY\n",
+            "NODERUN|node|/home/dev/.nvm/versions/node/v22.12.0/bin/node|22.12.0\n",
+            "NODE|pnpm|/usr/local/bin/pnpm|9.15.0\n",
         );
         let probe = parse_toolchain_probe_output(
             raw,
@@ -1619,6 +1854,103 @@ mod tests {
         assert_eq!(probe.maven_settings_files.len(), 1);
         assert_eq!(probe.maven_local_repos[0].value, "/data/maven/repo");
         assert_eq!(probe.java_homes[0].label, "JDK 17.0.12 (java-17-openjdk)");
-        assert_eq!(probe.node_managers[0].value, "pnpm");
+        assert_eq!(probe.go_roots[0].value, "/usr/local/go");
+        assert_eq!(probe.go_paths[0].value, "/home/dev/go");
+        assert_eq!(probe.go_proxies[0].value, "https://goproxy.cn,direct");
+        assert_eq!(
+            probe.node_executables[0].value,
+            "/home/dev/.nvm/versions/node/v22.12.0/bin/node"
+        );
+        assert_eq!(probe.node_managers[0].value, "/usr/local/bin/pnpm");
+    }
+
+    #[test]
+    fn go_build_spec_injects_goroot_gopath_and_goproxy() {
+        let proj = BuildProject {
+            id: "go:srv".into(),
+            name: "srv".into(),
+            kind: BuildKind::Go,
+            host_root: PathBuf::from("/tmp/srv"),
+            env: ExecutionEnv::Local,
+            env_root: "/tmp/srv".into(),
+            has_mvnw: false,
+            profiles: Vec::new(),
+            modules: Vec::new(),
+            tasks: Vec::new(),
+        };
+        let task = BuildTaskItem {
+            label: "build".into(),
+            goals: vec!["build".into(), "./...".into()],
+            detail: None,
+        };
+        let cfg = WorkspaceBuildConfig {
+            go_executable: "/usr/local/go/bin/go".into(),
+            go_root: "/usr/local/go".into(),
+            go_path: "/home/dev/go".into(),
+            go_proxy: "https://goproxy.cn,direct".into(),
+            ..Default::default()
+        };
+        let spec = build_command_spec(&proj, None, &task, &cfg);
+        assert_eq!(spec.program, "/usr/local/go/bin/go");
+        assert!(spec
+            .env_vars
+            .iter()
+            .any(|(k, v)| k == "GOROOT" && v == "/usr/local/go"));
+        assert!(spec
+            .env_vars
+            .iter()
+            .any(|(k, v)| k == "GOPATH" && v == "/home/dev/go"));
+        assert!(spec
+            .env_vars
+            .iter()
+            .any(|(k, v)| k == "GOPROXY" && v == "https://goproxy.cn,direct"));
+    }
+
+    #[test]
+    fn node_build_spec_uses_custom_runtime_bin_dir_and_pm_executable() {
+        let proj = BuildProject {
+            id: "node:web".into(),
+            name: "web".into(),
+            kind: BuildKind::Node,
+            host_root: PathBuf::from("/tmp/web"),
+            env: ExecutionEnv::Local,
+            env_root: "/tmp/web".into(),
+            has_mvnw: false,
+            profiles: Vec::new(),
+            modules: Vec::new(),
+            tasks: Vec::new(),
+        };
+        let task = BuildTaskItem {
+            label: "build".into(),
+            goals: vec!["run".into(), "build".into()],
+            detail: None,
+        };
+        let cfg = WorkspaceBuildConfig {
+            node_executable: "/home/dev/.nvm/versions/node/v22.12.0/bin/node".into(),
+            node_package_manager_executable: "/home/dev/.local/bin/pnpm".into(),
+            ..Default::default()
+        };
+        let spec = build_command_spec(&proj, None, &task, &cfg);
+        assert_eq!(spec.program, "/home/dev/.local/bin/pnpm");
+        assert_eq!(spec.args, vec!["run", "build"]);
+        assert!(spec.env_vars.iter().any(|(k, v)| {
+            k == "AIO_NODE_BIN_DIR" && v == "/home/dev/.nvm/versions/node/v22.12.0/bin"
+        }));
+    }
+
+    #[test]
+    fn posix_login_shell_falls_back_to_zsh_for_non_posix_shells() {
+        assert_eq!(resolve_posix_login_shell(Some("/bin/zsh")), "/bin/zsh");
+        assert_eq!(
+            resolve_posix_login_shell(Some("/opt/homebrew/bin/bash")),
+            "/opt/homebrew/bin/bash"
+        );
+        assert_eq!(
+            resolve_posix_login_shell(Some("/opt/homebrew/bin/fish")),
+            "/bin/zsh"
+        );
+        assert_eq!(resolve_posix_login_shell(Some("/usr/local/bin/nu")), "/bin/zsh");
+        assert_eq!(resolve_posix_login_shell(Some("")), "/bin/zsh");
+        assert_eq!(resolve_posix_login_shell(None), "/bin/zsh");
     }
 }

@@ -1,14 +1,13 @@
 use aio_workbench::UiPrefs;
 use gpui::{
-    App, Context, Div, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
+    App, Context, Div, InteractiveElement, IntoElement, MouseButton, Styled, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use crate::app_view::{AioApp, DomainTab, ResizeTarget};
 use crate::theme::{
-    ACCENT_BLUE, BG_CARD, BG_HOVER, BORDER_STRONG, BORDER_SUBTLE, IconName, RAIL_WIDTH,
-    RightPaneSize, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH, STAGE_MIN_WIDTH,
-    STATUSBAR_HEIGHT, TEXT_PRIMARY, c, icon, tip,
+    BG_SIDEBAR, BORDER_STRONG, BORDER_SUBTLE, RADIUS_LG, RightPaneSize, SIDEBAR_MAX_WIDTH,
+    SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH, STAGE_MIN_WIDTH, c,
 };
 
 pub(crate) struct Sidebars {
@@ -19,7 +18,6 @@ pub(crate) struct Sidebars {
     pub sql_open: bool,
     pub vault_open: bool,
     pub width: f32,
-    hovered: bool,
 }
 
 impl Sidebars {
@@ -35,12 +33,23 @@ impl Sidebars {
                 .sidebar_width
                 .unwrap_or(SIDEBAR_WIDTH)
                 .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH),
-            hovered: false,
         }
     }
 
-    fn toggle(&mut self, domain: DomainTab) {
-        let open = match domain {
+    pub fn is_open(&self, domain: DomainTab) -> bool {
+        match domain {
+            DomainTab::Agent => self.agent_open,
+            DomainTab::Settings => self.settings_open,
+            DomainTab::Ssh => self.ssh_open,
+            DomainTab::Code => self.code_open,
+            DomainTab::Sql => self.sql_open,
+            DomainTab::Vault => self.vault_open,
+            DomainTab::Terminal => false,
+        }
+    }
+
+    pub fn set_open(&mut self, domain: DomainTab, open: bool) {
+        let slot = match domain {
             DomainTab::Agent => &mut self.agent_open,
             DomainTab::Settings => &mut self.settings_open,
             DomainTab::Ssh => &mut self.ssh_open,
@@ -49,8 +58,18 @@ impl Sidebars {
             DomainTab::Vault => &mut self.vault_open,
             DomainTab::Terminal => return,
         };
-        *open = !*open;
-        self.hovered = false;
+        *slot = open;
+    }
+
+    pub fn set_width(&mut self, width: f32, workspace_width: f32) {
+        self.width = width
+            .round()
+            .clamp(SIDEBAR_MIN_WIDTH, Self::max_width(workspace_width));
+    }
+
+    fn toggle(&mut self, domain: DomainTab) {
+        let next = !self.is_open(domain);
+        self.set_open(domain, next);
     }
 
     pub fn max_width(workspace_width: f32) -> f32 {
@@ -63,17 +82,8 @@ impl Sidebars {
         workspace_width: f32,
         resizing: bool,
     ) -> Option<SidebarLayout> {
-        let open = match domain {
-            DomainTab::Agent => self.agent_open,
-            DomainTab::Settings => self.settings_open,
-            DomainTab::Ssh => self.ssh_open,
-            DomainTab::Code => self.code_open,
-            DomainTab::Sql => self.sql_open,
-            DomainTab::Vault => self.vault_open,
-            DomainTab::Terminal => false,
-        };
         // 窗口缩小时只限制显示宽度，恢复窗口后继续使用上次拖动的宽度。
-        open.then_some(SidebarLayout {
+        self.is_open(domain).then_some(SidebarLayout {
             width: self.width.min(Self::max_width(workspace_width)),
             resizing,
         })
@@ -87,28 +97,40 @@ pub(crate) struct SidebarLayout {
 }
 
 impl SidebarLayout {
+    /// Recessed rounded left navigation island (twin-island architecture):
+    /// sits symmetrically beside `island_surface()` on the deeper `shell_background()` trough
+    /// with matching `RADIUS_LG` corners, `ml_3 mb_3` outer inset, and calmer `BG_SIDEBAR`
+    /// luminance so visual focus naturally lands on the brighter right workspace island.
     pub fn panel(self) -> Div {
         div()
-            .w(px(self.width))
+            .w(px((self.width - 12.0).max(160.0)))
             .flex_shrink_0()
-            .h_full()
             .min_h_0()
-            .bg(c(crate::theme::BG_CHROME))
-            .when(self.resizing, |d| {
-                d.border_r_1().border_color(c(ACCENT_BLUE))
-            })
+            .ml_3()
+            .mb_3()
+            .rounded(px(RADIUS_LG))
+            .bg(c(BG_SIDEBAR))
+            .border_1()
+            .border_color(c(if self.resizing {
+                BORDER_STRONG
+            } else {
+                BORDER_SUBTLE
+            }))
+            .shadow(crate::ui::sidebar_island_shadow())
+            .overflow_hidden()
             .flex()
             .flex_col()
     }
 }
 
 /// Persisted per-tier preferred widths for all right-side panels managed by `AioApp`.
+/// All right-side AI conversation splits (Wiki AI, Code AI, Terminal AI, and Global Bot Dock)
+/// share the single `conversation` width so switching workspaces never shifts visual measure.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RightPanes {
     pub compact: f32,
     pub conversation: f32,
     pub preview: f32,
-    pub bot_dock: f32,
 }
 
 impl RightPanes {
@@ -120,25 +142,22 @@ impl RightPanes {
                 .unwrap_or(RightPaneSize::Compact.default_width()),
             conversation: prefs
                 .right_conversation_width
+                .or(prefs.code_agent_split_width)
+                .or(prefs.bot_dock_width)
                 .map(|w| RightPaneSize::Conversation.clamp_preferred(w))
                 .unwrap_or(RightPaneSize::Conversation.default_width()),
             preview: prefs
                 .right_preview_width
                 .map(|w| RightPaneSize::Preview.clamp_preferred(w))
                 .unwrap_or(RightPaneSize::Preview.default_width()),
-            bot_dock: prefs
-                .bot_dock_width
-                .map(|w| RightPaneSize::Conversation.clamp_preferred(w))
-                .unwrap_or(RightPaneSize::Conversation.default_width()),
         }
     }
 
     pub const fn tier_for_domain(domain: DomainTab) -> RightPaneSize {
         match domain {
             DomainTab::Ssh => RightPaneSize::Compact,
-            DomainTab::Vault => RightPaneSize::Conversation,
-            DomainTab::Agent => RightPaneSize::Preview,
-            _ => RightPaneSize::Preview,
+            DomainTab::Vault | DomainTab::Code | DomainTab::Terminal => RightPaneSize::Conversation,
+            DomainTab::Agent | DomainTab::Sql | DomainTab::Settings => RightPaneSize::Preview,
         }
     }
 
@@ -187,23 +206,30 @@ impl InspectorLayout {
         if self.overlay { 0. } else { self.width }
     }
 
-    pub fn panel(self) -> Div {
-        div()
+    /// Independent right-side rounded island (Bento multi-island architecture).
+    /// Separated from the primary workspace island by an `8px` dark trough (`ml_2`)
+    /// when inline, or elevated as a rounded floating drawer when narrow (`overlay`).
+    pub fn panel(self, bg_token: u32) -> Div {
+        crate::ui::island_frame(bg_token)
             .relative()
-            .when(self.overlay, |d| d.absolute().top_0().right_0().occlude())
+            .when(!self.overlay, |d| d.ml_2())
+            .when(self.overlay, |d| {
+                d.absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .occlude()
+                    .border_color(c(BORDER_STRONG))
+                    .shadow(crate::ui::popover_shadow())
+            })
+            .when(!self.overlay && self.resizing, |d| {
+                d.border_color(c(BORDER_STRONG))
+            })
             .w(px(self.width))
             .flex_shrink_0()
             .h_full()
             .min_h_0()
             .min_w_0()
-            .border_l_1()
-            .border_color(c(if self.resizing {
-                ACCENT_BLUE
-            } else {
-                BORDER_SUBTLE
-            }))
-            .flex()
-            .flex_col()
     }
 }
 
@@ -233,71 +259,31 @@ impl AioApp {
         cx.notify();
     }
 
+    /// Pure vertical trough resize seam aligned with the `8px` dark trough between the
+    /// left sidebar island and main stage island. Invisible at rest; reveals a centered
+    /// `3×40px` pill grip on hover or active drag (matching `ui::vertical_trough_seam`).
     pub fn render_sidebar_seam(
         &self,
-        sidebar: Option<SidebarLayout>,
+        sidebar: SidebarLayout,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let expanded = sidebar.is_some();
-        let divider = RAIL_WIDTH + sidebar.map_or(0., |s| s.width);
-        let (label, arrow) = match (self.domain == DomainTab::Code, expanded) {
-            (true, true) => ("收起左侧面板 (Alt+1)", IconName::ChevronLeft),
-            (true, false) => ("展开左侧面板 (Alt+1)", IconName::ChevronRight),
-            (false, true) => ("收起侧栏 (Ctrl+B)", IconName::ChevronLeft),
-            (false, false) => ("展开侧栏 (Ctrl+B)", IconName::ChevronRight),
-        };
-        let show_toggle = self.resizing.is_none() && (!expanded || self.sidebars.hovered);
-        div()
-            .id("sidebar-seam-trigger")
-            .absolute()
-            .top_0()
-            .bottom(px(if matches!(self.domain, DomainTab::Ssh | DomainTab::Code) {
-                STATUSBAR_HEIGHT
-            } else {
-                0.
-            }))
-            .left(px(divider - 5.))
-            .w(px(10.))
-            .when(expanded, |d| {
-                d.cursor_col_resize()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.resizing = Some(ResizeTarget::Sidebar);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    )
-                    .on_hover(cx.listener(|this, hovered, _, cx| {
-                        this.sidebars.hovered = *hovered;
-                        cx.notify();
-                    }))
-            })
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(show_toggle, |d| {
-                d.child(
-                    div()
-                        .id("sidebar-seam-toggle-btn")
-                        .flex_shrink_0()
-                        .w(px(18.))
-                        .h(px(36.))
-                        .rounded_md()
-                        .bg(c(BG_CARD))
-                        .border_1()
-                        .border_color(c(BORDER_STRONG))
-                        .hover(|s| s.bg(c(BG_HOVER)).border_color(c(ACCENT_BLUE)))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .tooltip(tip(label))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
-                        .child(icon(arrow, 13.).text_color(c(TEXT_PRIMARY))),
-                )
-            })
+        crate::ui::vertical_trough_seam(
+            "sidebar-seam-trigger",
+            "sidebar-resize-seam",
+            sidebar.resizing,
+        )
+        .absolute()
+        .top_0()
+        .bottom(px(12.0))
+        .left(px(sidebar.width))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                this.resizing = Some(ResizeTarget::Sidebar);
+                cx.stop_propagation();
+                cx.notify();
+            }),
+        )
     }
 }
 
@@ -357,9 +343,15 @@ mod tests {
     fn right_panes_use_three_tier_defaults_and_independent_domain_widths() {
         let mut panes = RightPanes::from_prefs(&UiPrefs::default());
         assert_eq!(panes.compact, 340.0);
-        assert_eq!(panes.conversation, 460.0);
+        assert_eq!(panes.conversation, 420.0);
         assert_eq!(panes.preview, 520.0);
-        assert_eq!(panes.bot_dock, 460.0);
+
+        // Legacy persisted bot_dock_width / code_agent_split_width hydrate the unified conversation tier.
+        let from_bot = RightPanes::from_prefs(&UiPrefs {
+            bot_dock_width: Some(500.0),
+            ..UiPrefs::default()
+        });
+        assert_eq!(from_bot.conversation, 500.0);
 
         assert_eq!(RightPanes::tier_for_domain(DomainTab::Ssh), RightPaneSize::Compact);
         assert_eq!(
@@ -371,7 +363,7 @@ mod tests {
         // Resizing SSH (Compact) must never widen Agent Inspector (Preview) or Wiki AI.
         panes.set_width(RightPaneSize::Compact, 390.0);
         assert_eq!(panes.width(RightPaneSize::Compact), 390.0);
-        assert_eq!(panes.width(RightPaneSize::Conversation), 460.0);
+        assert_eq!(panes.width(RightPaneSize::Conversation), 420.0);
         assert_eq!(panes.width(RightPaneSize::Preview), 520.0);
 
         let stage = 1480. - SIDEBAR_WIDTH;
@@ -408,7 +400,7 @@ mod tests {
             sidebar_width: Some(420.),
             ..UiPrefs::default()
         });
-        let narrow = 760. - RAIL_WIDTH;
+        let narrow = 760.;
         let left = width(&bars, DomainTab::Agent, narrow).unwrap();
         assert_eq!(narrow - left, STAGE_MIN_WIDTH);
         let inspector = InspectorLayout::new(

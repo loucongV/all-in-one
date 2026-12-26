@@ -1,3 +1,4 @@
+mod attach_image;
 mod diagnostics;
 mod image_preview;
 mod palette;
@@ -5,25 +6,30 @@ mod project;
 mod session;
 pub mod vault_picker;
 
+pub use diagnostics::UsageActivityCache;
+pub use palette::PaletteState;
+
 use gpui::{
     BoxShadow, Context, Div, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    ScrollHandle, Stateful, StatefulInteractiveElement, Styled, div, hsla,
+    ScrollHandle, Stateful, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 
 use crate::app_view::{ActiveModal, AioApp, ModalErrorField};
 use crate::theme::{
-    ACCENT_RED, BG_HOVER, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, c, icon,
+    ACCENT_RED, BG_CANVAS, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, RADIUS_LG,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, tip,
 };
+use crate::ui::icon_action_trigger;
 
 impl AioApp {
-    pub fn render_active_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn render_active_modal(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(modal) = self.active_modal.clone() else {
             return div().into_any_element();
         };
 
+        let is_vault_picker = matches!(modal, ActiveModal::VaultPicker);
         let body = match modal {
             ActiveModal::SessionAction { sid, dialog } => self
                 .render_command_dialog(sid, dialog, cx)
@@ -66,10 +72,16 @@ impl AioApp {
             } => self
                 .render_confirm_delete_session_modal(&session_id, has_worktree, cx)
                 .into_any_element(),
-            ActiveModal::VaultPicker => self.render_vault_picker_modal(cx).into_any_element(),
+            ActiveModal::VaultPicker => self.render_vault_picker_modal(window, cx).into_any_element(),
             ActiveModal::ConfirmProdVaultForAgent { entry } => self
                 .render_confirm_prod_vault_modal(*entry, cx)
                 .into_any_element(),
+        };
+
+        let secondary_modal = if is_vault_picker {
+            self.render_vault_editor_submodal(cx)
+        } else {
+            None
         };
 
         modal_backdrop("aio-modal-backdrop")
@@ -77,6 +89,19 @@ impl AioApp {
                 this.close_modal(cx);
             }))
             .child(body)
+            .when_some(secondary_modal, |backdrop, submodal| {
+                backdrop.child(
+                    modal_backdrop("vault-editor-submodal-backdrop")
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.vault.update(cx, |v, cx| v.cancel_secret_editing(cx));
+                            }),
+                        )
+                        .child(submodal),
+                )
+            })
             .into_any_element()
     }
 
@@ -89,22 +114,27 @@ impl AioApp {
     ) -> impl IntoElement + use<> {
         div()
             .px_5()
-            .py_4()
+            .py_3p5()
+            .rounded_t(px(RADIUS_LG - 1.0))
+            .bg(c(BG_PANEL))
             .border_b_1()
             .border_color(c(BORDER_SUBTLE))
+            .flex_shrink_0()
             .flex()
-            .items_start()
+            .items_center()
             .justify_between()
             .gap_3()
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap_0p5()
-                    .min_w_0()
                     .child(
                         div()
-                            .text_size(crate::theme::text_ui()).line_height(crate::theme::lh_ui())
+                            .text_size(crate::theme::text_ui())
+                            .line_height(crate::theme::lh_ui())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .child(title),
@@ -120,18 +150,11 @@ impl AioApp {
                     }),
             )
             .child(
-                div()
-                    .id(close_id)
-                    .w(px(26.0))
-                    .h(px(26.0))
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c(BG_HOVER)))
+                icon_action_trigger(close_id, false)
+                    .flex_shrink_0()
+                    .tooltip(tip("关闭 (Esc)"))
                     .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
-                    .child(icon(IconName::X, 14.0).text_color(c(TEXT_MUTED))),
+                    .child(icon(IconName::X, 14.0)),
             )
     }
 
@@ -144,28 +167,7 @@ impl AioApp {
 
 }
 
-pub(crate) fn form_input_frame(has_error: bool) -> gpui::Div {
-    div()
-        .w_full()
-        .px_3()
-        .rounded(px(crate::theme::RADIUS_MD))
-        .bg(c(crate::theme::BG_INPUT))
-        .border_1()
-        .border_color(if has_error {
-            c(ACCENT_RED)
-        } else {
-            c(BORDER_SUBTLE)
-        })
-        .hover(|s| {
-            s.border_color(if has_error {
-                c(ACCENT_RED)
-            } else {
-                c(BORDER_STRONG)
-            })
-        })
-        .flex()
-        .items_center()
-}
+pub(crate) use crate::ui::form_input_frame;
 
 pub(in crate::views) fn form_input(state: &Entity<InputState>, has_error: bool) -> impl IntoElement {
     form_input_frame(has_error)
@@ -357,23 +359,46 @@ impl ListSelection {
 }
 
 /// Shared full-bleed centered modal backdrop (Single Source of Truth for modal centering).
-/// Uses an airy translucent veil in Pure Light (instead of heavy gray smog) and deeper focus in Dark.
+/// Resolves `BG_SCRIM` directly (`rgba(4,4,8,0.48)` in Vibrancy Obsidian, `rgba(20,23,29,0.20)` in Neutral Alabaster).
 pub(in crate::views) fn modal_backdrop(id: &'static str) -> Stateful<Div> {
-    let scrim_alpha = if crate::theme::is_light_theme() {
-        0.22
-    } else {
-        0.48
-    };
     div()
         .id(id)
         .absolute()
         .inset_0()
         .occlude()
-        .bg(hsla(0.0, 0.0, 0.0, scrim_alpha))
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .bg(c(crate::theme::BG_SCRIM))
         .flex()
         .items_center()
         .justify_center()
         .p_6()
+}
+
+pub(in crate::views) fn modal_shell(width: f32) -> Div {
+    div()
+        .w(px(width))
+        .max_w_full()
+        .rounded(px(RADIUS_LG))
+        .bg(c(BG_CANVAS))
+        .border_1()
+        .border_color(c(BORDER_STRONG))
+        .shadow(modal_shadow())
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+}
+
+pub(in crate::views) fn modal_footer() -> Div {
+    div()
+        .px_5()
+        .py_3()
+        .rounded_b(px(RADIUS_LG - 1.0))
+        .bg(c(BG_PANEL))
+        .border_t_1()
+        .border_color(c(BORDER_SUBTLE))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
 }
 
 pub(in crate::views) fn modal_shadow() -> Vec<BoxShadow> {

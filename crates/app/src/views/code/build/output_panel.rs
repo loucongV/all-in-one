@@ -9,8 +9,8 @@ use gpui::{
 use super::{BuildRunStatus, output_line_color};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_RED,
-    ACCENT_RED_BG, BG_CHROME, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, EDITOR_BG,
-    IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, tip,
+    ACCENT_RED_BG, BG_CHROME, BG_HOVER, BORDER_SUBTLE, EDITOR_BG, IconName, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY, c, icon, tip,
 };
 use crate::views::code::{CodeWorkbenchView, EditorPane};
 
@@ -55,9 +55,6 @@ impl CodeWorkbenchView {
             .h(px(self.build.output_height))
             .w_full()
             .flex_shrink_0()
-            .bg(c(BG_PANEL))
-            .border_t_1()
-            .border_color(c(BORDER_STRONG))
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -67,6 +64,7 @@ impl CodeWorkbenchView {
                     .h(px(32.0))
                     .w_full()
                     .flex_shrink_0()
+                    .rounded_t(px(crate::theme::RADIUS_LG - 1.0))
                     .bg(c(BG_CHROME))
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
@@ -239,6 +237,7 @@ impl CodeWorkbenchView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .rounded_b(px(crate::theme::RADIUS_LG - 1.0))
                     .bg(c(EDITOR_BG))
                     .px_3()
                     .py_1p5()

@@ -36,32 +36,32 @@ const DARK_SWATCH: ThemeSwatchPalette = ThemeSwatchPalette {
     id: "theme-swatch-dark",
     mode: UiThemeMode::Dark,
     title: "深色",
-    tag: "Graphite Dark",
-    bg: 0x111215,
-    side: 0x16171B,
-    card: 0x1E2026,
-    border: 0x2A2D36,
-    cta: 0xE8EAF0,
-    cta_fg: 0x131417,
-    accent: 0x5EC293,
-    ink: 0xECEEF2,
-    muted: 0x69707E,
+    tag: "Vibrancy Obsidian",
+    bg: 0x0E0E11,
+    side: 0x131316,
+    card: 0x1A1A1E,
+    border: 0x2A2A30,
+    cta: 0xECECEF,
+    cta_fg: 0x09090B,
+    accent: 0x34D399,
+    ink: 0xF2F2F4,
+    muted: 0x686872,
 };
 
 const LIGHT_SWATCH: ThemeSwatchPalette = ThemeSwatchPalette {
     id: "theme-swatch-light",
     mode: UiThemeMode::Light,
     title: "亮色",
-    tag: "Pure Light",
-    bg: 0xFFFFFF,
-    side: 0xF7F7F8,
-    card: 0xFFFFFF,
-    border: 0xE4E4E7,
-    cta: 0x0D0D0D,
+    tag: "Neutral Alabaster",
+    bg: 0xE2E4E8,
+    side: 0xECEDF0,
+    card: 0xF5F6F8,
+    border: 0xD2D5DC,
+    cta: 0x2D68D6,
     cta_fg: 0xFFFFFF,
-    accent: 0x10A37F,
-    ink: 0x0D0D0D,
-    muted: 0x6B6B76,
+    accent: 0x15855E,
+    ink: 0x272C35,
+    muted: 0x5E6775,
 };
 
 fn render_theme_card(
@@ -357,37 +357,10 @@ impl AioApp {
             );
 
         let cur_theme = self.theme_mode;
-        let cur_render_mode = cx.text_rendering_mode();
-        let is_grayscale = cur_render_mode == gpui::TextRenderingMode::Grayscale;
-        let render_switcher = crate::ui::segmented_track()
-            .child(
-                crate::ui::segmented_item("text-render-grayscale", is_grayscale)
-                    .h(px(26.))
-                    .px_3()
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
-                        cx.refresh_windows();
-                    }))
-                    .child("灰度平滑"),
-            )
-            .child(
-                crate::ui::segmented_item("text-render-subpixel", !is_grayscale)
-                    .h(px(26.))
-                    .px_3()
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.set_text_rendering_mode(gpui::TextRenderingMode::Subpixel);
-                        cx.refresh_windows();
-                    }))
-                    .child(if cfg!(target_os = "windows") {
-                        "ClearType"
-                    } else {
-                        "次像素平滑"
-                    }),
-            );
 
         div()
             .w_full()
-            .max_w(px(760.))
+            .max_w(px(780.))
             .mx_auto()
             .px_6()
             .py_6()
@@ -433,9 +406,7 @@ impl AioApp {
                 crate::ui::surface_card()
                     .child(setting_row("字号预设", None, preset_switcher))
                     .child(row_divider())
-                    .child(setting_row("精细调节", None, stepper))
-                    .child(row_divider())
-                    .child(setting_row("文字抗锯齿", None, render_switcher)),
+                    .child(setting_row("精细调节", None, stepper)),
             )
             .into_any_element()
     }

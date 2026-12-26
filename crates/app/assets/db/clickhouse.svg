@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none">
+  <!-- ClickHouse 5 iconic vertical bars -->
+  <rect x="2.2" y="3.2" width="2.7" height="12.6" rx="0.7" fill="#FFCC00"/>
+  <rect x="2.2" y="16.4" width="2.7" height="4.4" rx="0.7" fill="#FF2E2E"/>
+  <rect x="6.5" y="3.2" width="2.7" height="17.6" rx="0.7" fill="#FFCC00"/>
+  <rect x="10.8" y="3.2" width="2.7" height="17.6" rx="0.7" fill="#FFCC00"/>
+  <rect x="15.1" y="3.2" width="2.7" height="17.6" rx="0.7" fill="#FFCC00"/>
+  <rect x="19.4" y="8.8" width="2.7" height="6.4" rx="0.7" fill="#FFCC00"/>
+</svg>

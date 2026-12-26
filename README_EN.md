@@ -33,20 +33,20 @@ Unifying **multi-agent collaboration, code intelligence & Git/build tooling, GPU
 - **Split Panes & Unified Markdown**: Independent primary/split tab groups, unified Markdown editor/preview, and selection popovers to quote code or docs directly into any AI session.
 - **Visual Git & Multi-Language Build Runner**: Side-by-side/unified Diff, stage/commit/pull/push, branch switcher, virtualized commit log, and build runner for Maven, Gradle, Cargo, Go, Node, and Python.
 
-### 3. Native Terminal & SSH / SFTP
+### 3. Native Terminal, Host Telemetry & SSH / SFTP
 - **GPU-Accelerated Terminal**: Built on `alacritty_terminal` + `portable-pty` with multi-tab layouts, arbitrary nested splits, and transparent **Local & Windows/WSL** execution.
-- **SSH Host Library & Dockable SFTP**: Organize SSH hosts with tags, browse/transfer files over SFTP docked to the bottom or right, and quote selected terminal logs straight to AI for troubleshooting.
+- **SSH Host Library, Live Telemetry & SFTP**: Organize SSH hosts with tags, inspect real-time remote Linux CPU / memory / disk / network / NVIDIA GPU / Huawei Ascend NPU metrics inline, browse/transfer files over dockable SFTP, and click the top-bar brand icon anytime for a compact local machine load popover.
 
 ### 4. SQL & Redis Database Workbench
-- **Multi-Engine Support**: **MySQL, PostgreSQL, TiDB, ClickHouse, SQLite**, and **Redis** (Standalone & Cluster, with TLS).
-- **Engineering Ergonomics**: Virtualized result grids, schema & DDL viewer, SQL execution history, SSH jump-host tunneling, and mandatory write confirmation for connections tagged `prod` / `生产`.
+- **Multi-Engine Support**: **MySQL, PostgreSQL, TiDB, ClickHouse, SQLite**, and **Redis** (Standalone & Cluster, with TLS), with dedicated engine icons and cascading context menus.
+- **Engineering Ergonomics**: Virtualized result grids, multi-row selection with `Ctrl+C` data extractors (`TSV` / `CSV` / `SQL Inserts` / `SQL Updates` / `WHERE`) and async file export, schema & DDL viewer, SQL execution history, and mandatory write confirmation for connections tagged `prod` / `生产`.
 
 ### 5. Encrypted Vault & Local LLM Wiki
 - **OS-Backed Secret Isolation**: Passwords and tokens are persisted exclusively in the OS keyring (macOS Keychain, Windows Credential Manager, Linux Secret Service) or Windows DPAPI on WSL2—never plaintext SQLite.
 - **Quick Launcher & Local Wiki**: Press `Ctrl+Shift+K` (`⌘⇧K`) to search secrets, parameterized command templates, and Markdown Wiki docs with SQLite FTS5 search, backlinks, and plaintext secret linting.
 
 ### 6. Dual-Theme Design System
-- Crafted **Graphite Dark** and **Pure Light** floating-island themes with live UI zoom (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`) and a searchable keyboard shortcuts catalog (`Ctrl+/`). See [docs/UI-SYSTEM.md](docs/UI-SYSTEM.md).
+- Crafted **Vibrancy Obsidian (Dark)** and **Neutral Alabaster (Eye-Comfort Light)** floating-island themes with a 7-tier semantic typography scale, live UI zoom (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`), and a searchable keyboard shortcuts catalog (`Ctrl+/`). See [docs/UI-SYSTEM.md](docs/UI-SYSTEM.md).
 
 ---
 
@@ -56,12 +56,12 @@ Download pre-built packages from [GitHub Releases](https://github.com/loucongV/a
 
 | Platform | Arch | Package | Notes |
 | :--- | :--- | :--- | :--- |
-| **Windows** | `x86_64` | `All-in-One-1.0.0-windows-x86_64-setup.exe` | Per-user Inno Setup installer (no admin required, in-place upgrades) |
-| **Windows** | `x86_64` | `All-in-One-1.0.0-windows-x86_64-portable.zip` | Portable zip containing `aio.exe` |
-| **macOS** | Apple Silicon (`arm64`) | `All-in-One-1.0.0-macos-arm64.dmg` | Drag `All-in-One.app` to `Applications` |
-| **macOS** | Intel (`x86_64`) | `All-in-One-1.0.0-macos-x86_64.dmg` | Drag `All-in-One.app` to `Applications` |
-| **Linux** | `x86_64` | `all-in-one_1.0.0_amd64.deb` | Debian / Ubuntu: `sudo apt install ./all-in-one_1.0.0_amd64.deb` |
-| **Linux** | `x86_64` | `All-in-One-1.0.0-linux-x86_64.tar.gz` | Portable archive with `aio`, `.desktop` entry, and icon |
+| **Windows** | `x86_64` | `All-in-One-1.0.1-windows-x86_64-setup.exe` | Per-user Inno Setup installer (no admin required, in-place upgrades) |
+| **Windows** | `x86_64` | `All-in-One-1.0.1-windows-x86_64-portable.zip` | Portable zip containing `aio.exe` |
+| **macOS** | Apple Silicon (`arm64`) | `All-in-One-1.0.1-macos-arm64.dmg` | Drag `All-in-One.app` to `Applications` |
+| **macOS** | Intel (`x86_64`) | `All-in-One-1.0.1-macos-x86_64.dmg` | Drag `All-in-One.app` to `Applications` |
+| **Linux** | `x86_64` | `all-in-one_1.0.1_amd64.deb` | Debian / Ubuntu: `sudo apt install ./all-in-one_1.0.1_amd64.deb` |
+| **Linux** | `x86_64` | `All-in-One-1.0.1-linux-x86_64.tar.gz` | Portable archive with `aio`, `.desktop` entry, and icon |
 
 > **macOS Gatekeeper Note**: Community builds are ad-hoc signed and not yet Apple-notarized. On first launch, clear the quarantine attribute if macOS warns about an unidentified developer:
 > ```bash
@@ -73,7 +73,7 @@ Download pre-built packages from [GitHub Releases](https://github.com/loucongV/a
 ## Building from Source
 
 ### Prerequisites
-- **Rust**: Stable toolchain (Edition 2024, Rust 1.85+ recommended)
+- **Rust**: Stable toolchain (Edition 2024, Rust 1.87+ recommended)
 - **Linux (Ubuntu / Debian)**:
   ```bash
   sudo apt-get update && sudo apt-get install -y \

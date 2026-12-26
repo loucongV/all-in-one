@@ -1,36 +1,45 @@
 //! GPUI rendering for `SqlWorkbenchView` following `docs/UI-SYSTEM.md` and Islands Dark tokens.
 
+mod context_menu;
 mod dialogs;
+mod engine_icons;
 mod results;
 mod sidebar;
 
 use aio_db::ide_db::DbColor;
-use aio_db::{DbPreset, RedisDeployMode, ResultPaneDock};
+use aio_db::{DbPreset, ResultPaneDock};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent,
-    MouseUpEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    Anchor, AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    MouseMoveEvent, MouseUpEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, px,
 };
+use gpui_component::FocusableExt as _;
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Editor, Input, InputState};
-use gpui_component::menu::PopupMenuItem;
+use gpui_component::input::Editor;
+use gpui_component::popover::Popover;
+use gpui_component::scroll::ScrollbarMode;
 use gpui_component::table::DataTable;
 
 use super::{SqlTab, SqlTabKind, SqlWorkbenchView};
+use engine_icons::{db_engine_icon, db_source_icon};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_GREEN, ACCENT_GREEN_BG,
-    ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT,
-    BORDER_STRONG, BORDER_SUBTLE, EDITOR_BG, IconName, STATUSBAR_HEIGHT, SUBBAR_HEIGHT,
-    SYN_KEYWORD, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon,
-    matched_dropdown_menu, tip,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_GREEN_BORDER,
+    ACCENT_GREEN_TEXT, ACCENT_RED, ACCENT_RED_BG, ACCENT_RED_BORDER, ACCENT_RED_TEXT, BG_ACTIVE,
+    BG_CANVAS, BG_CODE_HEADER, BG_HOVER, BG_INPUT, BG_PANEL, BORDER_SUBTLE, EDITOR_BG, IconName,
+    RADIUS_LG, RADIUS_MD, RADIUS_SM, SUBBAR_HEIGHT, SYN_KEYWORD, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, c, compact_button, icon, text_caption, tip,
+};
+use crate::ui::{
+    compact_search_filter_input, control_inset_shadow, icon_action_trigger, island_frame,
+    menu_item_row, menu_panel,
 };
 use crate::views::workspace_sidebar::SidebarLayout;
 use results::ConsoleResultContext;
 
-/// Shared height for the secondary toolbar row (left filter bar, right SQL Console toolbar,
-/// and right Table Data WHERE bar) so horizontal hairlines stay pixel-aligned across panes.
-pub(super) const SQL_TOOLBAR_HEIGHT: f32 = 36.0;
+/// Shared height for the secondary toolbar row (Console toolbar, Table Data WHERE bar).
+pub(super) const SQL_TOOLBAR_HEIGHT: f32 = 40.0;
 
 impl SqlWorkbenchView {
     pub fn render_workbench(
@@ -44,7 +53,6 @@ impl SqlWorkbenchView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(c(BG_CHROME))
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -72,18 +80,30 @@ impl SqlWorkbenchView {
                     .flex()
                     .overflow_hidden()
                     .when_some(sidebar, |d, layout| {
-                        d.child(self.render_database_tree(layout, cx))
+                        d.child(self.render_database_tree(layout, window, cx))
                     })
                     .child(
-                        crate::ui::island_surface()
-                            .flex_row()
+                        crate::ui::stage_island_row(sidebar.is_some())
                             .child(self.render_main_stage(window, cx))
                             .when_some(self.history_drawer.as_ref(), |d, drawer| {
-                                d.child(self.render_history_drawer(drawer, cx))
+                                d.child(self.render_history_drawer(drawer, window, cx))
                             }),
                     ),
             )
-            .child(self.render_status_bar(cx))
+            .when_some(self.notice.clone(), |d, (msg, is_err)| {
+                d.child(crate::ui::floating_toast_slot(
+                    12.0,
+                    crate::ui::floating_toast_card("sql-notice-toast", msg, is_err).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.notice = None;
+                            cx.notify();
+                        }),
+                    ),
+                ))
+            })
+            .when_some(self.tree_context_menu.clone(), |d, menu| {
+                d.child(self.render_tree_context_menu(menu, window, cx))
+            })
             .when_some(self.overlay.clone(), |d, overlay| {
                 d.child(self.render_overlay(overlay, window, cx))
             })
@@ -94,49 +114,103 @@ impl SqlWorkbenchView {
     // -------------------------------------------------------------------------
 
 
-    fn render_main_stage(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+    fn render_main_stage(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.tabs.is_empty() {
+            return island_frame(BG_CANVAS)
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(self.render_empty_stage(cx))
+                .into_any_element();
+        }
+        let Some(tab) = self.active_tab() else {
+            return island_frame(BG_CANVAS)
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(self.render_tab_bar(cx))
+                .into_any_element();
+        };
+
+        if let SqlTabKind::Console {
+            editor,
+            result_sets,
+            messages,
+            last_message,
+            last_error,
+            bottom_tab,
+            ..
+        } = &tab.kind
+        {
+            let dock = self.store.result_dock;
+            let side_dock = dock == ResultPaneDock::Right;
+            let result_collapsed = self.store.result_collapsed;
+            let result_maximized = self.result_maximized && !result_collapsed;
+            let result_ctx = ConsoleResultContext {
+                tab_id: &tab.id,
+                result_sets,
+                messages,
+                last_message: last_message.as_deref(),
+                last_error: last_error.as_deref(),
+                bottom_tab: *bottom_tab,
+            };
+
+            if result_maximized {
+                return island_frame(BG_CANVAS)
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(self.render_tab_bar(cx))
+                    .child(self.render_console_toolbar(tab, cx))
+                    .child(self.render_console_result_pane(result_ctx, window, cx))
+                    .into_any_element();
+            }
+
+            let editor_island = island_frame(EDITOR_BG)
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(self.render_tab_bar(cx))
+                .child(self.render_console_toolbar(tab, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h(px(100.0))
+                        .min_w(px(200.0))
+                        .pb_1()
+                        .overflow_hidden()
+                        .child(
+                            Editor::new(editor)
+                                .h(gpui::relative(1.0))
+                                .size_full()
+                                .appearance(false)
+                                .bordered(false),
+                        ),
+                );
+
+            return div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .flex()
+                .when(!side_dock, |d| d.flex_col())
+                .when(side_dock, |d| d.flex_row())
+                .child(editor_island)
+                .child(self.render_console_result_pane(result_ctx, window, cx))
+                .into_any_element();
+        }
+
+        island_frame(BG_CANVAS)
             .flex_1()
             .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .when(self.tabs.is_empty(), |d| d.child(self.render_empty_stage(cx)))
-            .when(!self.tabs.is_empty(), |d| {
-                d.child(self.render_tab_bar(cx)).when_some(
-                    self.active_tab(),
-                    |d, tab| d.child(self.render_active_tab(tab, window, cx)),
-                )
-            })
+            .min_h_0()
+            .child(self.render_tab_bar(cx))
+            .child(self.render_non_console_tab(tab, window, cx))
+            .into_any_element()
     }
 
     fn render_empty_stage(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let has_sources = !self.sources.is_empty();
-        let kbd = |key: &'static str, label: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .child(
-                    div()
-                        .px_1p5()
-                        .py(px(1.5))
-                        .rounded(px(4.0))
-                        .bg(c(BG_CARD))
-                        .border_1()
-                        .border_color(c(BORDER_SUBTLE))
-                        .text_size(crate::theme::text_micro())
-                        .text_color(c(TEXT_SECONDARY))
-                        .child(key),
-                )
-                .child(
-                    div()
-                        .text_size(crate::theme::text_caption())
-                        .text_color(c(TEXT_MUTED))
-                        .child(label),
-                )
-        };
 
         div()
             .flex_1()
@@ -146,76 +220,71 @@ impl SqlWorkbenchView {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap_5()
+            .gap_3()
             .px_6()
             .child(
                 div()
+                    .w(px(44.0))
+                    .h(px(44.0))
+                    .rounded(px(RADIUS_LG))
+                    .bg(c(BG_PANEL))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .shadow(crate::ui::surface_shadow())
                     .flex()
-                    .flex_col()
                     .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .w(px(36.0))
-                            .h(px(36.0))
-                            .rounded(px(10.0))
-                            .bg(c(BG_CARD))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icon(IconName::Database, 18.0).text_color(c(ACCENT_BLUE))),
-                    )
-                    .child(
-                        div()
-                            .text_size(crate::theme::text_title())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT_PRIMARY))
-                            .child("SQL 数据库工作台"),
-                    )
-                    .child(
-                        div()
-                            .text_size(crate::theme::text_ui())
-                            .text_color(c(TEXT_MUTED))
-                            .child("MySQL · TiDB · PostgreSQL · ClickHouse · Redis · SQLite — 虚拟滚动结果集与一键复用 SSH 隧道"),
-                    ),
+                    .justify_center()
+                    .child(icon(IconName::Database, 20.0).text_color(c(TEXT_SECONDARY))),
             )
             .child(
                 div()
+                    .text_size(crate::theme::text_subtitle())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(c(TEXT_PRIMARY))
+                    .child(if has_sources {
+                        "选择表或新建控制台"
+                    } else {
+                        "添加数据库连接"
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(crate::theme::text_caption())
+                    .text_color(c(TEXT_MUTED))
+                    .child(if has_sources {
+                        "从左侧展开数据源查看表，或直接打开 SQL 控制台"
+                    } else {
+                        "支持 MySQL、PostgreSQL、ClickHouse、Redis 与 SQLite"
+                    }),
+            )
+            .child(
+                div()
+                    .pt_1()
                     .flex()
                     .items_center()
-                    .gap_2p5()
+                    .gap_2()
                     .child(
-                        action_button("sql-empty-new-conn")
-                            .primary()
+                        compact_button("sql-empty-new-conn")
+                            .h(px(32.0))
+                            .px_3()
                             .icon(IconName::Plus)
-                            .label("新建数据库连接")
+                            .label("新建连接")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_new_connection_modal(DbPreset::Mysql, window, cx);
                             })),
                     )
                     .when(has_sources, |d| {
                         d.child(
-                            action_button("sql-empty-new-console")
-                                .secondary()
+                            compact_button("sql-empty-new-console")
+                                .h(px(32.0))
+                                .px_3()
                                 .icon(IconName::Terminal)
-                                .label("新建 SQL 控制台")
+                                .label("新建控制台")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_new_console(None, None, String::new(), window, cx);
                                 })),
                         )
                     }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .child(kbd("Ctrl Enter", "执行当前语句"))
-                    .child(kbd("Ctrl Shift Enter", "执行全部"))
-                    .child(kbd("Ctrl N", "新建控制台"))
-                    .child(kbd("Alt 1", "数据库树")),
             )
     }
 
@@ -224,10 +293,11 @@ impl SqlWorkbenchView {
             .h(px(SUBBAR_HEIGHT))
             .w_full()
             .flex_shrink_0()
-            .bg(c(BG_CHROME))
+            .rounded_t(px(RADIUS_LG - 1.0))
+            .bg(c(BG_CODE_HEADER))
             .border_b_1()
             .border_color(c(BORDER_SUBTLE))
-            .px_1p5()
+            .px_2()
             .id("sql-tab-bar")
             .overflow_x_scroll()
             .flex()
@@ -236,12 +306,28 @@ impl SqlWorkbenchView {
             .children(self.tabs.iter().map(|tab| {
                 let is_active = self.active_tab_id.as_deref() == Some(tab.id.as_str());
                 let tid_sel = tab.id.clone();
+                let tid_mid = tab.id.clone();
                 let tid_close = tab.id.clone();
-                let tab_icon = match tab.kind {
-                    SqlTabKind::Console { .. } => IconName::FileCode,
-                    SqlTabKind::TableData { .. } => IconName::Table,
-                    SqlTabKind::Ddl { .. } => IconName::Code,
-                    SqlTabKind::RedisBrowser(_) => IconName::Database,
+                let tab_icon_el = match tab.kind {
+                    SqlTabKind::RedisBrowser(_) => {
+                        db_engine_icon(DbPreset::Redis, 13.0).into_any_element()
+                    }
+                    SqlTabKind::Console { .. } => tab
+                        .source_id
+                        .as_deref()
+                        .and_then(|sid| self.source_by_id(sid))
+                        .map(|s| db_source_icon(s, 13.0))
+                        .unwrap_or_else(|| {
+                            icon(IconName::FileCode, 12.5)
+                                .text_color(c(TEXT_SECONDARY))
+                                .into_any_element()
+                        }),
+                    SqlTabKind::TableData { .. } => icon(IconName::Table, 12.5)
+                        .text_color(c(ACCENT_BLUE))
+                        .into_any_element(),
+                    SqlTabKind::Ddl { .. } => icon(IconName::Code, 12.5)
+                        .text_color(c(TEXT_SECONDARY))
+                        .into_any_element(),
                 };
                 let src_color = tab
                     .source_id
@@ -254,34 +340,46 @@ impl SqlWorkbenchView {
                     .id(SharedString::from(format!("sql-tab-{}", tab.id)))
                     .h(px(26.0))
                     .px_2()
-                    .rounded_sm()
+                    .rounded(px(RADIUS_SM))
                     .flex_shrink_0()
                     .cursor_pointer()
-                    .bg(if is_active { c(EDITOR_BG) } else { c(BG_CHROME) })
-                    .border_1()
-                    .border_color(if is_active {
-                        c(BORDER_STRONG)
-                    } else {
-                        c(BG_CHROME)
+                    .when(is_active, |d| {
+                        d.bg(c(BG_ACTIVE))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .shadow(control_inset_shadow())
                     })
-                    .hover(|s| s.bg(if is_active { c(EDITOR_BG) } else { c(BG_HOVER) }))
+                    .when(!is_active, |d| {
+                        d.border_1()
+                            .border_color(c(BG_CODE_HEADER))
+                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                    })
                     .flex()
                     .items_center()
                     .gap_1p5()
-                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
+                    .font_family("JetBrains Mono")
+                    .text_size(text_caption())
+                    .line_height(crate::theme::lh_caption())
                     .text_color(if is_active {
                         c(TEXT_PRIMARY)
                     } else {
                         c(TEXT_SECONDARY)
                     })
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _, _, cx| {
+                            this.close_tab(&tid_mid, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select_tab(tid_sel.clone(), cx);
                     }))
                     .when_some(src_color, |d, col| {
-                        d.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(c(col)))
+                        d.child(div().w(px(5.5)).h(px(5.5)).rounded_full().bg(c(col)))
                     })
-                    .child(icon(tab_icon, 12.0).text_color(c(TEXT_SECONDARY)))
-                    .child(tab.title.clone())
+                    .child(tab_icon_el)
+                    .child(div().max_w(px(190.0)).truncate().child(tab.title.clone()))
                     .child(
                         div()
                             .id(SharedString::from(format!("sql-tab-close-{}", tab.id)))
@@ -300,470 +398,672 @@ impl SqlWorkbenchView {
                     )
             }))
             .child(
-                div()
-                    .id("sql-tab-add")
-                    .w(px(24.0))
-                    .h(px(24.0))
-                    .rounded_sm()
-                    .flex_shrink_0()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c(BG_HOVER)))
+                icon_action_trigger("sql-tab-add", false)
+                    .w(px(26.0))
+                    .h(px(26.0))
                     .tooltip(tip("新建 SQL 控制台 (Ctrl+N)"))
-                    .flex()
-                    .items_center()
-                    .justify_center()
                     .on_click(cx.listener(|this, _, window, cx| {
                         let sid = this.active_tab().and_then(|t| t.source_id.clone());
                         let db = this.active_tab().and_then(|t| t.database.clone());
                         this.open_new_console(sid, db, String::new(), window, cx);
                     }))
-                    .child(icon(IconName::Plus, 13.0).text_color(c(TEXT_SECONDARY))),
+                    .child(icon(IconName::Plus, 13.5)),
             )
     }
 
-    fn render_active_tab(
+    fn render_console_toolbar(&self, tab: &SqlTab, cx: &mut Context<Self>) -> impl IntoElement {
+        let source = tab
+            .source_id
+            .as_deref()
+            .and_then(|id| self.source_by_id(id));
+        let is_manual_tx = tab
+            .source_id
+            .as_deref()
+            .is_some_and(|id| self.manual_tx_sources.contains(id));
+
+        let available_dbs: Vec<String> = tab
+            .source_id
+            .as_deref()
+            .and_then(|id| self.databases_by_source.get(id))
+            .map(|d| d.names.clone())
+            .unwrap_or_default();
+
+        let cur_src_id = tab.source_id.clone();
+        let cur_src_name = source
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| "选择数据源".to_owned());
+        let cur_db = tab
+            .database
+            .clone()
+            .or_else(|| available_dbs.first().cloned());
+
+        let sources_menu_items: Vec<(String, String, Option<DbPreset>, String)> = self
+            .sources
+            .iter()
+            .map(|s| {
+                (
+                    s.id.clone(),
+                    s.name.clone(),
+                    DbPreset::from_source(s),
+                    DbPreset::badge_for_source(s).to_owned(),
+                )
+            })
+            .collect();
+
+        let history_open = self.history_drawer.is_some();
+        let view_for_src = cx.entity().downgrade();
+        let view_for_db = cx.entity().downgrade();
+        let cur_src_for_src_menu = cur_src_id.clone();
+        let cur_src_for_db_menu = cur_src_id.clone();
+        let cur_db_for_menu = cur_db.clone();
+        let dbs_for_menu = available_dbs.clone();
+
+        let mut trigger_shrink_style = gpui::StyleRefinement::default();
+        trigger_shrink_style.size.width = Some(gpui::relative(1.0).into());
+        trigger_shrink_style.min_size.width = Some(px(0.0).into());
+
+        let src_tooltip = format!("数据源：{cur_src_name}（点击切换）");
+        let src_trigger = Button::new("sql-toolbar-source-dd")
+            .xsmall()
+            .ghost()
+            .w_full()
+            .min_w_0()
+            .h(px(26.0))
+            .px_2()
+            .rounded(px(RADIUS_MD))
+            .bg(c(BG_INPUT))
+            .border_1()
+            .border_color(c(BORDER_SUBTLE))
+            .shadow(control_inset_shadow())
+            .overflow_hidden()
+            .tooltip(src_tooltip)
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(if let Some(src) = source {
+                                db_source_icon(src, 14.0)
+                            } else {
+                                icon(IconName::Database, 13.0)
+                                    .text_color(c(TEXT_MUTED))
+                                    .flex_shrink_0()
+                                    .into_any_element()
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(text_caption())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if source.is_some() {
+                                        c(TEXT_PRIMARY)
+                                    } else {
+                                        c(TEXT_MUTED)
+                                    })
+                                    .child(cur_src_name),
+                            ),
+                    )
+                    .child(
+                        icon(IconName::ChevronDown, 12.0)
+                            .text_color(c(TEXT_MUTED))
+                            .flex_shrink_0(),
+                    ),
+            );
+
+        let src_popover = Popover::new("sql-toolbar-source-pop")
+            .anchor(Anchor::TopRight)
+            .appearance(false)
+            .trigger_style(trigger_shrink_style.clone())
+            .trigger(src_trigger)
+            .content(move |_, _, cx| {
+                let pop = cx.entity();
+                menu_panel().w(px(236.0)).child(
+                    div()
+                        .id("sql-toolbar-src-scroll")
+                        .max_h(px(280.0))
+                        .overflow_y_scroll()
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .when(sources_menu_items.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .px_2p5()
+                                            .py_2()
+                                            .text_size(text_caption())
+                                            .text_color(c(TEXT_MUTED))
+                                            .child("暂无 SQL 数据源"),
+                                    )
+                                })
+                                .children(sources_menu_items.iter().enumerate().map(
+                                    |(i, (sid, sname, preset, badge))| {
+                                        let checked =
+                                            cur_src_for_src_menu.as_deref() == Some(sid.as_str());
+                                        let sid = sid.clone();
+                                        let view = view_for_src.clone();
+                                        let pop = pop.clone();
+                                        let icon_el = if let Some(p) = *preset {
+                                            db_engine_icon(p, 15.0).into_any_element()
+                                        } else {
+                                            icon(IconName::Database, 13.5)
+                                                .text_color(c(ACCENT_BLUE))
+                                                .into_any_element()
+                                        };
+                                        menu_item_row(("sql-tb-src-opt", i), checked)
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(icon_el)
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_color(c(TEXT_PRIMARY))
+                                                            .child(sname.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .text_size(crate::theme::text_micro())
+                                                            .text_color(c(TEXT_MUTED))
+                                                            .child(badge.clone()),
+                                                    ),
+                                            )
+                                            .when(checked, |d| {
+                                                d.child(
+                                                    icon(IconName::Check, 13.0)
+                                                        .text_color(c(ACCENT_BLUE)),
+                                                )
+                                            })
+                                            .on_click(move |_, window, cx| {
+                                                pop.update(cx, |st, cx| st.dismiss(window, cx));
+                                                let _ = view.update(cx, |this, cx| {
+                                                    this.set_active_tab_source(
+                                                        sid.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            })
+                                    },
+                                )),
+                        ),
+                )
+            });
+
+        div()
+            .h(px(SQL_TOOLBAR_HEIGHT))
+            .w_full()
+            .flex_shrink_0()
+            .bg(c(BG_CANVAS))
+            .border_b_1()
+            .border_color(c(BORDER_SUBTLE))
+            .px_3()
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                // Left: Run / Cancel + History + Transaction mode
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(if tab.running {
+                        div()
+                            .id("sql-btn-cancel")
+                            .h(px(26.0))
+                            .px_2p5()
+                            .rounded(px(RADIUS_MD))
+                            .cursor_pointer()
+                            .bg(c(ACCENT_RED_BG))
+                            .border_1()
+                            .border_color(c(ACCENT_RED_BORDER))
+                            .text_size(text_caption())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c(ACCENT_RED_TEXT))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.cancel_active_query(cx);
+                            }))
+                            .child(icon(IconName::Square, 10.5))
+                            .child("取消")
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id("sql-btn-run")
+                            .h(px(26.0))
+                            .px_2p5()
+                            .rounded(px(RADIUS_MD))
+                            .cursor_pointer()
+                            .bg(c(ACCENT_GREEN_BG))
+                            .border_1()
+                            .border_color(c(ACCENT_GREEN_BORDER))
+                            .hover(|s| s.bg(c(ACCENT_GREEN_BORDER)))
+                            .tooltip(tip(
+                                "选中时执行选中 SQL，未选中时执行全部 SQL (Ctrl+Enter)",
+                            ))
+                            .text_size(text_caption())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c(ACCENT_GREEN_TEXT))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.run_active_console(window, cx);
+                            }))
+                            .child(icon(IconName::Play, 11.5))
+                            .child("运行")
+                            .into_any_element()
+                    })
+                    .child(div().w(px(1.0)).h(px(14.0)).mx_0p5().bg(c(BORDER_SUBTLE)))
+                    .child(
+                        div()
+                            .id("sql-btn-history")
+                            .h(px(26.0))
+                            .px_2p5()
+                            .rounded(px(RADIUS_MD))
+                            .cursor_pointer()
+                            .bg(c(if history_open { BG_ACTIVE } else { BG_INPUT }))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .shadow(control_inset_shadow())
+                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                            .tooltip(tip("在右侧展开或收起 SQL 执行历史"))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_size(text_caption())
+                            .font_weight(if history_open {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if history_open {
+                                c(TEXT_PRIMARY)
+                            } else {
+                                c(TEXT_SECONDARY)
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_history_drawer(window, cx);
+                            }))
+                            .child(icon(IconName::Clock, 12.5).text_color(if history_open {
+                                c(ACCENT_BLUE)
+                            } else {
+                                c(TEXT_MUTED)
+                            }))
+                            .child("历史"),
+                    )
+                    .child(if is_manual_tx {
+                        // Unified recessed manual-transaction capsule (calm Bento style:
+                        // single track + subtle amber indicator dot + inline Commit / Rollback).
+                        div()
+                            .h(px(26.0))
+                            .p(px(2.0))
+                            .rounded(px(RADIUS_MD))
+                            .bg(c(BG_INPUT))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .shadow(control_inset_shadow())
+                            .flex()
+                            .items_center()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .id("sql-btn-tx-mode")
+                                    .h_full()
+                                    .px_2()
+                                    .rounded(px(RADIUS_SM))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .tooltip(tip("当前为手动事务模式，点击切换回自动提交"))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .text_size(text_caption())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_manual_transaction(window, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .w(px(6.0))
+                                            .h(px(6.0))
+                                            .rounded_full()
+                                            .bg(c(ACCENT_AMBER)),
+                                    )
+                                    .child("手动事务"),
+                            )
+                            .child(div().w(px(1.0)).h(px(12.0)).mx_0p5().bg(c(BORDER_SUBTLE)))
+                            .child(
+                                div()
+                                    .id("sql-btn-commit")
+                                    .h_full()
+                                    .px_2()
+                                    .rounded(px(RADIUS_SM))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                                    .tooltip(tip("提交当前事务 (COMMIT)"))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .text_size(text_caption())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.finish_transaction(true, window, cx);
+                                    }))
+                                    .child(
+                                        icon(IconName::Check, 12.0).text_color(c(ACCENT_GREEN)),
+                                    )
+                                    .child("提交"),
+                            )
+                            .child(
+                                div()
+                                    .id("sql-btn-rollback")
+                                    .h_full()
+                                    .px_2()
+                                    .rounded(px(RADIUS_SM))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                                    .tooltip(tip("回滚当前事务 (ROLLBACK)"))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .text_size(text_caption())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.finish_transaction(false, window, cx);
+                                    }))
+                                    .child(icon(IconName::Undo2, 11.5).text_color(c(ACCENT_RED)))
+                                    .child("回滚"),
+                            )
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id("sql-btn-tx-mode")
+                            .h(px(26.0))
+                            .px_2p5()
+                            .rounded(px(RADIUS_MD))
+                            .cursor_pointer()
+                            .bg(c(BG_INPUT))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .shadow(control_inset_shadow())
+                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                            .tooltip(tip("切换自动提交 / 手动事务模式"))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_size(text_caption())
+                            .text_color(c(TEXT_SECONDARY))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_manual_transaction(window, cx);
+                            }))
+                            .child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded_full()
+                                    .bg(c(ACCENT_GREEN)),
+                            )
+                            .child("自动提交")
+                            .into_any_element()
+                    }),
+            )
+            .child(
+                // Right: Data Source & Database Popover selectors (shrink + truncate cleanly on narrow stages)
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .min_w(px(68.0))
+                            .max_w(px(200.0))
+                            .flex_shrink(1.0)
+                            .overflow_hidden()
+                            .child(src_popover),
+                    )
+                    .when(cur_src_id.is_some(), |d| {
+                        let has_db = cur_db.is_some();
+                        let db_label = cur_db
+                            .clone()
+                            .unwrap_or_else(|| "选择数据库".to_owned());
+                        let db_tooltip = if has_db {
+                            format!("数据库：{db_label}（点击切换）")
+                        } else {
+                            "切换当前数据库 / Schema".to_owned()
+                        };
+                        let db_trigger = Button::new("sql-toolbar-db-dd")
+                            .xsmall()
+                            .ghost()
+                            .w_full()
+                            .min_w_0()
+                            .h(px(26.0))
+                            .px_2()
+                            .rounded(px(RADIUS_MD))
+                            .bg(c(BG_INPUT))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .shadow(control_inset_shadow())
+                            .overflow_hidden()
+                            .tooltip(db_tooltip)
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(
+                                                icon(IconName::Database, 12.5)
+                                                    .flex_shrink_0()
+                                                    .text_color(if has_db {
+                                                        c(ACCENT_BLUE)
+                                                    } else {
+                                                        c(TEXT_MUTED)
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(text_caption())
+                                                    .text_color(if has_db {
+                                                        c(TEXT_PRIMARY)
+                                                    } else {
+                                                        c(TEXT_MUTED)
+                                                    })
+                                                    .child(db_label),
+                                            ),
+                                    )
+                                    .child(
+                                        icon(IconName::ChevronDown, 12.0)
+                                            .text_color(c(TEXT_MUTED))
+                                            .flex_shrink_0(),
+                                    ),
+                            );
+
+                        d.child(
+                            div()
+                                .min_w(px(64.0))
+                                .max_w(px(156.0))
+                                .flex_shrink(1.0)
+                                .overflow_hidden()
+                                .child(
+                                    Popover::new("sql-toolbar-db-pop")
+                                        .anchor(Anchor::TopRight)
+                                        .appearance(false)
+                                        .trigger_style(trigger_shrink_style.clone())
+                                        .trigger(db_trigger)
+                                .content(move |_, _, cx| {
+                                    let pop = cx.entity();
+                                    menu_panel().w(px(220.0)).child(
+                                        div()
+                                            .id("sql-toolbar-db-scroll")
+                                            .max_h(px(300.0))
+                                            .overflow_y_scroll()
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(2.0))
+                                                    .when(dbs_for_menu.is_empty(), |d| {
+                                                        let sid = cur_src_for_db_menu.clone();
+                                                        let view = view_for_db.clone();
+                                                        let pop = pop.clone();
+                                                        d.child(
+                                                            menu_item_row("sql-tb-db-load", false)
+                                                                .child(
+                                                                    div()
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .gap_2()
+                                                                        .text_color(c(TEXT_SECONDARY))
+                                                                        .child(icon(
+                                                                            IconName::RefreshCw,
+                                                                            13.0,
+                                                                        ))
+                                                                        .child("加载数据库列表..."),
+                                                                )
+                                                                .on_click(move |_, window, cx| {
+                                                                    pop.update(cx, |st, cx| {
+                                                                        st.dismiss(window, cx)
+                                                                    });
+                                                                    if let Some(sid) = sid.clone() {
+                                                                        let _ = view.update(
+                                                                            cx,
+                                                                            |this, cx| {
+                                                                                this.expand_and_introspect_source(
+                                                                                    sid, true,
+                                                                                    window, cx,
+                                                                                );
+                                                                            },
+                                                                        );
+                                                                    }
+                                                                }),
+                                                        )
+                                                    })
+                                                    .children(dbs_for_menu.iter().enumerate().map(
+                                                        |(i, db_name)| {
+                                                            let checked =
+                                                                cur_db_for_menu.as_deref()
+                                                                    == Some(db_name.as_str());
+                                                            let db_click = db_name.clone();
+                                                            let view = view_for_db.clone();
+                                                            let pop = pop.clone();
+                                                            menu_item_row(
+                                                                ("sql-tb-db-opt", i),
+                                                                checked,
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .gap_2()
+                                                                    .child(
+                                                                        icon(
+                                                                            IconName::Database,
+                                                                            13.0,
+                                                                        )
+                                                                        .text_color(if checked {
+                                                                            c(ACCENT_BLUE)
+                                                                        } else {
+                                                                            c(TEXT_MUTED)
+                                                                        }),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .flex_1()
+                                                                            .min_w_0()
+                                                                            .truncate()
+                                                                            .text_color(c(
+                                                                                TEXT_PRIMARY,
+                                                                            ))
+                                                                            .child(db_name.clone()),
+                                                                    ),
+                                                            )
+                                                            .when(checked, |d| {
+                                                                d.child(
+                                                                    icon(IconName::Check, 13.0)
+                                                                        .text_color(c(ACCENT_BLUE)),
+                                                                )
+                                                            })
+                                                            .on_click(move |_, window, cx| {
+                                                                pop.update(cx, |st, cx| {
+                                                                    st.dismiss(window, cx)
+                                                                });
+                                                                let _ = view.update(
+                                                                    cx,
+                                                                    |this, cx| {
+                                                                        this.set_active_tab_database(
+                                                                            db_click.clone(),
+                                                                            window,
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                );
+                                                            })
+                                                        },
+                                                    )),
+                                            ),
+                                    )
+                                }),
+                                ),
+                        )
+                    }),
+            )
+    }
+
+    fn render_non_console_tab(
         &self,
         tab: &SqlTab,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match &tab.kind {
-            SqlTabKind::Console {
-                editor,
-                result_sets,
-                messages,
-                last_message,
-                last_error,
-                bottom_tab,
-                ..
-            } => {
-                let source = tab
-                    .source_id
-                    .as_deref()
-                    .and_then(|id| self.source_by_id(id));
-                let is_manual_tx = tab
-                    .source_id
-                    .as_deref()
-                    .is_some_and(|id| self.manual_tx_sources.contains(id));
-
-                let available_dbs: Vec<String> = tab
-                    .source_id
-                    .as_deref()
-                    .and_then(|id| self.databases_by_source.get(id))
-                    .map(|d| d.names.clone())
-                    .unwrap_or_default();
-
-                let cur_src_id = tab.source_id.clone();
-                let cur_src_name = source
-                    .map(|s| s.name.clone())
-                    .unwrap_or_else(|| "选择数据源".to_owned());
-                let cur_db = tab
-                    .database
-                    .clone()
-                    .or_else(|| available_dbs.first().cloned());
-
-                let sources_menu_items: Vec<(String, String, String)> = self
-                    .sources
-                    .iter()
-                    .map(|s| {
-                        (
-                            s.id.clone(),
-                            s.name.clone(),
-                            DbPreset::badge_for_source(s).to_owned(),
-                        )
-                    })
-                    .collect();
-
-                let dock = self.store.result_dock;
-                let side_dock = dock == ResultPaneDock::Right;
-                let result_collapsed = self.store.result_collapsed;
-                let result_maximized = self.result_maximized && !result_collapsed;
-                let history_open = self.history_drawer.is_some();
-                let view_for_src = cx.entity().downgrade();
-                let view_for_db = cx.entity().downgrade();
-                let cur_src_for_src_menu = cur_src_id.clone();
-                let cur_src_for_db_menu = cur_src_id.clone();
-                let cur_db_for_menu = cur_db.clone();
-                let dbs_for_menu = available_dbs.clone();
-
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    // IDEA / DataGrip style console toolbar (pixel-aligned with left filter bar)
-                    .child(
-                        div()
-                            .h(px(SQL_TOOLBAR_HEIGHT))
-                            .w_full()
-                            .flex_shrink_0()
-                            .bg(c(EDITOR_BG))
-                            .border_b_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .px_2p5()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                // Left: Single Run button + History drawer + Tx mode (IDEA layout)
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(if tab.running {
-                                        div()
-                                            .id("sql-btn-cancel")
-                                            .h(px(24.0))
-                                            .px_2()
-                                            .rounded_sm()
-                                            .cursor_pointer()
-                                            .bg(c(ACCENT_RED_BG))
-                                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
-                                            .text_color(c(ACCENT_RED))
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.cancel_active_query(cx);
-                                            }))
-                                            .child(icon(IconName::Square, 10.5))
-                                            .child("取消")
-                                            .into_any_element()
-                                    } else {
-                                        div()
-                                            .id("sql-btn-run")
-                                            .h(px(24.0))
-                                            .px_2()
-                                            .rounded_sm()
-                                            .cursor_pointer()
-                                            .bg(c(ACCENT_GREEN_BG))
-                                            .hover(|s| s.bg(c(crate::theme::ACCENT_GREEN_BORDER)))
-                                            .tooltip(tip("选中时执行选中 SQL，未选中时执行全部 SQL (Ctrl+Enter)"))
-                                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
-                                            .text_color(c(ACCENT_GREEN))
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.run_active_console(window, cx);
-                                            }))
-                                            .child(icon(IconName::Play, 11.0))
-                                            .child("运行")
-                                            .into_any_element()
-                                    })
-                                    .child(div().w(px(1.0)).h(px(14.0)).bg(c(BORDER_SUBTLE)))
-                                    .child(
-                                        div()
-                                            .id("sql-btn-history")
-                                            .h(px(24.0))
-                                            .px_2()
-                                            .rounded_sm()
-                                            .cursor_pointer()
-                                            .bg(if history_open {
-                                                c(BG_ACTIVE)
-                                            } else {
-                                                c(EDITOR_BG)
-                                            })
-                                            .hover(|s| s.bg(c(BG_HOVER)))
-                                            .tooltip(tip("在右侧展开或收起 SQL 执行历史"))
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .text_size(crate::theme::text_caption())
-                                            .text_color(if history_open {
-                                                c(TEXT_PRIMARY)
-                                            } else {
-                                                c(TEXT_SECONDARY)
-                                            })
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.toggle_history_drawer(window, cx);
-                                            }))
-                                            .child(icon(IconName::Clock, 12.0))
-                                            .child("历史"),
-                                    )
-                                    .child(div().w(px(1.0)).h(px(14.0)).bg(c(BORDER_SUBTLE)))
-                                    .child(
-                                        div()
-                                            .id("sql-btn-tx-mode")
-                                            .h(px(24.0))
-                                            .px_2()
-                                            .rounded_sm()
-                                            .cursor_pointer()
-                                            .bg(if is_manual_tx {
-                                                c(ACCENT_AMBER_BG)
-                                            } else {
-                                                c(EDITOR_BG)
-                                            })
-                                            .hover(|s| s.bg(c(BG_HOVER)))
-                                            .tooltip(tip("切换自动提交 / 手动事务模式"))
-                                            .flex()
-                                            .items_center()
-                                            .text_size(crate::theme::text_caption())
-                                            .text_color(if is_manual_tx {
-                                                c(ACCENT_AMBER)
-                                            } else {
-                                                c(TEXT_SECONDARY)
-                                            })
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.toggle_manual_transaction(window, cx);
-                                            }))
-                                            .child(if is_manual_tx {
-                                                "事务: 手动"
-                                            } else {
-                                                "事务: 自动"
-                                            }),
-                                    )
-                                    .when(is_manual_tx, |d| {
-                                        d.child(
-                                            div()
-                                                .id("sql-btn-commit")
-                                                .h(px(22.0))
-                                                .px_1p5()
-                                                .rounded_sm()
-                                                .cursor_pointer()
-                                                .bg(c(ACCENT_GREEN_BG))
-                                                .text_size(crate::theme::text_caption())
-                                                .text_color(c(ACCENT_GREEN))
-                                                .flex()
-                                                .items_center()
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.finish_transaction(true, window, cx);
-                                                }))
-                                                .child("Commit"),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("sql-btn-rollback")
-                                                .h(px(22.0))
-                                                .px_1p5()
-                                                .rounded_sm()
-                                                .cursor_pointer()
-                                                .bg(c(ACCENT_RED_BG))
-                                                .text_size(crate::theme::text_caption())
-                                                .text_color(c(ACCENT_RED))
-                                                .flex()
-                                                .items_center()
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.finish_transaction(false, window, cx);
-                                                }))
-                                                .child("Rollback"),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                // Right: IDEA-style Data Source dropdown + Database dropdown (matched width)
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(matched_dropdown_menu(
-                                        Button::new("sql-toolbar-source-dd")
-                                            .xsmall()
-                                            .ghost()
-                                            .min_w(px(150.0))
-                                            .h(px(24.0))
-                                            .px_2()
-                                            .bg(c(BG_CARD))
-                                            .border_1()
-                                            .border_color(c(BORDER_SUBTLE))
-                                            .rounded_sm()
-                                            .tooltip("切换当前控制台的数据源")
-                                            .child(
-                                                div()
-                                                    .w_full()
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .gap_1p5()
-                                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
-                                                    .text_color(c(TEXT_PRIMARY))
-                                                    .child(
-                                                        div()
-                                                            .flex()
-                                                            .items_center()
-                                                            .gap_1p5()
-                                                            .min_w_0()
-                                                            .child(
-                                                                icon(IconName::Database, 11.5)
-                                                                    .text_color(c(ACCENT_BLUE)),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .truncate()
-                                                                    .child(cur_src_name),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        icon(IconName::ChevronDown, 11.0)
-                                                            .text_color(c(TEXT_MUTED)),
-                                                    ),
-                                            ),
-                                        false,
-                                        160.0,
-                                        move |mut menu, _, _| {
-                                            if sources_menu_items.is_empty() {
-                                                menu = menu.item(
-                                                    PopupMenuItem::new("暂无 SQL 数据源")
-                                                        .disabled(true),
-                                                );
-                                            } else {
-                                                for (sid, sname, badge) in &sources_menu_items {
-                                                    let checked = cur_src_for_src_menu.as_deref()
-                                                        == Some(sid.as_str());
-                                                    let sid = sid.clone();
-                                                    let label = format!("{sname} ({badge})");
-                                                    let view = view_for_src.clone();
-                                                    menu = menu.item(
-                                                        PopupMenuItem::new(label)
-                                                            .checked(checked)
-                                                            .on_click(move |_, window, cx| {
-                                                                let _ = view.update(
-                                                                    cx,
-                                                                    |this, cx| {
-                                                                        this.set_active_tab_source(
-                                                                            sid.clone(),
-                                                                            window,
-                                                                            cx,
-                                                                        );
-                                                                    },
-                                                                );
-                                                            }),
-                                                    );
-                                                }
-                                            }
-                                            menu.max_h(px(280.0)).scrollable(true)
-                                        },
-                                    ))
-                                    .when(cur_src_id.is_some(), |d| {
-                                        let db_label = cur_db
-                                            .clone()
-                                            .unwrap_or_else(|| "选择数据库".to_owned());
-                                        d.child(matched_dropdown_menu(
-                                            Button::new("sql-toolbar-db-dd")
-                                                .xsmall()
-                                                .ghost()
-                                                .min_w(px(136.0))
-                                                .h(px(24.0))
-                                                .px_2()
-                                                .bg(c(BG_CARD))
-                                                .border_1()
-                                                .border_color(c(BORDER_SUBTLE))
-                                                .rounded_sm()
-                                                .tooltip("切换当前数据库 / Schema")
-                                                .child(
-                                                    div()
-                                                        .w_full()
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_between()
-                                                        .gap_1()
-                                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
-                                                        .text_color(c(TEXT_SECONDARY))
-                                                        .child(div().truncate().child(db_label))
-                                                        .child(
-                                                            icon(IconName::ChevronDown, 11.0)
-                                                                .text_color(c(TEXT_MUTED)),
-                                                        ),
-                                                ),
-                                            false,
-                                            140.0,
-                                            move |mut menu, _, _| {
-                                                if dbs_for_menu.is_empty() {
-                                                    if let Some(sid) = cur_src_for_db_menu.clone() {
-                                                        let view = view_for_db.clone();
-                                                        menu = menu.item(
-                                                            PopupMenuItem::new("加载数据库列表...")
-                                                                .on_click(move |_, window, cx| {
-                                                                    let _ = view.update(
-                                                                        cx,
-                                                                        |this, cx| {
-                                                                            this.expand_and_introspect_source(
-                                                                                sid.clone(),
-                                                                                true,
-                                                                                window,
-                                                                                cx,
-                                                                            );
-                                                                        },
-                                                                    );
-                                                                }),
-                                                        );
-                                                    }
-                                                } else {
-                                                    for db_name in &dbs_for_menu {
-                                                        let checked = cur_db_for_menu.as_deref()
-                                                            == Some(db_name.as_str());
-                                                        let db_name_click = db_name.clone();
-                                                        let view = view_for_db.clone();
-                                                        menu = menu.item(
-                                                            PopupMenuItem::new(db_name.clone())
-                                                                .checked(checked)
-                                                                .on_click(move |_, window, cx| {
-                                                                    let _ = view.update(
-                                                                        cx,
-                                                                        |this, cx| {
-                                                                            this.set_active_tab_database(
-                                                                                db_name_click.clone(),
-                                                                                window,
-                                                                                cx,
-                                                                            );
-                                                                        },
-                                                                    );
-                                                                }),
-                                                        );
-                                                    }
-                                                }
-                                                menu.max_h(px(320.0)).scrollable(true)
-                                            },
-                                        ))
-                                    }),
-                            ),
-                    )
-                    // Resizable Editor + Result split container (Bottom or Right dock)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .min_w_0()
-                            .w_full()
-                            .flex()
-                            .when(!side_dock, |d| d.flex_col())
-                            .when(side_dock, |d| d.flex_row())
-                            .overflow_hidden()
-                            .when(!result_maximized, |d| {
-                                d.child(
-                                    div()
-                                        .flex_1()
-                                        .min_h(px(100.0))
-                                        .min_w(px(200.0))
-                                        .bg(c(EDITOR_BG))
-                                        .overflow_hidden()
-                                        .child(
-                                            Editor::new(editor)
-                                                .h(gpui::relative(1.0))
-                                                .size_full()
-                                                .appearance(false)
-                                                .bordered(false),
-                                        ),
-                                )
-                            })
-                            .child(self.render_console_result_pane(
-                                ConsoleResultContext {
-                                    tab_id: &tab.id,
-                                    result_sets,
-                                    messages,
-                                    last_message: last_message.as_deref(),
-                                    last_error: last_error.as_deref(),
-                                    bottom_tab: *bottom_tab,
-                                },
-                                window,
-                                cx,
-                            )),
-                    )
-                    .into_any_element()
-            }
+            SqlTabKind::Console { .. } => div().into_any_element(),
             SqlTabKind::TableData {
                 source_id,
                 database,
@@ -773,11 +1073,10 @@ impl SqlWorkbenchView {
                 offset,
                 limit,
                 table,
-                last_result,
+                last_meta,
                 last_error,
                 ..
             } => {
-                let tid_reload = tab.id.clone();
                 let tid_prev = tab.id.clone();
                 let tid_next = tab.id.clone();
                 let sid_ddl = source_id.clone();
@@ -785,31 +1084,43 @@ impl SqlWorkbenchView {
                 let sc_ddl = schema.clone();
                 let tn_ddl = table_name.clone();
                 let has_prev = *offset > 0;
-                let has_more = last_result.as_ref().is_some_and(|r| r.has_more);
+                let has_more = last_meta.is_some_and(|m| m.has_more);
                 let page_no = (*offset / (*limit).max(1)) + 1;
-                let summary = last_result.as_ref().map(|r| {
-                    format!(
-                        "第 {page_no} 页 · {} 行{} · {:.1} ms",
-                        r.rows.len(),
-                        if r.has_more { "+" } else { "" },
-                        r.elapsed_ms
-                    )
+                let sel_count = table.read(cx).delegate().selected_row_count();
+                let summary = last_meta.map(|m| {
+                    if sel_count > 0 {
+                        format!(
+                            "已选 {} 行（Ctrl+C 复制）· {} 行{} · {:.1} ms",
+                            sel_count,
+                            m.row_count,
+                            if m.has_more { "+" } else { "" },
+                            m.elapsed_ms
+                        )
+                    } else {
+                        format!(
+                            "{} 行{} · {:.1} ms",
+                            m.row_count,
+                            if m.has_more { "+" } else { "" },
+                            m.elapsed_ms
+                        )
+                    }
                 });
 
                 div()
                     .flex_1()
                     .min_h_0()
+                    .min_w_0()
                     .w_full()
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    // Table Data WHERE filter & pagination toolbar (pixel-aligned with left filter bar)
+                    // Table Data WHERE filter bar (Enter triggers query; Export & DDL live here)
                     .child(
                         div()
                             .h(px(SQL_TOOLBAR_HEIGHT))
-                            .px_2p5()
+                            .px_3()
                             .flex_shrink_0()
-                            .bg(c(EDITOR_BG))
+                            .bg(c(BG_CANVAS))
                             .border_b_1()
                             .border_color(c(BORDER_SUBTLE))
                             .flex()
@@ -817,43 +1128,47 @@ impl SqlWorkbenchView {
                             .gap_2()
                             .child(
                                 div()
-                                    .text_size(crate::theme::text_caption())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .flex_shrink_0()
+                                    .font_family("JetBrains Mono")
+                                    .text_size(text_caption())
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c(SYN_KEYWORD))
                                     .child("WHERE"),
                             )
-                            .child(div().flex_1().min_w_0().child(compact_bar_input(filter_input)))
-                            .child(
-                                div()
-                                    .id("sql-td-refresh")
-                                    .h(px(26.0))
-                                    .px_2()
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .bg(c(BG_CARD))
-                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.reload_table_data_tab(tid_reload.clone(), window, cx);
-                                    }))
-                                    .child(icon(IconName::RefreshCw, 11.5))
-                                    .child("查询"),
+                            .child(div().flex_1().min_w_0().child(compact_search_filter_input(
+                                "sql-td-where-frame",
+                                "sql-td-where-clear",
+                                filter_input,
+                                window,
+                                cx,
+                            )))
+                            .when_some(
+                                self.render_data_extractor_popover(
+                                    "sql-td-extractor",
+                                    last_meta.is_some_and(|m| m.row_count > 0),
+                                    true,
+                                    cx,
+                                ),
+                                |d, el| d.child(el),
                             )
                             .child(
                                 div()
                                     .id("sql-td-ddl")
                                     .h(px(26.0))
-                                    .px_2()
-                                    .rounded_sm()
+                                    .px_2p5()
+                                    .rounded(px(RADIUS_MD))
+                                    .flex_shrink_0()
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .bg(c(BG_INPUT))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .shadow(control_inset_shadow())
+                                    .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                                    .tooltip(tip("查看建表 DDL"))
                                     .flex()
                                     .items_center()
-                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
+                                    .gap_1p5()
+                                    .text_size(text_caption())
                                     .text_color(c(TEXT_SECONDARY))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.open_table_ddl_tab(
@@ -865,6 +1180,7 @@ impl SqlWorkbenchView {
                                             cx,
                                         );
                                     }))
+                                    .child(icon(IconName::FileCode, 12.0).text_color(c(TEXT_MUTED)))
                                     .child("DDL"),
                             ),
                     )
@@ -874,7 +1190,8 @@ impl SqlWorkbenchView {
                                 .px_3()
                                 .py_1p5()
                                 .bg(c(ACCENT_RED_BG))
-                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
+                                .text_size(crate::theme::text_caption())
+                                .line_height(crate::theme::lh_caption())
                                 .text_color(c(ACCENT_RED))
                                 .child(err),
                         )
@@ -883,41 +1200,94 @@ impl SqlWorkbenchView {
                         div()
                             .flex_1()
                             .min_h_0()
+                            .min_w_0()
                             .w_full()
-                            .bg(c(EDITOR_BG))
+                            .overflow_hidden()
                             .child(
                                 DataTable::new(table)
                                     .small()
-                                    .stripe(true)
+                                    .header_row_height(px(30.0))
+                                    .stripe(false)
+                                    .fixed_cols_border(true)
+                                    .scrollbar_mode(ScrollbarMode::Always)
+                                    .focus_ring(false)
                                     .bordered(false),
                             ),
                     )
-                    // Pagination + export bar
+                    // Unified Bento bottom status & pagination bar
                     .child(
                         div()
-                            .h(px(30.0))
-                            .px_2p5()
+                            .h(px(38.0))
+                            .px_3()
                             .flex_shrink_0()
-                            .bg(c(BG_CHROME))
+                            .rounded_b(px(RADIUS_LG - 1.0))
+                            .bg(c(BG_PANEL))
                             .border_t_1()
                             .border_color(c(BORDER_SUBTLE))
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap_2()
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap_1p5()
+                                    .min_w_0()
+                                    .when_some(summary, |d, text| {
+                                        d.child(
+                                            div()
+                                                .w(px(5.5))
+                                                .h(px(5.5))
+                                                .rounded_full()
+                                                .flex_shrink_0()
+                                                .bg(c(ACCENT_GREEN)),
+                                        )
+                                        .child(
+                                            div()
+                                                .font_family("JetBrains Mono")
+                                                .text_size(text_caption())
+                                                .text_color(c(TEXT_MUTED))
+                                                .truncate()
+                                                .child(text),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                // Unified recessed pagination capsule matching toolbar style
+                                div()
+                                    .h(px(26.0))
+                                    .p(px(2.0))
+                                    .rounded(px(RADIUS_MD))
+                                    .bg(c(BG_INPUT))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .shadow(control_inset_shadow())
+                                    .flex()
+                                    .items_center()
+                                    .gap_0p5()
                                     .child(
                                         div()
                                             .id("sql-td-prev")
-                                            .h(px(22.0))
+                                            .h_full()
                                             .px_2()
-                                            .rounded_sm()
+                                            .rounded(px(RADIUS_SM))
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .text_size(text_caption())
+                                            .text_color(if has_prev {
+                                                c(TEXT_SECONDARY)
+                                            } else {
+                                                c(TEXT_MUTED)
+                                            })
+                                            .when(!has_prev, |d| d.opacity(0.45).cursor_default())
                                             .when(has_prev, |d| {
                                                 d.cursor_pointer()
-                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                    .hover(|s| {
+                                                        s.bg(c(BG_HOVER))
+                                                            .text_color(c(TEXT_PRIMARY))
+                                                    })
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
                                                             this.page_table_data(
@@ -929,31 +1299,54 @@ impl SqlWorkbenchView {
                                                         },
                                                     ))
                                             })
-                                            .flex()
-                                            .items_center()
-                                            .text_size(crate::theme::text_caption())
-                                            .text_color(if has_prev {
-                                                c(TEXT_PRIMARY)
-                                            } else {
-                                                c(TEXT_MUTED)
-                                            })
+                                            .child(icon(IconName::ChevronLeft, 12.0))
                                             .child("上一页"),
                                     )
                                     .child(
                                         div()
-                                            .text_size(crate::theme::text_caption())
-                                            .text_color(c(TEXT_SECONDARY))
+                                            .w(px(1.0))
+                                            .h(px(12.0))
+                                            .mx_0p5()
+                                            .bg(c(BORDER_SUBTLE)),
+                                    )
+                                    .child(
+                                        div()
+                                            .px_2()
+                                            .font_family("JetBrains Mono")
+                                            .text_size(text_caption())
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(c(TEXT_PRIMARY))
                                             .child(format!("第 {page_no} 页")),
                                     )
                                     .child(
                                         div()
+                                            .w(px(1.0))
+                                            .h(px(12.0))
+                                            .mx_0p5()
+                                            .bg(c(BORDER_SUBTLE)),
+                                    )
+                                    .child(
+                                        div()
                                             .id("sql-td-next")
-                                            .h(px(22.0))
+                                            .h_full()
                                             .px_2()
-                                            .rounded_sm()
+                                            .rounded(px(RADIUS_SM))
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .text_size(text_caption())
+                                            .text_color(if has_more {
+                                                c(TEXT_SECONDARY)
+                                            } else {
+                                                c(TEXT_MUTED)
+                                            })
+                                            .when(!has_more, |d| d.opacity(0.45).cursor_default())
                                             .when(has_more, |d| {
                                                 d.cursor_pointer()
-                                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                                    .hover(|s| {
+                                                        s.bg(c(BG_HOVER))
+                                                            .text_color(c(TEXT_PRIMARY))
+                                                    })
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
                                                             this.page_table_data(
@@ -965,22 +1358,10 @@ impl SqlWorkbenchView {
                                                         },
                                                     ))
                                             })
-                                            .flex()
-                                            .items_center()
-                                            .text_size(crate::theme::text_caption())
-                                            .text_color(if has_more {
-                                                c(TEXT_PRIMARY)
-                                            } else {
-                                                c(TEXT_MUTED)
-                                            })
-                                            .child("下一页"),
+                                            .child("下一页")
+                                            .child(icon(IconName::ChevronRight, 12.0)),
                                     ),
-                            )
-                            .child(self.render_result_copy_actions(
-                                last_result.as_deref(),
-                                summary.as_deref(),
-                                cx,
-                            )),
+                            ),
                     )
                     .into_any_element()
             }
@@ -1001,115 +1382,6 @@ impl SqlWorkbenchView {
             SqlTabKind::RedisBrowser(rb) => self.render_redis_tab(&tab.id, rb, tab.running, cx),
         }
     }
-
-
-    fn render_status_bar(&self, _cx: &mut Context<Self>) -> impl IntoElement {
-        let active_id = self.active_tab().and_then(|t| t.source_id.as_deref());
-        let active_label = active_id.and_then(|id| {
-            self.source_by_id(id)
-                .map(|s| format!("{} ({})", s.name, DbPreset::badge_for_source(s)))
-                .or_else(|| {
-                    self.redis_source_by_id(id).map(|r| {
-                        format!(
-                            "{} ({})",
-                            r.name,
-                            if r.mode == RedisDeployMode::Cluster {
-                                "Redis Cluster"
-                            } else {
-                                "Redis"
-                            }
-                        )
-                    })
-                })
-        });
-        let connected = active_id.is_some_and(|id| self.connected_sources.contains(id));
-        let total_sources = self.sources.len() + self.store.redis_sources.len();
-
-        div()
-            .h(px(STATUSBAR_HEIGHT))
-            .w_full()
-            .flex_shrink_0()
-            .bg(c(BG_CHROME))
-            .px_2p5()
-            .flex()
-            .items_center()
-            .justify_between()
-            .text_size(crate::theme::text_caption())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .flex_shrink_0()
-                            .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(c(
-                                if connected {
-                                    ACCENT_GREEN
-                                } else if active_label.is_some() {
-                                    ACCENT_AMBER
-                                } else {
-                                    TEXT_MUTED
-                                },
-                            )))
-                            .child(
-                                div()
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child(active_label.unwrap_or_else(|| "未选择数据源".into())),
-                            ),
-                    )
-                    .when_some(self.notice.clone(), |d, (msg, is_err)| {
-                        d.child(div().w(px(1.0)).h(px(12.0)).bg(c(BORDER_SUBTLE)))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_color(if is_err {
-                                        c(ACCENT_RED)
-                                    } else {
-                                        c(TEXT_SECONDARY)
-                                    })
-                                    .child(msg),
-                            )
-                    }),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .text_color(c(TEXT_MUTED))
-                    .child(format!("{total_sources} 个数据源")),
-            )
-    }
-
-    // -------------------------------------------------------------------------
-    // Overlays / Modals
-    // -------------------------------------------------------------------------
-
-}
-
-pub(super) fn compact_bar_input(state: &gpui::Entity<InputState>) -> impl IntoElement {
-    div()
-        .w_full()
-        .h(px(24.0))
-        .px_2()
-        .rounded(px(5.0))
-        .bg(c(BG_INPUT))
-        .border_1()
-        .border_color(c(BORDER_SUBTLE))
-        .flex()
-        .items_center()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(Input::new(state).xsmall().appearance(false)),
-        )
 }
 
 pub(super) fn bottom_tab_pill(
@@ -1120,16 +1392,25 @@ pub(super) fn bottom_tab_pill(
 ) -> impl IntoElement {
     div()
         .id(id)
-        .h(px(22.0))
+        .h(px(24.0))
         .px_2()
-        .rounded_sm()
+        .rounded(px(RADIUS_SM))
         .flex_shrink_0()
         .cursor_pointer()
-        .bg(if active { c(BG_ACTIVE) } else { c(BG_CHROME) })
-        .hover(|s| s.bg(c(BG_HOVER)))
+        .when(active, |d| {
+            d.bg(c(BG_ACTIVE))
+                .border_1()
+                .border_color(c(BORDER_SUBTLE))
+                .shadow(control_inset_shadow())
+        })
+        .when(!active, |d| {
+            d.border_1()
+                .border_color(c(BG_CODE_HEADER))
+                .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+        })
         .flex()
         .items_center()
-        .text_size(crate::theme::text_caption())
+        .text_size(text_caption())
         .text_color(if active {
             c(TEXT_PRIMARY)
         } else {

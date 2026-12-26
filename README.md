@@ -33,20 +33,20 @@
 - **分栏编辑与统一 Markdown 体验**：支持主/分栏独立标签组、Markdown 源码与富文本预览统一体验，划选代码或文档均可直接弹出气泡一键引用到 AI 会话。
 - **可视化 Git 与多语言构建**：内置 Diff 审阅、暂存/提交/拉取/推送、分支管理、虚拟滚动提交日志，以及 Maven / Gradle / Cargo / Go / Node / Python 一键构建与报错定位。
 
-### 3. 原生终端 & SSH / SFTP
+### 3. 原生终端、主机监控 & SSH / SFTP
 - **GPU 加速终端**：基于 `alacritty_terminal` + `portable-pty`，支持多标签、任意方向嵌套分屏、本地与 **Windows / WSL 透明穿透**。
-- **主机库 & 内置 SFTP**：统一管理 SSH 主机与标签分组，支持底部/右侧可停靠 SFTP 文件管理；终端内划选日志即可一键引用给右侧 AI 排查故障。
+- **主机库、实时监控 & 内置 SFTP**：统一管理 SSH 主机与标签分组，支持远端 Linux 服务器 CPU / 内存 / 磁盘 / 网络 / NVIDIA GPU / 华为昇腾 NPU 实时监控面板，以及底部/右侧可停靠 SFTP 文件管理；点击顶栏产品图标可随时查看本机实时负载。
 
 ### 4. SQL & Redis 数据库工作台
-- **多引擎支持**：**MySQL、PostgreSQL、TiDB、ClickHouse、SQLite** 与 **Redis（单机 / 集群 / TLS）**。
-- **高密度工程体验**：百万级结果集虚拟滚动、表结构与 DDL 浏览、SQL 执行历史、SSH 跳板机复用，以及为标注 `生产` / `prod` 的连接自动开启写操作二次确认。
+- **多引擎支持**：**MySQL、PostgreSQL、TiDB、ClickHouse、SQLite** 与 **Redis（单机 / 集群 / TLS）**，配备各引擎专属图标与三级联菜单。
+- **高密度工程体验**：百万级结果集虚拟滚动、多行框选与 `Ctrl+C` 多格式提取（`TSV` / `CSV` / `SQL Inserts` / `SQL Updates` / `WHERE`）及异步导出、表结构与 DDL 浏览、SQL 执行历史，以及为标注 `生产` / `prod` 的连接自动开启写操作二次确认。
 
 ### 5. 加密凭据库 & 本地知识库（Vault + LLM Wiki）
 - **凭据安全隔离**：所有密码与密钥均由系统密钥链（macOS Keychain / Windows 凭据管理器 / Linux Secret Service）或 WSL2 Windows DPAPI 保护，绝不明文落盘 SQLite。
 - **全局速查与本地 Wiki**：随时按 `Ctrl+Shift+K`（macOS `⌘⇧K`）秒搜凭据、带变量模板的常用命令与知识文档；支持本地 Markdown Wiki、SQLite FTS5 全文检索、双向链接与明文密钥检查。
 
 ### 6. 双主题设计体系
-- 内置 **Graphite Dark** 与 **Pure Light** 双主题悬浮圆角岛屿架构，支持实时界面缩放（`Ctrl+=` / `Ctrl+-` / `Ctrl+0`）与全局快捷键速查（`Ctrl+/`）。详情参见 [docs/UI-SYSTEM.md](docs/UI-SYSTEM.md)。
+- 内置 **Vibrancy Obsidian（深色）** 与 **Neutral Alabaster（护眼浅色）** 双主题悬浮圆角岛屿架构与 7 档语义排版体系，支持实时界面缩放（`Ctrl+=` / `Ctrl+-` / `Ctrl+0`）与全局快捷键速查（`Ctrl+/`）。详情参见 [docs/UI-SYSTEM.md](docs/UI-SYSTEM.md)。
 
 ---
 
@@ -56,12 +56,12 @@
 
 | 平台 | 架构 | 安装包 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **Windows** | `x86_64` | `All-in-One-1.0.0-windows-x86_64-setup.exe` | Inno Setup 用户级安装程序（免管理员权限，支持原地升级） |
-| **Windows** | `x86_64` | `All-in-One-1.0.0-windows-x86_64-portable.zip` | 绿色便携包，解压即运行 `aio.exe` |
-| **macOS** | Apple Silicon (`arm64`) | `All-in-One-1.0.0-macos-arm64.dmg` | 拖拽 `All-in-One.app` 到 `Applications` |
-| **macOS** | Intel (`x86_64`) | `All-in-One-1.0.0-macos-x86_64.dmg` | 拖拽 `All-in-One.app` 到 `Applications` |
-| **Linux** | `x86_64` | `all-in-one_1.0.0_amd64.deb` | Debian / Ubuntu 系：`sudo apt install ./all-in-one_1.0.0_amd64.deb` |
-| **Linux** | `x86_64` | `All-in-One-1.0.0-linux-x86_64.tar.gz` | 通用便携包，内含 `aio` 二进制、`.desktop` 与图标 |
+| **Windows** | `x86_64` | `All-in-One-1.0.1-windows-x86_64-setup.exe` | Inno Setup 用户级安装程序（免管理员权限，支持原地升级） |
+| **Windows** | `x86_64` | `All-in-One-1.0.1-windows-x86_64-portable.zip` | 绿色便携包，解压即运行 `aio.exe` |
+| **macOS** | Apple Silicon (`arm64`) | `All-in-One-1.0.1-macos-arm64.dmg` | 拖拽 `All-in-One.app` 到 `Applications` |
+| **macOS** | Intel (`x86_64`) | `All-in-One-1.0.1-macos-x86_64.dmg` | 拖拽 `All-in-One.app` 到 `Applications` |
+| **Linux** | `x86_64` | `all-in-one_1.0.1_amd64.deb` | Debian / Ubuntu 系：`sudo apt install ./all-in-one_1.0.1_amd64.deb` |
+| **Linux** | `x86_64` | `All-in-One-1.0.1-linux-x86_64.tar.gz` | 通用便携包，内含 `aio` 二进制、`.desktop` 与图标 |
 
 > **macOS 首次打开提示**：开源版本目前采用本地 ad-hoc 签名、未经 Apple 公证。若系统提示「已损坏」或「无法验证开发者」，在终端执行一次以下命令即可正常打开：
 > ```bash
@@ -75,7 +75,7 @@
 ## 从源码构建
 
 ### 环境要求
-- **Rust**：Stable 工具链（Edition 2024，推荐 Rust 1.85+）
+- **Rust**：Stable 工具链（Edition 2024，推荐 Rust 1.87+）
 - **Linux（Ubuntu / Debian）**：
   ```bash
   sudo apt-get update && sudo apt-get install -y \

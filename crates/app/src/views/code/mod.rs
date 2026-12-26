@@ -171,7 +171,10 @@ pub enum CodeOverlay {
     RecentFiles,
     GoToLine,
     GitBranches,
+    CreateBranch,
+    CreateStash,
     BuildSettings,
+    RunMavenGoal,
     Locations {
         title: String,
         items: Vec<NavCandidate>,
@@ -206,9 +209,9 @@ pub(super) enum CodePanelResizeTarget {
     BuildRightPanel,
     BuildBottomOutput,
     GitBottomLog,
-    GitLogLeftPane,
+    GitRightLog,
     GitLogRightPane,
-    GitLogMetaPane,
+    GitLogRightDetailsPane,
     GitStashFilesPane,
     GitCommitMessageBox,
 }
@@ -540,9 +543,23 @@ impl CodeWorkbenchView {
         let sub_build_custom_goal = cx.subscribe_in(
             &build.custom_goal_input,
             window,
-            |this, _, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.run_custom_maven_goal(window, cx);
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    this.build.run_goal_selection.reset();
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.run_selected_maven_goal(window, cx);
+                }
+                _ => {}
+            },
+        );
+        let sub_build_path_filter = cx.subscribe_in(
+            &build.path_picker_filter_input,
+            window,
+            |_this, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
                 }
             },
         );
@@ -621,6 +638,7 @@ impl CodeWorkbenchView {
                 sub_git_log_search,
                 sub_git_log_branch_filter,
                 sub_build_custom_goal,
+                sub_build_path_filter,
             ],
         };
 
@@ -701,21 +719,23 @@ impl CodeWorkbenchView {
                 self.git.log_height = (drag.start_size + f32::from(drag.start_pos.y - position.y))
                     .clamp(min_bottom, max_h);
             }
-            CodePanelResizeTarget::GitLogLeftPane => {
-                let max_w = (f32::from(viewport.width) * 0.45).max(min_compact);
-                self.git.log_branches_width =
-                    (drag.start_size + f32::from(position.x - drag.start_pos.x))
-                        .clamp(min_compact, max_w);
+            CodePanelResizeTarget::GitRightLog => {
+                let max_w = (f32::from(viewport.width) * 0.55).max(360.0);
+                self.git.log_right_width =
+                    (drag.start_size + f32::from(drag.start_pos.x - position.x))
+                        .clamp(320.0, max_w);
             }
             CodePanelResizeTarget::GitLogRightPane => {
+                let max_w = (f32::from(viewport.width) * 0.45).max(max_compact);
                 self.git.log_details_width =
                     (drag.start_size + f32::from(drag.start_pos.x - position.x))
-                        .clamp(min_compact, max_compact);
+                        .clamp(min_compact, max_w);
             }
-            CodePanelResizeTarget::GitLogMetaPane => {
-                let max_h = (self.git.log_height - 100.0).max(80.0);
-                self.git.log_meta_height =
-                    (drag.start_size + f32::from(drag.start_pos.y - position.y)).clamp(64.0, max_h);
+            CodePanelResizeTarget::GitLogRightDetailsPane => {
+                let max_h = (f32::from(viewport.height) * 0.55).max(200.0);
+                self.git.log_right_details_height =
+                    (drag.start_size + f32::from(drag.start_pos.y - position.y))
+                        .clamp(140.0, max_h);
             }
             CodePanelResizeTarget::GitStashFilesPane => {
                 let max_h = (f32::from(viewport.height) * 0.65).max(260.0);

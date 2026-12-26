@@ -145,12 +145,20 @@ impl Pane {
         mut launch: Launch,
         settings: &TerminalSettings,
         temporary: Option<Arc<OneTimeCredential>>,
+        initial_size: Option<aio_terminal::Size>,
     ) -> Self {
         let terminal = match &launch.target {
-            Target::Shell(shell) => Terminal::spawn(shell, launch.cwd.as_deref(), settings),
+            Target::Shell(shell) => {
+                Terminal::spawn_with_size(shell, launch.cwd.as_deref(), settings, initial_size)
+            }
             Target::Ssh(host) => {
                 launch.cwd = None;
-                Terminal::spawn_ssh_with_credential(host, settings.history, temporary)
+                Terminal::spawn_ssh_with_credential_and_size(
+                    host,
+                    settings.history,
+                    temporary,
+                    initial_size,
+                )
             }
         }
         .map_err(|err| format!("{err:#}"));
@@ -235,7 +243,17 @@ impl TerminalWorkspace {
     }
 
     pub fn open(&mut self, launch: Launch, split: Option<Axis>, settings: &TerminalSettings) {
-        self.open_with_credential(launch, split, settings, None);
+        self.open_with_credential_and_size(launch, split, settings, None, None);
+    }
+
+    pub fn open_with_size(
+        &mut self,
+        launch: Launch,
+        split: Option<Axis>,
+        settings: &TerminalSettings,
+        initial_size: Option<aio_terminal::Size>,
+    ) {
+        self.open_with_credential_and_size(launch, split, settings, None, initial_size);
     }
 
     pub fn open_with_credential(
@@ -245,7 +263,18 @@ impl TerminalWorkspace {
         settings: &TerminalSettings,
         temporary: Option<Arc<OneTimeCredential>>,
     ) {
-        let pane = Pane::new(launch, settings, temporary);
+        self.open_with_credential_and_size(launch, split, settings, temporary, None);
+    }
+
+    pub fn open_with_credential_and_size(
+        &mut self,
+        launch: Launch,
+        split: Option<Axis>,
+        settings: &TerminalSettings,
+        temporary: Option<Arc<OneTimeCredential>>,
+        initial_size: Option<aio_terminal::Size>,
+    ) {
+        let pane = Pane::new(launch, settings, temporary, initial_size);
         self.next_id += 1;
         let id = self.next_id;
         self.panes.insert(id, pane);
@@ -271,7 +300,8 @@ impl TerminalWorkspace {
         if let Some(pane) = self.panes.get_mut(&id)
             && !pane.running()
         {
-            *pane = Pane::new(pane.launch.clone(), settings, None);
+            let size = pane.terminal.as_ref().ok().map(|t| t.size());
+            *pane = Pane::new(pane.launch.clone(), settings, None, size);
         }
     }
 

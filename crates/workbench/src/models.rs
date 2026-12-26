@@ -103,12 +103,27 @@ pub enum UiThemeMode {
     Light,
 }
 
+/// Dock orientation for the embedded Terminal island inside the Agent workspace.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalDockSide {
+    #[default]
+    Bottom,
+    Right,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UiPrefs {
     #[serde(default)]
     pub theme_mode: UiThemeMode,
     #[serde(default)]
     pub terminal: aio_terminal::TerminalSettings,
+    #[serde(default)]
+    pub terminal_dock_side: TerminalDockSide,
+    #[serde(default)]
+    pub terminal_dock_height: Option<f32>,
+    #[serde(default)]
+    pub terminal_dock_width: Option<f32>,
     #[serde(default)]
     pub side_parents: std::collections::HashMap<String, String>,
     pub sidebar_open: Option<bool>,
@@ -704,5 +719,20 @@ mod speed_tests {
         assert!(speed.exact);
         let tps = speed.tokens_per_sec.expect("calibrated tok/s");
         assert!((tps - 70.0).abs() < 0.01, "expected ~70 tok/s, got {tps}");
+    }
+
+    #[test]
+    fn terminal_dock_side_defaults_to_bottom_and_rejects_invalid_values() {
+        let prefs: UiPrefs = serde_json::from_str("{}").expect("empty prefs json");
+        assert_eq!(prefs.terminal_dock_side, TerminalDockSide::Bottom);
+
+        let right: UiPrefs =
+            serde_json::from_str(r#"{"terminal_dock_side":"right"}"#).expect("right dock side");
+        assert_eq!(right.terminal_dock_side, TerminalDockSide::Right);
+
+        assert!(
+            serde_json::from_str::<UiPrefs>(r#"{"terminal_dock_side":"left"}"#).is_err(),
+            "unexpected dock side value must be rejected"
+        );
     }
 }

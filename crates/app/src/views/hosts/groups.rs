@@ -151,26 +151,62 @@ impl HostsView {
 
     pub(super) fn group_menu(&self, name: String, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
-        tool("group-actions", IconName::Ellipsis, "管理分组")
-            .xsmall()
-            .dropdown_menu(move |menu, _, _| {
+        Popover::new(SharedString::from(format!("group-actions-pop-{name}")))
+            .anchor(Anchor::TopRight)
+            .appearance(false)
+            .trigger(
+                Button::new("group-actions")
+                    .xsmall()
+                    .ghost()
+                    .w(px(22.))
+                    .h(px(22.))
+                    .rounded(px(RADIUS_SM))
+                    .icon(IconName::Ellipsis)
+                    .tooltip("管理分组"),
+            )
+            .content(move |_, _, cx| {
+                let pop = cx.entity();
                 let rename_view = view.clone();
+                let rename_pop = pop.clone();
                 let rename_group = name.clone();
                 let dissolve_view = view.clone();
+                let dissolve_pop = pop.clone();
                 let dissolve_group = name.clone();
-                menu.item(PopupMenuItem::new("重命名分组…").on_click(move |_, w, cx| {
-                    let _ = rename_view.update(cx, |this, cx| {
-                        this.edit_group(Some(rename_group.clone()), w, cx)
-                    });
-                }))
-                .item(PopupMenuItem::new("解散分组…").on_click(move |_, _, cx| {
-                    let _ = dissolve_view.update(cx, |this, cx| {
-                        this.dialog =
-                            Some(Dialog::Group(GroupDialog::Dissolve(dissolve_group.clone())));
-                        this.error = None;
-                        cx.notify();
-                    });
-                }))
+                crate::ui::menu_panel()
+                    .min_w(px(148.))
+                    .child(
+                        crate::ui::menu_item_row("group-menu-rename", false)
+                            .child(crate::ui::menu_label(
+                                IconName::Pencil,
+                                TEXT_SECONDARY,
+                                "重命名分组",
+                            ))
+                            .on_click(move |_, w, cx| {
+                                rename_pop.update(cx, |st, cx| st.dismiss(w, cx));
+                                let _ = rename_view.update(cx, |this, cx| {
+                                    this.edit_group(Some(rename_group.clone()), w, cx)
+                                });
+                            }),
+                    )
+                    .child(crate::ui::menu_divider())
+                    .child(
+                        crate::ui::menu_danger_row("group-menu-dissolve")
+                            .child(crate::ui::menu_label(
+                                IconName::Trash,
+                                ACCENT_RED,
+                                "解散分组",
+                            ))
+                            .on_click(move |_, w, cx| {
+                                dissolve_pop.update(cx, |st, cx| st.dismiss(w, cx));
+                                let _ = dissolve_view.update(cx, |this, cx| {
+                                    this.dialog = Some(Dialog::Group(GroupDialog::Dissolve(
+                                        dissolve_group.clone(),
+                                    )));
+                                    this.error = None;
+                                    cx.notify();
+                                });
+                            }),
+                    )
             })
             .into_any_element()
     }

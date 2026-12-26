@@ -3,26 +3,31 @@
 use aio_code::{BuildKind, BuildProject, BuildTaskItem, default_maven_lifecycles};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
+    Anchor, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
+use gpui_component::Sizable as _;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Input;
+use gpui_component::popover::Popover;
 
 use super::build_kind_color;
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED,
-    ACCENT_RED_BG, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BORDER_STRONG, BORDER_SUBTLE, IconName,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TREE_ROW_HOVER_BG, c, icon, tip,
+    ACCENT_RED_BG, BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG,
+    BORDER_SUBTLE, IconName, RADIUS_SM, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_ON_PRIMARY, TEXT_PRIMARY,
+    TEXT_SECONDARY, TREE_ROW_HOVER_BG, c, icon, tip,
 };
-use crate::views::code::CodeWorkbenchView;
+use crate::views::code::{CodeOverlay, CodeWorkbenchView};
+use crate::views::modals::modal_shadow;
 
 impl CodeWorkbenchView {
     pub(crate) fn render_build_tool_window(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let skip_tests = self.build.active_config.maven_skip_tests;
-        let offline = self.build.active_config.maven_offline;
         let has_maven = self.build.has_maven();
         let running = self.build.is_running();
         let has_last_spec = self.build.last_spec.is_some();
+        let run_goal_open = matches!(self.overlay, Some(CodeOverlay::RunMavenGoal));
         let has_custom_settings = !self.build.active_config.maven_settings_xml.is_empty()
             || !self.build.active_config.java_home.is_empty()
             || !self.build.active_config.maven_local_repo.is_empty();
@@ -68,17 +73,40 @@ impl CodeWorkbenchView {
                             ),
                     )
                     .child(
-                        crate::ui::icon_action_trigger("code-build-close-panel", false)
-                            .tooltip(tip("收起构建面板 (Alt+8)"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.build.panel_open = false;
-                                cx.notify();
-                            }))
-                            .child(icon(IconName::Minus, 14.0)),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                crate::ui::icon_action_trigger(
+                                    "code-build-output-toggle",
+                                    self.build.output_open,
+                                )
+                                .tooltip(tip("切换底部构建输出面板"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_build_output_panel(cx);
+                                }))
+                                .child(icon(IconName::SquareTerminal, 13.5).text_color(
+                                    if self.build.output_open {
+                                        c(ACCENT_BLUE)
+                                    } else {
+                                        c(TEXT_SECONDARY)
+                                    },
+                                )),
+                            )
+                            .child(
+                                crate::ui::icon_action_trigger("code-build-close-panel", false)
+                                    .tooltip(tip("收起构建面板 (Alt+8)"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.build.panel_open = false;
+                                        cx.notify();
+                                    }))
+                                    .child(icon(IconName::Minus, 14.0)),
+                            ),
                     ),
             )
             // IDEA Maven icon action toolbar (Reload | Generate Sources | Download Deps |
-            // Run/Stop | Execute Goal | Offline -o | Skip Tests | Expand | Collapse | Settings)
+            // Run/Stop | Execute Goal | Skip Tests | Expand | Collapse | Settings)
             .child(
                 div()
                     .h(px(30.0))
@@ -162,31 +190,15 @@ impl CodeWorkbenchView {
                         bar.child(render_maven_toolbar_btn(
                             "code-mvn-exec-goal",
                             IconName::Terminal,
-                            if self.build.show_custom_goal_bar {
+                            if run_goal_open {
                                 ACCENT_BLUE
                             } else {
                                 TEXT_SECONDARY
                             },
-                            self.build.show_custom_goal_bar,
-                            "执行自定义 Maven 目标 (Execute Maven Goal...)",
+                            run_goal_open,
+                            "执行 Maven 目标 (Run Anything)",
                             cx.listener(|this, _, window, cx| {
-                                this.build.show_custom_goal_bar = !this.build.show_custom_goal_bar;
-                                if this.build.show_custom_goal_bar {
-                                    this.build.custom_goal_input.update(cx, |st, cx| {
-                                        st.focus(window, cx);
-                                    });
-                                }
-                                cx.notify();
-                            }),
-                        ))
-                        .child(render_maven_toolbar_btn(
-                            "code-maven-offline",
-                            IconName::CloudOff,
-                            if offline { ACCENT_BLUE } else { TEXT_SECONDARY },
-                            offline,
-                            "切换离线模式 (Maven -o)",
-                            cx.listener(|this, _, _, cx| {
-                                this.toggle_maven_offline(cx);
+                                this.open_run_maven_goal_modal(window, cx);
                             }),
                         ))
                         .child(render_maven_toolbar_btn(
@@ -241,56 +253,6 @@ impl CodeWorkbenchView {
                         }),
                     )),
             )
-            // Inline `Execute Maven Goal...` bar when toggled
-            .when(self.build.show_custom_goal_bar, |d| {
-                d.child(
-                    div()
-                        .px_2()
-                        .py_1p5()
-                        .bg(c(BG_CHROME))
-                        .border_b_1()
-                        .border_color(c(BORDER_SUBTLE))
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .flex_1()
-                                .h(px(26.0))
-                                .rounded_sm()
-                                .bg(c(BG_INPUT))
-                                .border_1()
-                                .border_color(c(ACCENT_BLUE))
-                                .px_1p5()
-                                .flex()
-                                .items_center()
-                                .child(
-                                    Input::new(&self.build.custom_goal_input)
-                                        .w_full()
-                                        .appearance(false)
-                                        .bordered(false),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("code-mvn-exec-goal-run")
-                                .h(px(26.0))
-                                .px_2()
-                                .rounded_sm()
-                                .bg(c(ACCENT_BLUE))
-                                .cursor_pointer()
-                                .hover(|s| s.opacity(0.9))
-                                .flex()
-                                .items_center()
-                                .text_size(crate::theme::text_caption())
-                                .text_color(c(0xFFFFFF))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.run_custom_maven_goal(window, cx);
-                                }))
-                                .child("运行"),
-                        ),
-                )
-            })
             // Project / Lifecycle / Profiles / Modules tree
             .child(
                 div()
@@ -531,7 +493,7 @@ impl CodeWorkbenchView {
                                                 .when(active, |chk| {
                                                     chk.child(
                                                         icon(IconName::Check, 9.5)
-                                                            .text_color(c(0xFFFFFF)),
+                                                            .text_color(c(TEXT_ON_PRIMARY)),
                                                     )
                                                 }),
                                         )
@@ -550,15 +512,7 @@ impl CodeWorkbenchView {
                         })
                         // 3. Multi-module subprojects
                         .when(!proj.modules.is_empty(), |s| {
-                            let mod_lifecycles: Vec<BuildTaskItem> = default_maven_lifecycles()
-                                .into_iter()
-                                .filter(|t| {
-                                    matches!(
-                                        t.label.as_str(),
-                                        "clean" | "compile" | "test" | "package" | "install"
-                                    )
-                                })
-                                .collect();
+                            let mod_lifecycles = default_maven_lifecycles();
                             s.child(self.render_build_section_header(
                                 SharedString::from(format!("code-build-mods-hdr-{pidx}")),
                                 "Modules",
@@ -715,13 +669,16 @@ impl CodeWorkbenchView {
         indent_px: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let is_maven = project.kind == BuildKind::Maven;
         let label = task.label.clone();
         let detail = task.detail.clone();
         div()
             .id(id)
-            .h(px(25.0))
-            .pl(px(indent_px))
+            .h(px(26.0))
+            .mx_1()
+            .pl(px((indent_px - 4.0).max(8.0)))
             .pr_2()
+            .rounded(px(RADIUS_SM))
             .cursor_pointer()
             .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
             .flex()
@@ -730,7 +687,11 @@ impl CodeWorkbenchView {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.run_build_task(project.clone(), module_rel.clone(), task.clone(), cx);
             }))
-            .child(icon(IconName::Play, 10.5).text_color(c(ACCENT_GREEN)))
+            .child(if is_maven {
+                icon(IconName::Settings, 12.5).text_color(c(TEXT_SECONDARY))
+            } else {
+                icon(IconName::Play, 10.5).text_color(c(ACCENT_GREEN))
+            })
             .child(
                 div()
                     .flex_shrink_0()
@@ -750,6 +711,435 @@ impl CodeWorkbenchView {
                 )
             })
     }
+
+    /// Centered IDEA-style `Run Anything` modal for executing Maven goals (`CodeOverlay::RunMavenGoal`).
+    pub(crate) fn render_run_maven_goal_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let maven_projects: Vec<(String, String, String)> = self
+            .build
+            .projects
+            .iter()
+            .filter(|p| p.kind == BuildKind::Maven)
+            .map(|p| (p.id.clone(), p.name.clone(), p.env_root.clone()))
+            .collect();
+
+        let active_proj_id = self
+            .build
+            .run_goal_project_id
+            .as_deref()
+            .filter(|id| maven_projects.iter().any(|(pid, _, _)| pid == id))
+            .map(ToOwned::to_owned)
+            .or_else(|| maven_projects.first().map(|(pid, _, _)| pid.clone()));
+
+        let active_proj_name = active_proj_id
+            .as_deref()
+            .and_then(|id| {
+                maven_projects
+                    .iter()
+                    .find(|(pid, _, _)| pid == id)
+                    .map(|(_, name, _)| name.clone())
+            })
+            .unwrap_or_else(|| "Project".to_owned());
+
+        let skip_tests = self.build.active_config.maven_skip_tests;
+        let items = self.filtered_maven_goal_items(cx);
+        let selected_idx = self.build.run_goal_selection.clamped(items.len());
+        let weak_view = cx.weak_entity();
+
+        let project_picker = (!maven_projects.is_empty()).then(|| {
+            let proj_items: Vec<(String, String, String, bool)> = maven_projects
+                .iter()
+                .map(|(id, name, rel)| {
+                    let is_active = active_proj_id.as_deref() == Some(id.as_str());
+                    (id.clone(), name.clone(), rel.clone(), is_active)
+                })
+                .collect();
+            let view = weak_view.clone();
+            Popover::new("code-run-mvn-project-popover")
+                .anchor(Anchor::TopRight)
+                .appearance(false)
+                .trigger(
+                    Button::new("code-run-mvn-project-trigger")
+                        .ghost()
+                        .xsmall()
+                        .compact()
+                        .h(px(24.0))
+                        .px_2()
+                        .rounded(px(RADIUS_SM))
+                        .tooltip("选择执行目标的 Maven 项目")
+                        .child(
+                            div()
+                                .max_w(px(190.0))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(crate::theme::text_caption())
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(c(TEXT_SECONDARY))
+                                        .child(active_proj_name.clone()),
+                                )
+                                .child(
+                                    icon(IconName::ChevronDown, 11.0)
+                                        .flex_shrink_0()
+                                        .text_color(c(TEXT_MUTED)),
+                                ),
+                        ),
+                )
+                .content(move |_, _, cx| {
+                    let pop = cx.entity();
+                    let items_c = proj_items.clone();
+                    let view_c = view.clone();
+                    crate::ui::menu_panel()
+                        .w(px(240.0))
+                        .mt_1()
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .id("code-run-mvn-project-list")
+                                .w_full()
+                                .max_h(px(240.0))
+                                .overflow_y_scroll()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .children(items_c.into_iter().enumerate().map(
+                                    move |(ix, (pid, name, rel, is_active))| {
+                                        let pop_item = pop.clone();
+                                        let view_item = view_c.clone();
+                                        div()
+                                            .id(("code-run-mvn-proj-item", ix))
+                                            .px_2p5()
+                                            .py_1p5()
+                                            .rounded(px(RADIUS_SM))
+                                            .cursor_pointer()
+                                            .bg(if is_active {
+                                                c(BG_ACTIVE)
+                                            } else {
+                                                gpui::transparent_black()
+                                            })
+                                            .hover(move |s| {
+                                                s.bg(if is_active {
+                                                    c(BG_ACTIVE)
+                                                } else {
+                                                    c(BG_HOVER)
+                                                })
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .on_click(move |_, _, cx| {
+                                                let pid_c = pid.clone();
+                                                let _ = view_item.update(cx, |this, cx| {
+                                                    this.select_run_maven_goal_project(pid_c, cx);
+                                                });
+                                                pop_item.update(cx, |_, cx| {
+                                                    cx.emit(gpui::DismissEvent);
+                                                });
+                                            })
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .flex_1()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .child(
+                                                        div()
+                                                            .truncate()
+                                                            .text_size(crate::theme::text_ui())
+                                                            .text_color(if is_active {
+                                                                c(ACCENT_BLUE)
+                                                            } else {
+                                                                c(TEXT_PRIMARY)
+                                                            })
+                                                            .child(name),
+                                                    )
+                                                    .when(!rel.is_empty(), |d| {
+                                                        d.child(
+                                                            div()
+                                                                .truncate()
+                                                                .text_size(
+                                                                    crate::theme::text_micro(),
+                                                                )
+                                                                .text_color(c(TEXT_MUTED))
+                                                                .child(rel),
+                                                        )
+                                                    }),
+                                            )
+                                            .when(is_active, |row| {
+                                                row.child(
+                                                    icon(IconName::Check, 12.0)
+                                                        .flex_shrink_0()
+                                                        .text_color(c(ACCENT_BLUE)),
+                                                )
+                                            })
+                                    },
+                                )),
+                                ),
+                        )
+                })
+        });
+
+        div()
+            .w(px(560.0))
+            .rounded_xl()
+            .bg(c(BG_PANEL))
+            .border_1()
+            .border_color(c(BORDER_STRONG))
+            .shadow(modal_shadow())
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            // Modal header: title + Project picker + close
+            .child(
+                div()
+                    .h(px(SUBBAR_HEIGHT))
+                    .px_3p5()
+                    .flex_shrink_0()
+                    .bg(c(BG_CHROME))
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(crate::theme::text_ui())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(c(TEXT_PRIMARY))
+                            .child("执行 Maven 目标"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .when_some(project_picker, |row, picker| row.child(picker))
+                            .child(
+                                crate::ui::icon_action_trigger("code-run-mvn-close", false)
+                                    .tooltip(tip("关闭 (Esc)"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_overlay(window, cx);
+                                    }))
+                                    .child(icon(IconName::X, 13.5)),
+                            ),
+                    ),
+            )
+            // Command input bar: italic blue `m` + `mvn` prefix + live-filtering input
+            .child(
+                div()
+                    .h(px(44.0))
+                    .px_3p5()
+                    .flex_shrink_0()
+                    .bg(c(BG_PANEL))
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(16.0))
+                            .flex_shrink_0()
+                            .font_family("JetBrains Mono")
+                            .italic()
+                            .text_size(crate::theme::text_ui())
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(c(ACCENT_BLUE))
+                            .child("m"),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family("JetBrains Mono")
+                            .text_size(crate::theme::text_ui())
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(c(TEXT_PRIMARY))
+                            .child("mvn"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family("JetBrains Mono")
+                            .child(
+                                Input::new(&self.build.custom_goal_input)
+                                    .w_full()
+                                    .appearance(false)
+                                    .bordered(false),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(RADIUS_SM))
+                            .bg(c(BG_HOVER))
+                            .text_size(crate::theme::text_micro())
+                            .text_color(c(TEXT_MUTED))
+                            .child("Enter"),
+                    ),
+            )
+            // Section divider: "Maven Goals ——————"
+            .child(
+                div()
+                    .px_3p5()
+                    .pt_2()
+                    .pb_1()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(crate::theme::text_caption())
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(c(TEXT_MUTED))
+                            .child("Maven Goals"),
+                    )
+                    .child(div().flex_1().h(px(1.0)).bg(c(BORDER_SUBTLE))),
+            )
+            // Scrollable Maven Goals list
+            .child(
+                div()
+                    .id("code-run-maven-goals-scroll")
+                    .max_h(px(360.0))
+                    .w_full()
+                    .overflow_y_scroll()
+                    .track_scroll(self.build.run_goal_selection.scroll_handle())
+                    .child(
+                        div()
+                            .w_full()
+                            .py_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .children(items.into_iter().enumerate().map(|(idx, item)| {
+                        let is_selected = idx == selected_idx;
+                        let goal_for_click = item.goal.clone();
+                        div()
+                            .id(("code-run-mvn-goal-row", idx))
+                            .h(px(30.0))
+                            .mx_1p5()
+                            .px_2p5()
+                            .rounded(px(RADIUS_SM))
+                            .cursor_pointer()
+                            .bg(if is_selected {
+                                c(BG_ACTIVE)
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .hover(move |s| {
+                                s.bg(if is_selected {
+                                    c(BG_ACTIVE)
+                                } else {
+                                    c(BG_HOVER)
+                                })
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.run_maven_goal_command(&goal_for_click, window, cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .w(px(16.0))
+                                            .flex_shrink_0()
+                                            .font_family("JetBrains Mono")
+                                            .italic()
+                                            .text_size(crate::theme::text_ui())
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(c(ACCENT_BLUE))
+                                            .child("m"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family("JetBrains Mono")
+                                            .text_size(crate::theme::text_ui())
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .child(format!("mvn {}", item.goal)),
+                                    ),
+                            )
+                            .child(if item.is_custom {
+                                div()
+                                    .flex_shrink_0()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(px(RADIUS_SM))
+                                    .bg(c(ACCENT_BLUE_BG))
+                                    .text_size(crate::theme::text_micro())
+                                    .text_color(c(ACCENT_BLUE))
+                                    .child("自定义")
+                            } else {
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(crate::theme::text_caption())
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(item.desc)
+                            })
+                    })),
+                    ),
+            )
+            // Subtle footer bar
+            .child(
+                div()
+                    .h(px(28.0))
+                    .px_3p5()
+                    .flex_shrink_0()
+                    .bg(c(BG_CHROME))
+                    .border_t_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .when(skip_tests, |row| {
+                                row.child(
+                                    div()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(px(RADIUS_SM))
+                                        .bg(c(ACCENT_AMBER_BG))
+                                        .font_family("JetBrains Mono")
+                                        .text_size(crate::theme::text_micro())
+                                        .text_color(c(ACCENT_AMBER))
+                                        .child("-DskipTests"),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(crate::theme::text_micro())
+                            .text_color(c(TEXT_MUTED))
+                            .child("↑↓ 选择 · Enter 执行 · Esc 关闭"),
+                    ),
+            )
+    }
 }
 
 fn render_maven_toolbar_btn(
@@ -767,25 +1157,13 @@ fn render_maven_toolbar_btn(
     } else {
         ACCENT_BLUE_BG
     };
-    div()
-        .id(id)
+    crate::ui::icon_action_trigger(id, active)
         .w(px(22.0))
         .h(px(22.0))
         .rounded_sm()
         .flex_shrink_0()
-        .cursor_pointer()
-        .bg(if active { c(active_bg) } else { c(BG_CHROME) })
-        .hover(|s| {
-            s.bg(if active {
-                c(active_bg)
-            } else {
-                c(TREE_ROW_HOVER_BG)
-            })
-        })
+        .when(active, |d| d.bg(c(active_bg)))
         .tooltip(tip(tooltip_text))
-        .flex()
-        .items_center()
-        .justify_center()
         .on_click(on_click)
         .child(icon(symbol, 13.0).text_color(c(fg)))
 }

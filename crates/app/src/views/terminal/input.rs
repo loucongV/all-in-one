@@ -79,7 +79,7 @@ impl TerminalView {
         } else if self.dock_launch.is_none()
             && (m.control || m.platform)
             && !m.alt
-            && !m.shift
+            && m.shift
             && key.eq_ignore_ascii_case("l")
         {
             self.trigger_quote_selection_to_ai(cx);

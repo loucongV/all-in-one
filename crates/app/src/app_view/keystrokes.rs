@@ -45,6 +45,41 @@ impl AioApp {
             self.toggle_bot_dock(window, cx);
             return true;
         }
+        if self.active_modal.is_none()
+            && self.machine_popover.is_open()
+            && keystroke.key == "escape"
+        {
+            self.close_machine_load_popover(cx);
+            return true;
+        }
+        if matches!(self.active_modal, Some(ActiveModal::CommandPalette)) {
+            if keystroke.key == "escape" {
+                self.close_modal(cx);
+                return true;
+            }
+            if keystroke.key == "up"
+                || (keystroke.modifiers.control && keystroke.key.eq_ignore_ascii_case("p"))
+            {
+                self.move_palette_selection(-1, cx);
+                return true;
+            }
+            if keystroke.key == "down"
+                || (keystroke.modifiers.control && keystroke.key.eq_ignore_ascii_case("n"))
+            {
+                self.move_palette_selection(1, cx);
+                return true;
+            }
+            if keystroke.key == "tab" {
+                let delta = if keystroke.modifiers.shift { -1 } else { 1 };
+                self.cycle_palette_scope(delta, window, cx);
+                return true;
+            }
+            if keystroke.key == "enter" {
+                self.confirm_palette_selection(window, cx);
+                return true;
+            }
+            return false;
+        }
         if matches!(
             self.active_modal,
             Some(ActiveModal::VaultPicker | ActiveModal::ConfirmProdVaultForAgent { .. })

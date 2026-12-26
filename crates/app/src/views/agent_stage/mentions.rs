@@ -44,12 +44,14 @@ pub enum AtMentionSuggestion {
     File(String),
 }
 
-/// Attached Session, SSH Host, or Database chip held in the composer until prompt dispatch.
+/// Attached Session, SSH Host, Database, or Terminal output chip held in the composer
+/// above the text input until prompt dispatch.
 #[derive(Debug, Clone)]
 pub enum PendingContextRef {
     Session(SessionMentionInfo),
     Host(Host),
     Database(DbMentionTarget),
+    Terminal(crate::views::terminal::TerminalSelectionPayload),
 }
 
 impl PendingContextRef {
@@ -58,6 +60,9 @@ impl PendingContextRef {
             (Self::Session(a), Self::Session(b)) => a.id == b.id,
             (Self::Host(a), Self::Host(b)) => a.id == b.id,
             (Self::Database(a), Self::Database(b)) => a.id == b.id,
+            (Self::Terminal(a), Self::Terminal(b)) => {
+                a.environment == b.environment && a.cwd == b.cwd && a.text == b.text
+            }
             _ => false,
         }
     }
@@ -73,6 +78,22 @@ impl PendingContextRef {
                     format!("{} · {} ({})", d.engine_label, d.name, d.endpoint)
                 }
             }
+            Self::Terminal(t) => t.chip_label(),
+        }
+    }
+
+    pub fn tooltip_text(&self) -> String {
+        match self {
+            Self::Session(_) => {
+                "发送时自动带入该历史会话上下文（超长会话将自动 AI 提炼并缓存）".to_owned()
+            }
+            Self::Host(_) => {
+                "发送时自动将主机 IP、端口、账号与认证凭据提供给 AI，聊天记录脱敏显示".to_owned()
+            }
+            Self::Database(_) => {
+                "发送时自动将数据库连接信息与凭据提供给 AI，聊天记录脱敏显示".to_owned()
+            }
+            Self::Terminal(t) => t.tooltip_preview(),
         }
     }
 
@@ -94,6 +115,7 @@ impl PendingContextRef {
                     format!("数据库: [{}] {} ({})", d.engine_label, d.name, d.endpoint)
                 }
             }
+            Self::Terminal(t) => format!("终端: {} ({}行)", t.environment, t.line_count()),
         }
     }
 }
@@ -760,5 +782,18 @@ mod tests {
         assert!(db_wire.contains("DbPass#2"));
         assert!(db_wire.contains("JumpPass#3"));
         assert!(db_wire.contains("只读"));
+
+        let term_ref = PendingContextRef::Terminal(
+            crate::views::terminal::TerminalSelectionPayload {
+                text: "error[E0382]: borrow of moved value\n  --> src/main.rs:12:5".to_owned(),
+                environment: "WSL · Ubuntu-24.04".to_owned(),
+                cwd: Some("/home/dev/project".to_owned()),
+                ssh_host: None,
+            },
+        );
+        assert_eq!(term_ref.chip_label(), "WSL · Ubuntu-24.04 · 2行");
+        assert_eq!(term_ref.masked_badge(), "终端: WSL · Ubuntu-24.04 (2行)");
+        assert!(term_ref.tooltip_text().contains("borrow of moved value"));
+        assert!(term_ref.same_target(&term_ref.clone()));
     }
 }

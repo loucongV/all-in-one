@@ -53,8 +53,12 @@ pub struct ReplyCacheKey {
 #[derive(Clone)]
 pub struct CachedReplyMeta {
     pub text_len: usize,
+    pub text_ptr: usize,
+    pub timeline_revision: u64,
     pub text_hash: u64,
     pub inline_images: Vec<String>,
+    /// True once non-streaming inline image path checks have all resolved (no in-flight probes).
+    pub inline_images_checked: bool,
     pub shell_blocks: Vec<String>,
     pub normalized_markdown: String,
     pub interactive_checked: bool,
@@ -68,7 +72,7 @@ pub struct CachedReplyMeta {
 pub struct TimelineListSync {
     pub session_id: String,
     pub timeline_revision: u64,
-    pub is_running: bool,
+    pub status: Option<aio_workbench::SessionStatus>,
     pub blocks: std::rc::Rc<Vec<crate::views::agent_stage::TimelineBlock>>,
     pub running_status_text: Option<String>,
     pub block_fingerprints: Vec<u64>,
@@ -89,7 +93,10 @@ pub struct AtMentionsMemo {
 /// and never cache a transient 0-height measurement during upward scrolling.
 pub struct CachedTimelineTextView {
     pub key: String,
-    pub text: String,
+    pub text_len: usize,
+    pub text_ptr: usize,
+    pub timeline_revision: u64,
+    pub text_hash: u64,
     pub state: Entity<gpui_component::text::TextViewState>,
     pub was_parsing: std::rc::Rc<std::cell::Cell<bool>>,
     pub _obs: Subscription,

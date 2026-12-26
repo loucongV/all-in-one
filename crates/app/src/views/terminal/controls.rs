@@ -67,24 +67,35 @@ impl TerminalView {
                 } else if pane.launch.target.host().is_some() && pane.connected_since.is_none() {
                     ACCENT_AMBER
                 } else if !active && panes.iter().any(|id| self.workspace.panes[id].unread) {
-                    ACCENT_BLUE
+                    TEXT_PRIMARY
                 } else {
                     ACCENT_GREEN
                 };
                 let tab_view = cx.entity().downgrade();
                 div()
                     .id(("terminal-tab", id))
-                    .h(px(26.))
+                    .h(px(24.))
                     .flex_shrink_0()
-                    .max_w(px(188.))
+                    .max_w(px(196.))
                     .flex()
                     .items_center()
-                    .rounded_md()
-                    .pl_2()
-                    .pr_1()
+                    .rounded(px(crate::theme::RADIUS_SM))
+                    .pl_2p5()
+                    .pr_1p5()
                     .gap_1p5()
-                    .when(active, |d| d.bg(c(BG_ACTIVE)))
-                    .when(!active, |d| d.hover(|d| d.bg(c(BG_CARD))))
+                    .font_family("JetBrains Mono")
+                    .text_size(crate::theme::text_caption())
+                    .when(active, |d| {
+                        d.bg(c(BG_ACTIVE))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .shadow(crate::ui::control_inset_shadow())
+                    })
+                    .when(!active, |d| {
+                        d.border_1()
+                            .border_color(gpui::transparent_black())
+                            .hover(|d| d.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                    })
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -130,9 +141,9 @@ impl TerminalView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded_sm()
-                            .hover(|d| d.bg(c(BORDER_STRONG)))
-                            .child(icon(IconName::X, 11.).text_color(c(TEXT_SECONDARY)))
+                            .rounded_full()
+                            .hover(|d| d.bg(c(BG_HOVER)))
+                            .child(icon(IconName::X, 11.).text_color(c(TEXT_MUTED)))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, window, cx| {
@@ -149,11 +160,15 @@ impl TerminalView {
                             this.workspace.focus(pane_id);
                             this.duplicate(None, w, cx);
                         }))
-                        .item(menu_item(&tab_view, "左右分屏", move |this, w, cx| {
+                        .item(menu_item(&tab_view, "搜索输出   Ctrl+Shift+F", move |this, w, cx| {
+                            this.workspace.focus(pane_id);
+                            this.open_search(w, cx);
+                        }))
+                        .item(menu_item(&tab_view, "左右分屏   Ctrl+Shift+D", move |this, w, cx| {
                             this.workspace.focus(pane_id);
                             this.duplicate(Some(Axis::Horizontal), w, cx);
                         }))
-                        .item(menu_item(&tab_view, "上下分屏", move |this, w, cx| {
+                        .item(menu_item(&tab_view, "上下分屏   Ctrl+Shift+E", move |this, w, cx| {
                             this.workspace.focus(pane_id);
                             this.duplicate(Some(Axis::Vertical), w, cx);
                         }))
@@ -175,14 +190,15 @@ impl TerminalView {
             }));
         // Leave background transparent inside `island_surface()` so GPUI's rectangular
         // `overflow_hidden` never leaks square gray corners over the island's rounded top edge.
-        let bar_height = if self.dock_launch.is_some() {
-            36.0
-        } else {
-            SUBBAR_HEIGHT
-        };
+        let is_docked = self.dock_launch.is_some();
+        let bar_height = if is_docked { 36.0 } else { SUBBAR_HEIGHT };
         div()
             .w_full()
             .h(px(bar_height))
+            .when(is_docked, |d| {
+                d.rounded_t(px(crate::theme::RADIUS_LG - 1.0))
+                    .bg(c(crate::theme::BG_CODE_HEADER))
+            })
             .border_b_1()
             .border_color(c(BORDER_SUBTLE))
             .flex_shrink_0()
@@ -220,53 +236,20 @@ impl TerminalView {
                     },
                 ),
             )
-            .when(self.workspace.tab().is_some(), |d| {
-                d.child(div().h(px(14.)).w(px(1.)).mx_1().bg(c(BORDER_STRONG)))
+            .when(self.workspace.tab().is_some() && multiple, |d| {
+                d.child(div().h(px(14.)).w(px(1.)).mx_1().bg(c(BORDER_SUBTLE)))
                     .child(
                         tool(
-                            "tty-vault",
-                            IconName::Lock,
-                            "知识库快捷填密 / 命令 · Ctrl+Shift+K",
+                            "tty-zoom",
+                            if zoomed {
+                                IconName::Shrink
+                            } else {
+                                IconName::Expand
+                            },
+                            "最大化或还原面板",
                         )
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(TerminalEvent::OpenVaultPicker);
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.zoom(cx))),
                     )
-                    .child(
-                        tool("tty-search", IconName::Search, "搜索 · Ctrl+Shift+F")
-                            .on_click(cx.listener(|this, _, w, cx| this.open_search(w, cx))),
-                    )
-                    .child(
-                        tool(
-                            "tty-horizontal",
-                            IconName::Columns2,
-                            "左右分屏 · Ctrl+Shift+D",
-                        )
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.duplicate(Some(Axis::Horizontal), w, cx)
-                        })),
-                    )
-                    .child(
-                        tool("tty-vertical", IconName::Rows2, "上下分屏 · Ctrl+Shift+E").on_click(
-                            cx.listener(|this, _, w, cx| {
-                                this.duplicate(Some(Axis::Vertical), w, cx)
-                            }),
-                        ),
-                    )
-                    .when(multiple, |d| {
-                        d.child(
-                            tool(
-                                "tty-zoom",
-                                if zoomed {
-                                    IconName::Shrink
-                                } else {
-                                    IconName::Expand
-                                },
-                                "最大化或还原面板",
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.zoom(cx))),
-                        )
-                    })
             })
             .when(self.dock_launch.is_none(), |d| {
                 let ai_open = self.ai_split_open;
@@ -286,14 +269,38 @@ impl TerminalView {
                     )
             })
             .when(self.dock_launch.is_some(), |d| {
-                d.child(
-                    tool("tty-expand", IconName::Maximize2, "在终端工作区打开")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::Expand))),
-                )
-                .child(
-                    tool("tty-hide", IconName::PanelBottomClose, "收起终端，保留进程")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::Hide))),
-                )
+                let (side_icon, side_tip, close_icon) = match self.dock_side {
+                    aio_workbench::TerminalDockSide::Bottom => (
+                        IconName::PanelRight,
+                        "切换到左右分栏",
+                        IconName::PanelBottomClose,
+                    ),
+                    aio_workbench::TerminalDockSide::Right => (
+                        IconName::PanelBottom,
+                        "切换到底部分栏",
+                        IconName::PanelRightClose,
+                    ),
+                };
+                let (max_icon, max_tip) = if self.dock_maximized {
+                    (IconName::Minimize2, "还原终端并恢复对话区")
+                } else {
+                    (IconName::Maximize2, "最大化终端（隐藏对话区）")
+                };
+                d.child(div().h(px(14.)).w(px(1.)).mx_1().bg(c(BORDER_SUBTLE)))
+                    .child(
+                        tool("tty-dock-side", side_icon, side_tip).on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::ToggleDockSide)),
+                        ),
+                    )
+                    .child(
+                        tool("tty-expand", max_icon, max_tip).on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::ToggleDockMaximize)),
+                        ),
+                    )
+                    .child(
+                        tool("tty-hide", close_icon, "收起终端，保留进程")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::Hide))),
+                    )
             })
             .into_any_element()
     }

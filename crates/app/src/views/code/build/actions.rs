@@ -1,11 +1,13 @@
 //! Async discovery, config persistence, and streaming build execution on `CodeWorkbenchView`.
 
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Instant;
 
 use aio_code::{
     BuildCommandSpec, BuildKind, BuildProject, BuildTaskItem, build_command_spec,
-    discover_build_projects, parse_build_error_location, probe_workspace_toolchains,
+    discover_build_projects, macos_posix_login_shell, parse_build_error_location,
+    probe_workspace_toolchains,
 };
 use aio_platform::ExecutionEnv;
 use gpui::{Context, Window};
@@ -93,12 +95,6 @@ impl CodeWorkbenchView {
         cx.notify();
     }
 
-    pub fn toggle_maven_offline(&mut self, cx: &mut Context<Self>) {
-        self.build.active_config.maven_offline = !self.build.active_config.maven_offline;
-        self.persist_active_build_config();
-        cx.notify();
-    }
-
     pub fn toggle_maven_profile(&mut self, profile_id: String, cx: &mut Context<Self>) {
         let active = &mut self.build.active_config.maven_active_profiles;
         if let Some(pos) = active.iter().position(|p| p == &profile_id) {
@@ -113,11 +109,15 @@ impl CodeWorkbenchView {
     pub fn open_build_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cfg = self.build.active_config.clone();
         self.overlay_error = None;
-        self.build.draft_node_pm = cfg.node_package_manager;
         self.build.draft_skip_tests = cfg.maven_skip_tests;
-        self.build.draft_offline = cfg.maven_offline;
+        self.build.settings_tab = self
+            .build
+            .projects
+            .first()
+            .map(|p| super::BuildSettingsTab::from_kind(p.kind))
+            .unwrap_or(super::BuildSettingsTab::Maven);
         self.build.open_settings_dropdown = None;
-        self.build.custom_input_fields.clear();
+        self.build.path_picker = None;
 
         self.build
             .maven_exec_input
@@ -135,8 +135,30 @@ impl CodeWorkbenchView {
             .maven_extra_input
             .update(cx, |st, cx| st.set_value(cfg.maven_extra_args, window, cx));
         self.build
+            .node_exec_input
+            .update(cx, |st, cx| st.set_value(cfg.node_executable, window, cx));
+        let pm_display = if !cfg.node_package_manager_executable.is_empty() {
+            cfg.node_package_manager_executable
+        } else if cfg.node_package_manager != aio_code::NodePackageManager::Auto {
+            cfg.node_package_manager.label().to_owned()
+        } else {
+            String::new()
+        };
+        self.build
+            .node_pm_input
+            .update(cx, |st, cx| st.set_value(pm_display, window, cx));
+        self.build
             .go_exec_input
             .update(cx, |st, cx| st.set_value(cfg.go_executable, window, cx));
+        self.build
+            .go_root_input
+            .update(cx, |st, cx| st.set_value(cfg.go_root, window, cx));
+        self.build
+            .go_path_input
+            .update(cx, |st, cx| st.set_value(cfg.go_path, window, cx));
+        self.build
+            .go_proxy_input
+            .update(cx, |st, cx| st.set_value(cfg.go_proxy, window, cx));
         self.build
             .python_exec_input
             .update(cx, |st, cx| st.set_value(cfg.python_executable, window, cx));
@@ -191,22 +213,273 @@ impl CodeWorkbenchView {
             st.set_value(value, window, cx);
         });
         self.build.open_settings_dropdown = None;
-        self.build.custom_input_fields.remove(&field);
+        self.build.path_picker = None;
         cx.notify();
     }
 
-    pub fn enable_custom_build_settings_field(
+    /// Opens the visual Local/WSL path picker inside Build Settings for `field`.
+    pub fn open_build_path_picker(
         &mut self,
         field: BuildSettingsField,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let env = self
+            .build
+            .toolchain_probe
+            .as_ref()
+            .map(|p| p.env.clone())
+            .or_else(|| {
+                self.active_workspace()
+                    .map(|ws| crate::views::code::detect_env_from_host_path(&ws.root()))
+            })
+            .unwrap_or(ExecutionEnv::Local);
+
+        let current_val = self
+            .build
+            .settings_input(field)
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        let initial_selected = (!current_val.is_empty()).then_some(current_val.clone());
+
+        // Defer `host.is_dir()` to `browse_build_path_picker`'s `spawn_blocking` so opening the
+        // picker never blocks the UI thread on slow WSL UNC paths.
+        let start_hint = if !current_val.is_empty() {
+            Some(current_val)
+        } else {
+            self.build
+                .probed_candidates(field)
+                .first()
+                .map(|cand| cand.value.clone())
+        };
+
         self.build.open_settings_dropdown = None;
-        self.build.custom_input_fields.insert(field);
-        self.build.settings_input(field).update(cx, |st, cx| {
-            st.focus(window, cx);
+        self.build
+            .path_picker_filter_input
+            .update(cx, |st, cx| st.set_value("", window, cx));
+        self.build.path_picker = Some(super::BuildPathPicker {
+            field,
+            env,
+            current_dir: start_hint.clone().unwrap_or_default(),
+            selected_path: initial_selected,
+            entries: Vec::new(),
+            show_hidden: true,
+            loading: true,
+            error: None,
+            req_seq: 0,
         });
+        self.browse_build_path_picker(start_hint, window, cx);
+    }
+
+    pub fn close_build_path_picker(&mut self, cx: &mut Context<Self>) {
+        self.build.path_picker = None;
         cx.notify();
+    }
+
+    pub fn browse_build_path_picker(
+        &mut self,
+        dir: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = self.build.path_picker.as_mut() else {
+            return;
+        };
+        picker.req_seq = picker.req_seq.wrapping_add(1);
+        let req_seq = picker.req_seq;
+        let env = picker.env.clone();
+        let kind = picker.field.picker_kind();
+        let show_hidden = picker.show_hidden;
+        if let Some(ref d) = dir {
+            picker.current_dir = d.clone();
+        }
+        picker.loading = true;
+        picker.error = None;
+        picker.entries.clear();
+        self.build
+            .path_picker_filter_input
+            .update(cx, |st, cx| st.set_value("", window, cx));
+        let runtime = self.runtime.clone();
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn(async move {
+                    let candidate_dir = match dir.filter(|d| !d.trim().is_empty()) {
+                        Some(d) => d,
+                        None => env.home_directory().await.unwrap_or_else(|_| {
+                            crate::views::dir_browser::initial_env_browse_dir(&env)
+                        }),
+                    };
+                    let env_for_map = env.clone();
+                    let (resolved_dir, entries) = tokio::task::spawn_blocking(move || {
+                        let initial_host = env_for_map.to_host_path(&candidate_dir);
+                        let resolved_dir = if initial_host.is_dir() {
+                            candidate_dir
+                        } else {
+                            env_for_map
+                                .parent_directory(&candidate_dir)
+                                .unwrap_or(candidate_dir)
+                        };
+                        let host_dir = env_for_map.to_host_path(&resolved_dir);
+                        let read_dir = std::fs::read_dir(&host_dir).map_err(|e| {
+                            anyhow::anyhow!("无法读取目录 {}: {e}", host_dir.display())
+                        })?;
+                        let mut out = Vec::new();
+                        for entry in read_dir.flatten() {
+                            let path = entry.path();
+                            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                                continue;
+                            };
+                            if name == ".git" || (!show_hidden && name.starts_with('.')) {
+                                continue;
+                            }
+                            let is_dir = path.is_dir();
+                            if kind == super::BuildPathPickerKind::Directory && !is_dir {
+                                continue;
+                            }
+                            let env_path = env_for_map.to_env_path(&path);
+                            out.push(super::BuildPathEntry {
+                                name: name.to_owned(),
+                                env_path,
+                                is_dir,
+                            });
+                        }
+                        out.sort_by(|a, b| {
+                            b.is_dir
+                                .cmp(&a.is_dir)
+                                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                        });
+                        out.truncate(300);
+                        anyhow::Ok((resolved_dir, out))
+                    })
+                    .await
+                    .map_err(anyhow::Error::from)??;
+                    anyhow::Ok((resolved_dir, entries))
+                })
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|r| r);
+
+            let _ = this.update(cx, |this, cx| {
+                let Some(picker) = this.build.path_picker.as_mut() else {
+                    return;
+                };
+                if picker.req_seq != req_seq {
+                    return;
+                }
+                picker.loading = false;
+                match result {
+                    Ok((resolved_dir, entries)) => {
+                        picker.current_dir = resolved_dir;
+                        picker.entries = entries;
+                        picker.error = None;
+                    }
+                    Err(err) => {
+                        picker.error = Some(err.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn browse_build_path_picker_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self.build.path_picker.as_ref().and_then(|picker| {
+            picker.env.parent_directory(&picker.current_dir)
+        });
+        if let Some(parent) = next {
+            self.browse_build_path_picker(Some(parent), window, cx);
+        }
+    }
+
+    pub fn browse_build_path_picker_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.browse_build_path_picker(None, window, cx);
+    }
+
+    pub fn toggle_build_path_picker_hidden(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cur = if let Some(picker) = self.build.path_picker.as_mut() {
+            picker.show_hidden = !picker.show_hidden;
+            Some(picker.current_dir.clone())
+        } else {
+            None
+        };
+        if let Some(dir) = cur {
+            self.browse_build_path_picker(Some(dir), window, cx);
+        }
+    }
+
+    pub fn select_build_path_entry(
+        &mut self,
+        env_path: String,
+        is_dir: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(kind) = self.build.path_picker.as_ref().map(|p| p.field.picker_kind()) else {
+            return;
+        };
+        match kind {
+            super::BuildPathPickerKind::File => {
+                if is_dir {
+                    self.browse_build_path_picker(Some(env_path), window, cx);
+                } else {
+                    let already = self
+                        .build
+                        .path_picker
+                        .as_ref()
+                        .and_then(|p| p.selected_path.as_deref())
+                        == Some(env_path.as_str());
+                    if let Some(picker) = self.build.path_picker.as_mut() {
+                        picker.selected_path = Some(env_path);
+                    }
+                    if already {
+                        self.confirm_build_path_picker(window, cx);
+                    } else {
+                        cx.notify();
+                    }
+                }
+            }
+            super::BuildPathPickerKind::Directory => {
+                let already = self
+                    .build
+                    .path_picker
+                    .as_ref()
+                    .and_then(|p| p.selected_path.as_deref())
+                    == Some(env_path.as_str());
+                if already {
+                    self.browse_build_path_picker(Some(env_path), window, cx);
+                } else if let Some(picker) = self.build.path_picker.as_mut() {
+                    picker.selected_path = Some(env_path);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    pub fn confirm_build_path_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = self.build.path_picker.as_ref().and_then(|picker| {
+            let value = match picker.field.picker_kind() {
+                super::BuildPathPickerKind::Directory => picker
+                    .selected_path
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        (!picker.current_dir.trim().is_empty()).then(|| picker.current_dir.clone())
+                    }),
+                super::BuildPathPickerKind::File => picker
+                    .selected_path
+                    .clone()
+                    .filter(|s| !s.trim().is_empty()),
+            }?;
+            Some((picker.field, value))
+        });
+        if let Some((field, value)) = chosen {
+            self.select_build_settings_value(field, value, window, cx);
+        }
     }
 
     pub fn save_build_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -235,9 +508,26 @@ impl CodeWorkbenchView {
             .trim()
             .to_owned();
         cfg.maven_skip_tests = self.build.draft_skip_tests;
-        cfg.maven_offline = self.build.draft_offline;
-        cfg.node_package_manager = self.build.draft_node_pm;
+        cfg.maven_offline = false;
+        cfg.node_executable = self
+            .build
+            .node_exec_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        cfg.node_package_manager_executable = self
+            .build
+            .node_pm_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        cfg.node_package_manager = aio_code::NodePackageManager::Auto;
         cfg.go_executable = self.build.go_exec_input.read(cx).value().trim().to_owned();
+        cfg.go_root = self.build.go_root_input.read(cx).value().trim().to_owned();
+        cfg.go_path = self.build.go_path_input.read(cx).value().trim().to_owned();
+        cfg.go_proxy = self.build.go_proxy_input.read(cx).value().trim().to_owned();
         cfg.python_executable = self
             .build
             .python_exec_input
@@ -304,30 +594,139 @@ impl CodeWorkbenchView {
         self.run_build_task(proj, None, task, cx);
     }
 
-    /// Executes a user-typed Maven goal string from the inline `Execute Maven Goal...` bar.
-    pub fn run_custom_maven_goal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let raw = self
-            .build
-            .custom_goal_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_owned();
-        if raw.is_empty() {
-            return;
+    /// Opens the IDEA-style centered `Run Anything` Maven goal modal.
+    pub fn open_run_maven_goal_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current_valid = self.build.run_goal_project_id.as_ref().is_some_and(|id| {
+            self.build
+                .projects
+                .iter()
+                .any(|p| p.kind == BuildKind::Maven && &p.id == id)
+        });
+        if !current_valid {
+            self.build.run_goal_project_id = self
+                .build
+                .projects
+                .iter()
+                .find(|p| p.kind == BuildKind::Maven)
+                .map(|p| p.id.clone());
         }
-        let cleaned = raw.strip_prefix("mvn ").unwrap_or(&raw).trim();
+        self.overlay_error = None;
+        self.build.run_goal_selection.reset();
+        self.build.custom_goal_input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+            st.focus(window, cx);
+        });
+        self.overlay = Some(CodeOverlay::RunMavenGoal);
+        cx.notify();
+    }
+
+    pub fn select_run_maven_goal_project(&mut self, project_id: String, cx: &mut Context<Self>) {
+        self.build.run_goal_project_id = Some(project_id);
+        cx.notify();
+    }
+
+    pub(crate) fn filtered_maven_goal_items(
+        &self,
+        cx: &Context<Self>,
+    ) -> Vec<MavenGoalSuggestion> {
+        let raw = self.build.custom_goal_input.read(cx).value();
+        let trimmed = raw.trim();
+        let cleaned = strip_leading_mvn(trimmed);
+
+        if cleaned.is_empty() {
+            return MAVEN_GOAL_PRESETS
+                .iter()
+                .map(|&(goal, desc)| MavenGoalSuggestion {
+                    goal: goal.to_owned(),
+                    desc,
+                    is_custom: false,
+                })
+                .collect();
+        }
+
+        let tokens: Vec<String> = cleaned
+            .split_whitespace()
+            .map(str::to_ascii_lowercase)
+            .collect();
+        let mut results: Vec<MavenGoalSuggestion> = MAVEN_GOAL_PRESETS
+            .iter()
+            .filter(|&&(goal, desc)| {
+                let g_low = goal.to_ascii_lowercase();
+                let d_low = desc.to_ascii_lowercase();
+                tokens
+                    .iter()
+                    .all(|tok| g_low.contains(tok) || d_low.contains(tok))
+            })
+            .map(|&(goal, desc)| MavenGoalSuggestion {
+                goal: goal.to_owned(),
+                desc,
+                is_custom: false,
+            })
+            .collect();
+
+        let exact_present = results
+            .iter()
+            .any(|item| item.goal.eq_ignore_ascii_case(cleaned));
+        if !exact_present {
+            results.insert(
+                0,
+                MavenGoalSuggestion {
+                    goal: cleaned.to_owned(),
+                    desc: "执行自定义命令",
+                    is_custom: true,
+                },
+            );
+        }
+        results
+    }
+
+    /// Executes the currently highlighted Maven goal inside the `Run Anything` modal (Enter key).
+    pub fn run_selected_maven_goal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.filtered_maven_goal_items(cx);
+        let chosen = if !items.is_empty() {
+            let idx = self.build.run_goal_selection.clamped(items.len());
+            items[idx].goal.clone()
+        } else {
+            self.build
+                .custom_goal_input
+                .read(cx)
+                .value()
+                .trim()
+                .to_owned()
+        };
+        if !chosen.is_empty() {
+            self.run_maven_goal_command(&chosen, window, cx);
+        }
+    }
+
+    /// Executes a Maven goal command string on the modal's selected Maven project.
+    pub fn run_maven_goal_command(
+        &mut self,
+        raw: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cleaned = strip_leading_mvn(raw.trim());
         let goals: Vec<String> = cleaned.split_whitespace().map(ToOwned::to_owned).collect();
         if goals.is_empty() {
             return;
         }
-        let Some(proj) = self
-            .build
-            .projects
-            .iter()
-            .find(|p| p.kind == BuildKind::Maven)
-            .cloned()
-        else {
+        let target_id = self.build.run_goal_project_id.as_deref();
+        let proj = target_id
+            .and_then(|id| {
+                self.build
+                    .projects
+                    .iter()
+                    .find(|p| p.kind == BuildKind::Maven && p.id == id)
+            })
+            .or_else(|| {
+                self.build
+                    .projects
+                    .iter()
+                    .find(|p| p.kind == BuildKind::Maven)
+            })
+            .cloned();
+        let Some(proj) = proj else {
             self.set_transient_notice("当前工作空间未检测到 Maven 项目", 3, cx);
             return;
         };
@@ -336,7 +735,8 @@ impl CodeWorkbenchView {
             goals,
             detail: None,
         };
-        self.build.show_custom_goal_bar = false;
+        self.close_overlay(window, cx);
+        self.build.run_goal_selection.reset();
         self.build.custom_goal_input.update(cx, |st, cx| {
             st.set_value("", window, cx);
         });
@@ -391,7 +791,10 @@ impl CodeWorkbenchView {
         self.build.cancel_tx = Some(cancel_tx);
         cx.notify();
 
-        let (line_tx, mut line_rx) = tokio::sync::mpsc::unbounded_channel::<BuildStreamEvent>();
+        let stream = Arc::new(std::sync::Mutex::new(BuildStreamBuffer::default()));
+        let stream_notify = Arc::new(tokio::sync::Notify::new());
+        let stream_bg = Arc::clone(&stream);
+        let notify_bg = Arc::clone(&stream_notify);
         let runtime = self.runtime.clone();
         let spec_bg = spec.clone();
 
@@ -406,18 +809,21 @@ impl CodeWorkbenchView {
             let mut child = match cmd.spawn() {
                 Ok(c) => c,
                 Err(err) => {
-                    let _ = line_tx.send(BuildStreamEvent::Line(BuildOutputLine {
-                        text: format!(
-                            "[ERROR] 无法启动 `{}`: {err}",
-                            spec_bg.program
-                        ),
-                        is_stderr: true,
-                        error_loc: None,
-                    }));
-                    let _ = line_tx.send(BuildStreamEvent::Finished(BuildRunStatus::Failed {
-                        exit_code: None,
-                        elapsed_ms: started.elapsed().as_millis() as u64,
-                    }));
+                    if let Ok(mut buf) = stream_bg.lock() {
+                        buf.push_line(BuildOutputLine {
+                            text: format!(
+                                "[ERROR] 无法启动 `{}`: {err}",
+                                spec_bg.program
+                            ),
+                            is_stderr: true,
+                            error_loc: None,
+                        });
+                        buf.finished = Some(BuildRunStatus::Failed {
+                            exit_code: None,
+                            elapsed_ms: started.elapsed().as_millis() as u64,
+                        });
+                    }
+                    notify_bg.notify_one();
                     return;
                 }
             };
@@ -425,36 +831,44 @@ impl CodeWorkbenchView {
             let stdout = child.stdout.take();
             let stderr = child.stderr.take();
 
-            let tx_out = line_tx.clone();
+            let stream_out = Arc::clone(&stream_bg);
+            let notify_out = Arc::clone(&notify_bg);
             let env_out = spec_bg.env.clone();
             let root_out = spec_bg.host_root.clone();
-            let out_task = tokio::spawn(async move {
+            let mut out_task = tokio::spawn(async move {
                 if let Some(out) = stdout {
                     let mut reader = BufReader::new(out).lines();
                     while let Ok(Some(line)) = reader.next_line().await {
                         let error_loc = parse_build_error_location(&line, &env_out, &root_out);
-                        let _ = tx_out.send(BuildStreamEvent::Line(BuildOutputLine {
-                            text: line,
-                            is_stderr: false,
-                            error_loc,
-                        }));
+                        if let Ok(mut buf) = stream_out.lock() {
+                            buf.push_line(BuildOutputLine {
+                                text: line,
+                                is_stderr: false,
+                                error_loc,
+                            });
+                        }
+                        notify_out.notify_one();
                     }
                 }
             });
 
-            let tx_err = line_tx.clone();
+            let stream_err = Arc::clone(&stream_bg);
+            let notify_err = Arc::clone(&notify_bg);
             let env_err = spec_bg.env.clone();
             let root_err = spec_bg.host_root.clone();
-            let err_task = tokio::spawn(async move {
+            let mut err_task = tokio::spawn(async move {
                 if let Some(err) = stderr {
                     let mut reader = BufReader::new(err).lines();
                     while let Ok(Some(line)) = reader.next_line().await {
                         let error_loc = parse_build_error_location(&line, &env_err, &root_err);
-                        let _ = tx_err.send(BuildStreamEvent::Line(BuildOutputLine {
-                            text: line,
-                            is_stderr: true,
-                            error_loc,
-                        }));
+                        if let Ok(mut buf) = stream_err.lock() {
+                            buf.push_line(BuildOutputLine {
+                                text: line,
+                                is_stderr: true,
+                                error_loc,
+                            });
+                        }
+                        notify_err.notify_one();
                     }
                 }
             });
@@ -462,11 +876,15 @@ impl CodeWorkbenchView {
             let final_status = tokio::select! {
                 _ = &mut cancel_rx => {
                     let _ = child.kill().await;
+                    out_task.abort();
+                    err_task.abort();
+                    let _ = out_task.await;
+                    let _ = err_task.await;
                     BuildRunStatus::Cancelled
                 }
                 status_res = child.wait() => {
-                    let _ = out_task.await;
-                    let _ = err_task.await;
+                    let _ = (&mut out_task).await;
+                    let _ = (&mut err_task).await;
                     let elapsed_ms = started.elapsed().as_millis() as u64;
                     match status_res {
                         Ok(st) if st.success() => BuildRunStatus::Succeeded { elapsed_ms },
@@ -482,72 +900,74 @@ impl CodeWorkbenchView {
                 }
             };
 
-            let _ = line_tx.send(BuildStreamEvent::Finished(final_status));
+            if let Ok(mut buf) = stream_bg.lock() {
+                buf.finished = Some(final_status);
+            }
+            notify_bg.notify_one();
         });
 
         cx.spawn(async move |this, cx| {
-            let mut batch: Vec<BuildOutputLine> = Vec::new();
-            while let Some(ev) = line_rx.recv().await {
-                match ev {
-                    BuildStreamEvent::Line(line) => {
-                        batch.push(line);
-                        // Drain any immediately ready lines to avoid redundant per-line repaints.
-                        while batch.len() < 64 {
-                            match line_rx.try_recv() {
-                                Ok(BuildStreamEvent::Line(l)) => batch.push(l),
-                                Ok(BuildStreamEvent::Finished(status)) => {
-                                    let lines = std::mem::take(&mut batch);
-                                    let _ = this.update(cx, |this, cx| {
-                                        if this.build.run_seq != seq {
-                                            return;
-                                        }
-                                        append_output_lines(&mut this.build.output_lines, lines);
-                                        this.build.cancel_tx = None;
-                                        this.build.run_status = status;
-                                        cx.notify();
-                                    });
-                                    return;
-                                }
-                                Err(_) => break,
-                            }
-                        }
-                        let lines = std::mem::take(&mut batch);
-                        let ok = this.update(cx, |this, cx| {
-                            if this.build.run_seq != seq {
-                                return;
-                            }
-                            append_output_lines(&mut this.build.output_lines, lines);
-                            cx.notify();
-                        });
-                        if ok.is_err() {
-                            return;
-                        }
-                        // Coalesce high-volume Maven/Cargo log bursts to <=30 FPS.
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_millis(32))
-                            .await;
+            loop {
+                // Register interest before checking the ring buffer so notifications from the
+                // background producer can never be lost between the check and the await.
+                let notified = stream_notify.notified();
+                let (lines, finished_status) = match stream.lock() {
+                    Ok(mut buf) => {
+                        let drained = if buf.lines.is_empty() {
+                            Vec::new()
+                        } else {
+                            std::mem::take(&mut buf.lines).into_iter().collect()
+                        };
+                        (drained, buf.finished)
                     }
-                    BuildStreamEvent::Finished(status) => {
-                        let _ = this.update(cx, |this, cx| {
-                            if this.build.run_seq != seq {
-                                return;
-                            }
-                            this.build.cancel_tx = None;
-                            this.build.run_status = status;
-                            cx.notify();
-                        });
+                    Err(_) => return,
+                };
+
+                if lines.is_empty() && finished_status.is_none() {
+                    notified.await;
+                    continue;
+                }
+
+                let ok = this.update(cx, |this, cx| {
+                    if this.build.run_seq != seq {
                         return;
                     }
+                    if !lines.is_empty() {
+                        append_output_lines(&mut this.build.output_lines, lines);
+                    }
+                    if let Some(status) = finished_status {
+                        this.build.cancel_tx = None;
+                        this.build.run_status = status;
+                    }
+                    cx.notify();
+                });
+                if ok.is_err() || finished_status.is_some() {
+                    return;
                 }
+                // Coalesce high-volume Maven/Cargo log bursts to <=30 FPS; bounded ring buffer
+                // caps both memory and per-frame UI work to MAX_BUILD_OUTPUT_LINES.
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(32))
+                    .await;
             }
         })
         .detach();
     }
 }
 
-enum BuildStreamEvent {
-    Line(BuildOutputLine),
-    Finished(BuildRunStatus),
+#[derive(Default)]
+struct BuildStreamBuffer {
+    lines: std::collections::VecDeque<BuildOutputLine>,
+    finished: Option<BuildRunStatus>,
+}
+
+impl BuildStreamBuffer {
+    fn push_line(&mut self, line: BuildOutputLine) {
+        if self.lines.len() >= MAX_BUILD_OUTPUT_LINES {
+            self.lines.pop_front();
+        }
+        self.lines.push_back(line);
+    }
 }
 
 fn append_output_lines(
@@ -560,17 +980,60 @@ fn append_output_lines(
     }
 }
 
+const UNIX_BUILD_RUNNER_SCRIPT: &str = concat!(
+    "for extra_bin in ",
+    "\"$HOME/.sdkman/candidates/java/current/bin\" ",
+    "\"$HOME/.sdkman/candidates/maven/current/bin\" ",
+    "\"$HOME/.local/share/vite-plus/fallback-bin\" ",
+    "\"$HOME/.local/share/pnpm\" ",
+    "\"$HOME/.local/share/mise/shims\" ",
+    "\"$HOME/.volta/bin\" ",
+    "\"$HOME/.cargo/bin\" ",
+    "\"$HOME/go/bin\" ",
+    "/usr/local/go/bin ",
+    "/opt/homebrew/bin ",
+    "/opt/homebrew/sbin ",
+    "/usr/local/bin ",
+    "\"$HOME/.local/bin\"; do ",
+    "  if [ -d \"$extra_bin\" ]; then ",
+    "    case \":$PATH:\" in *\":$extra_bin:\"*) ;; *) PATH=\"$extra_bin:$PATH\" ;; esac; ",
+    "  fi; ",
+    "done; ",
+    "if [ -n \"$1\" ]; then ",
+    "  export JAVA_HOME=\"$1\"; PATH=\"$JAVA_HOME/bin:$PATH\"; ",
+    "elif [ -z \"${JAVA_HOME:-}\" ] && [ -d \"$HOME/.sdkman/candidates/java/current\" ]; then ",
+    "  export JAVA_HOME=\"$(readlink -f \"$HOME/.sdkman/candidates/java/current\" 2>/dev/null || printf '%s' \"$HOME/.sdkman/candidates/java/current\")\"; ",
+    "fi; ",
+    "if [ -n \"$2\" ]; then PATH=\"$2:$PATH\"; fi; ",
+    "if [ -n \"$3\" ]; then export GOROOT=\"$3\"; PATH=\"$GOROOT/bin:$PATH\"; fi; ",
+    "if [ -n \"$4\" ]; then export GOPATH=\"$4\"; fi; ",
+    "if [ -n \"$5\" ]; then export GOPROXY=\"$5\"; fi; ",
+    "export PATH; ",
+    "shift 5; exec \"$@\""
+);
+
 fn build_tokio_command(spec: &BuildCommandSpec) -> Command {
+    let env_val = |key: &str| {
+        spec.env_vars
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    };
+    let java_home = env_val("JAVA_HOME");
+    let node_bin = env_val("AIO_NODE_BIN_DIR");
+    let go_root = env_val("GOROOT");
+    let go_path = env_val("GOPATH");
+    let go_proxy = env_val("GOPROXY");
+
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut cmd = match &spec.env {
-        ExecutionEnv::Local => {
-            let mut c = if cfg!(windows)
-                && (spec.program.eq_ignore_ascii_case("mvn")
-                    || spec.program.eq_ignore_ascii_case("npm")
-                    || spec.program.eq_ignore_ascii_case("pnpm")
-                    || spec.program.eq_ignore_ascii_case("yarn")
-                    || spec.program.ends_with(".cmd")
-                    || spec.program.ends_with(".bat"))
+        ExecutionEnv::Local if cfg!(windows) => {
+            let mut c = if spec.program.eq_ignore_ascii_case("mvn")
+                || spec.program.eq_ignore_ascii_case("npm")
+                || spec.program.eq_ignore_ascii_case("pnpm")
+                || spec.program.eq_ignore_ascii_case("yarn")
+                || spec.program.ends_with(".cmd")
+                || spec.program.ends_with(".bat")
             {
                 let mut cmd_exe = Command::new("cmd.exe");
                 cmd_exe.arg("/C").arg(&spec.program).args(&spec.args);
@@ -581,40 +1044,122 @@ fn build_tokio_command(spec: &BuildCommandSpec) -> Command {
                 direct
             };
             c.current_dir(&spec.cwd);
+            let mut extra_path_dirs: Vec<std::path::PathBuf> = Vec::new();
             for (k, v) in &spec.env_vars {
+                if k == "AIO_NODE_BIN_DIR" {
+                    extra_path_dirs.push(std::path::PathBuf::from(v));
+                    continue;
+                }
                 c.env(k, v);
-                if k == "JAVA_HOME"
-                    && let Some(cur_path) = std::env::var_os("PATH")
-                {
-                    let mut paths = vec![std::path::PathBuf::from(v).join("bin")];
-                    paths.extend(std::env::split_paths(&cur_path));
-                    if let Ok(joined) = std::env::join_paths(paths) {
-                        c.env("PATH", joined);
-                    }
+                if k == "JAVA_HOME" || k == "GOROOT" {
+                    extra_path_dirs.push(std::path::PathBuf::from(v).join("bin"));
+                }
+            }
+            if !extra_path_dirs.is_empty()
+                && let Some(cur_path) = std::env::var_os("PATH")
+            {
+                extra_path_dirs.extend(std::env::split_paths(&cur_path));
+                if let Ok(joined) = std::env::join_paths(extra_path_dirs) {
+                    c.env("PATH", joined);
                 }
             }
             c
         }
+        ExecutionEnv::Local => {
+            let shell = if cfg!(target_os = "macos") {
+                macos_posix_login_shell()
+            } else {
+                "sh".to_owned()
+            };
+            let mut c = Command::new(shell);
+            c.current_dir(&spec.cwd)
+                .arg("-lc")
+                .arg(UNIX_BUILD_RUNNER_SCRIPT)
+                .arg("_")
+                .arg(java_home.unwrap_or(""))
+                .arg(node_bin.unwrap_or(""))
+                .arg(go_root.unwrap_or(""))
+                .arg(go_path.unwrap_or(""))
+                .arg(go_proxy.unwrap_or(""))
+                .arg(&spec.program)
+                .args(&spec.args);
+            c
+        }
         ExecutionEnv::Wsl { distro } => {
             let mut c = Command::new("wsl.exe");
-            c.arg("-d").arg(distro).arg("--cd").arg(&spec.cwd);
-            // Run via login-compatible `env` when JAVA_HOME is overridden, prepending $JAVA_HOME/bin.
-            if let Some((_, java_home)) = spec.env_vars.iter().find(|(k, _)| k == "JAVA_HOME") {
-                c.arg("--exec")
-                    .arg("sh")
-                    .arg("-lc")
-                    .arg("export JAVA_HOME=\"$1\"; export PATH=\"$JAVA_HOME/bin:$PATH\"; shift; exec \"$@\"")
-                    .arg("_")
-                    .arg(java_home)
-                    .arg(&spec.program)
-                    .args(&spec.args);
-            } else {
-                c.arg("--exec").arg(&spec.program).args(&spec.args);
-            }
+            c.arg("-d")
+                .arg(distro)
+                .arg("--cd")
+                .arg(&spec.cwd)
+                .arg("--exec")
+                .arg("sh")
+                .arg("-lc")
+                .arg(UNIX_BUILD_RUNNER_SCRIPT)
+                .arg("_")
+                .arg(java_home.unwrap_or(""))
+                .arg(node_bin.unwrap_or(""))
+                .arg(go_root.unwrap_or(""))
+                .arg(go_path.unwrap_or(""))
+                .arg(go_proxy.unwrap_or(""))
+                .arg(&spec.program)
+                .args(&spec.args);
             c
         }
     };
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     cmd
+}
+
+pub(crate) struct MavenGoalSuggestion {
+    pub goal: String,
+    pub desc: &'static str,
+    pub is_custom: bool,
+}
+
+const MAVEN_GOAL_PRESETS: &[(&str, &str)] = &[
+    ("clean", "清理 target 构建产物"),
+    ("compile", "编译主源码"),
+    ("deploy", "部署构件到远程仓库"),
+    ("install", "安装构件到本地仓库"),
+    ("package", "打包构件 (jar/war)"),
+    ("site", "生成项目站点文档"),
+    ("test", "运行单元测试"),
+    ("validate", "校验项目结构与 POM"),
+    ("verify", "运行集成测试与质量检查"),
+    ("clean compile", "清理并编译"),
+    ("clean package", "清理并打包"),
+    ("clean install", "清理并安装到本地仓库"),
+    ("clean package -DskipTests", "清理并打包（跳过测试）"),
+    ("clean install -DskipTests", "清理并安装（跳过测试）"),
+    ("clean:clean", "Clean 插件清理"),
+    ("clean:help", "Clean 插件帮助"),
+    ("compiler:compile", "编译主源码"),
+    ("compiler:help", "Compiler 插件帮助"),
+    ("compiler:testCompile", "编译测试源码"),
+    ("dependency:tree", "查看项目依赖树"),
+    ("dependency:resolve", "解析并下载依赖"),
+    ("dependency:analyze", "分析未使用/未声明依赖"),
+    ("deploy:deploy", "发布构件到远程仓库"),
+    ("deploy:deploy-file", "上传单个构件文件"),
+    ("deploy:help", "Deploy 插件帮助"),
+    ("install:install", "安装构件到本地仓库"),
+    ("install:help", "Install 插件帮助"),
+    ("resources:resources", "复制并处理资源文件"),
+    ("surefire:test", "Surefire 运行测试"),
+    ("spring-boot:run", "启动 Spring Boot 应用"),
+];
+
+fn strip_leading_mvn(input: &str) -> &str {
+    let trimmed = input.trim();
+    if trimmed.eq_ignore_ascii_case("mvn") {
+        return "";
+    }
+    if trimmed.len() >= 4
+        && trimmed[..3].eq_ignore_ascii_case("mvn")
+        && trimmed.as_bytes()[3].is_ascii_whitespace()
+    {
+        return trimmed[4..].trim_start();
+    }
+    trimmed
 }

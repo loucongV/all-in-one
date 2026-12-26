@@ -43,6 +43,8 @@ pub struct TerminalView {
     pub settings: TerminalSettings,
     pub profiles: Vec<Shell>,
     dock_launch: Option<Launch>,
+    pub(crate) dock_side: aio_workbench::TerminalDockSide,
+    pub(crate) dock_maximized: bool,
     focus: FocusHandle,
     search: Entity<InputState>,
     rename: Entity<InputState>,
@@ -66,6 +68,9 @@ pub struct TerminalView {
     pub(super) ai_split_open: bool,
     pub(super) active_session_id: Option<String>,
     pub(super) selecting: bool,
+    /// Mirrors whether an outer shell seam (`AioApp::resizing`) is actively being dragged so
+    /// ConPTY resizes coalesce cleanly across dock / split / sidebar drags too.
+    pub(crate) external_resizing: Arc<std::sync::atomic::AtomicBool>,
     _inputs: Vec<Subscription>,
 }
 
@@ -86,10 +91,46 @@ pub struct TerminalSelectionPayload {
     pub ssh_host: Option<Host>,
 }
 
+impl TerminalSelectionPayload {
+    pub fn line_count(&self) -> usize {
+        self.text.lines().count().max(1)
+    }
+
+    pub fn chip_label(&self) -> String {
+        format!("{} · {}行", self.environment, self.line_count())
+    }
+
+    pub fn tooltip_preview(&self) -> String {
+        let mut header = format!("{} · {} 行", self.environment, self.line_count());
+        if let Some(cwd) = self.cwd.as_deref().filter(|s| !s.trim().is_empty()) {
+            header.push_str("\n目录: ");
+            header.push_str(cwd.trim());
+        }
+        let mut preview = String::new();
+        for (i, line) in self.text.lines().enumerate() {
+            if i >= 8 {
+                preview.push_str("\n…");
+                break;
+            }
+            if i > 0 {
+                preview.push('\n');
+            }
+            let mut chars = line.chars();
+            let clipped: String = chars.by_ref().take(100).collect();
+            preview.push_str(&clipped);
+            if chars.next().is_some() {
+                preview.push('…');
+            }
+        }
+        format!("{header}\n\n{preview}")
+    }
+}
+
 pub enum TerminalEvent {
     Connections(Vec<(PaneId, Host)>),
-    Expand,
+    ToggleDockMaximize,
     Hide,
+    ToggleDockSide,
     Preferences,
     OpenVaultPicker,
     FillVaultSecret {
@@ -233,7 +274,7 @@ impl TerminalView {
                     list_id: SharedString::from(format!("tty-sel-quote-list-{pane_id}")),
                     item_id_prefix: "tty-quote-pick-sess-",
                     new_session_id: SharedString::from(format!("tty-sel-quote-new-{pane_id}")),
-                    tooltip: "选择目标会话并引用当前终端输出 (Ctrl+L)",
+                    tooltip: "选择目标会话并引用当前终端输出 (Ctrl+Shift+L)",
                     badge_icon,
                     header_badge,
                     matching_group_label: "当前目录关联会话",
@@ -489,6 +530,8 @@ impl TerminalView {
             settings,
             profiles: aio_terminal::native_shells(),
             dock_launch: None,
+            dock_side: aio_workbench::TerminalDockSide::Bottom,
+            dock_maximized: false,
             focus: cx.focus_handle(),
             search,
             rename,
@@ -512,6 +555,7 @@ impl TerminalView {
             ai_split_open: false,
             active_session_id: None,
             selecting: false,
+            external_resizing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             _inputs: vec![search_input, rename_input, host_filter_input],
         }
     }
@@ -663,6 +707,15 @@ impl TerminalView {
         cx.notify();
     }
 
+    fn estimate_initial_size(&self, split: Option<Axis>) -> Option<aio_terminal::Size> {
+        let geom = self
+            .workspace
+            .active_id()
+            .and_then(|id| self.bounds.get(&id))
+            .or_else(|| self.bounds.values().next())?;
+        Some(geom.projected_size(split))
+    }
+
     fn open(
         &mut self,
         launch: Launch,
@@ -670,7 +723,20 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.workspace.open(launch, split, &self.settings);
+        self.open_with_fallback_size(launch, split, None, window, cx);
+    }
+
+    pub(super) fn open_with_fallback_size(
+        &mut self,
+        launch: Launch,
+        split: Option<Axis>,
+        fallback_size: Option<aio_terminal::Size>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let initial_size = self.estimate_initial_size(split).or(fallback_size);
+        self.workspace
+            .open_with_size(launch, split, &self.settings, initial_size);
         self.focus_opened_pane(window, cx);
     }
 

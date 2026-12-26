@@ -9,9 +9,8 @@ use super::timeline::TimelineSlot;
 use super::{plain_text_to_html, single_line_preview};
 use crate::app_view::AioApp;
 use crate::theme::{
-    ACCENT_BLUE, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_RED, ACCENT_RED_BG, BG_CANVAS, BG_CARD,
-    BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, c, icon, tip,
+    ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_HOVER, BORDER_STRONG, BORDER_SUBTLE,
+    IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, tip,
 };
 
 impl AioApp {
@@ -96,8 +95,8 @@ impl AioApp {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .w(px(6.0))
-                                    .h(px(6.0))
+                                    .w(px(7.0))
+                                    .h(px(7.0))
                                     .rounded_full()
                                     .bg(dot_color),
                             )
@@ -105,8 +104,8 @@ impl AioApp {
                                 div()
                                     .flex_shrink_0()
                                     .text_size(crate::theme::text_caption())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_SECONDARY))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
                                     .child(action_label.to_string()),
                             )
                             .child(match primary_loc {
@@ -116,11 +115,16 @@ impl AioApp {
                                     .truncate()
                                     .px_1p5()
                                     .py_0p5()
-                                    .rounded_sm()
+                                    .rounded(px(crate::theme::RADIUS_SM))
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(c(BG_CARD)).text_color(c(TEXT_PRIMARY)))
+                                    .hover(|s| {
+                                        s.bg(c(crate::theme::BG_INPUT))
+                                            .text_color(c(TEXT_PRIMARY))
+                                    })
                                     .tooltip(tip("点击在右侧预览文件"))
-                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
+                                    .font_family("JetBrains Mono")
+                                    .text_size(crate::theme::text_caption())
+                                    .line_height(crate::theme::lh_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
@@ -135,7 +139,9 @@ impl AioApp {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
+                                    .font_family("JetBrains Mono")
+                                    .text_size(crate::theme::text_caption())
+                                    .line_height(crate::theme::lh_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .child(header_title)
                                     .into_any_element(),
@@ -159,7 +165,7 @@ impl AioApp {
                                 d.child(
                                     div()
                                         .text_size(crate::theme::text_caption())
-                                        .text_color(c(ACCENT_BLUE))
+                                        .text_color(c(TEXT_PRIMARY))
                                         .child("执行中"),
                                 )
                             })
@@ -278,8 +284,9 @@ impl AioApp {
                             let copy_key_btn = copy_out_key.clone();
                             inner.child(
                                 div()
-                                    .rounded_md()
-                                    .bg(c(BG_PANEL))
+                                    .rounded(px(crate::theme::RADIUS_MD))
+                                    .overflow_hidden()
+                                    .bg(c(crate::theme::EDITOR_BG))
                                     .border_1()
                                     .border_color(c(BORDER_SUBTLE))
                                     .flex()
@@ -288,6 +295,7 @@ impl AioApp {
                                         div()
                                             .px_2p5()
                                             .py_1()
+                                            .bg(c(crate::theme::BG_CODE_HEADER))
                                             .border_b_1()
                                             .border_color(c(BORDER_SUBTLE))
                                             .flex()
@@ -295,6 +303,7 @@ impl AioApp {
                                             .justify_between()
                                             .child(
                                                 div()
+                                                    .font_family("JetBrains Mono")
                                                     .text_size(crate::theme::text_caption())
                                                     .text_color(c(TEXT_MUTED))
                                                     .child(format!(
@@ -385,28 +394,42 @@ pub fn render_diff_block(diff: &str) -> impl IntoElement {
 
 fn render_diff_block_limited(diff: &str, max_lines: usize) -> impl IntoElement {
     div()
-        .p_2()
-        .rounded_md()
-        .bg(c(BG_CANVAS))
+        .py_2()
+        .rounded(px(crate::theme::RADIUS_MD))
+        .overflow_hidden()
+        .bg(c(crate::theme::EDITOR_BG))
         .border_1()
         .border_color(c(BORDER_SUBTLE))
+        .font_family("JetBrains Mono")
         .flex()
         .flex_col()
-        .gap_0p5()
         .children(diff.lines().take(max_lines).map(|line| {
-            let (bg, fg) = if line.starts_with('+') && !line.starts_with("+++") {
-                (c(ACCENT_GREEN_BG), c(ACCENT_GREEN))
+            let (bg, fg, rail) = if line.starts_with('+') && !line.starts_with("+++") {
+                (
+                    c(crate::theme::DIFF_ADD_LINE_BG),
+                    c(crate::theme::EDITOR_FG),
+                    Some(c(crate::theme::DIFF_ADD_ACCENT)),
+                )
             } else if line.starts_with('-') && !line.starts_with("---") {
-                (c(ACCENT_RED_BG), c(ACCENT_RED))
+                (
+                    c(crate::theme::DIFF_DEL_LINE_BG),
+                    c(crate::theme::EDITOR_FG),
+                    Some(c(crate::theme::DIFF_DEL_ACCENT)),
+                )
             } else if line.starts_with("@@") {
-                (c(BG_CANVAS), c(ACCENT_BLUE))
+                (c(crate::theme::BG_CODE_HEADER), c(TEXT_MUTED), None)
             } else {
-                (c(BG_CANVAS), c(TEXT_SECONDARY))
+                (c(crate::theme::EDITOR_BG), c(TEXT_SECONDARY), None)
             };
             div()
-                .px_1p5()
+                .relative()
+                .px_3()
                 .bg(bg)
-                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
+                .when_some(rail, |d, rail_col| {
+                    d.border_l(px(3.0)).border_color(rail_col).pl(px(9.0))
+                })
+                .text_size(crate::theme::text_caption())
+                .line_height(crate::theme::lh_caption())
                 .text_color(fg)
                 .child(line.to_string())
         }))

@@ -37,7 +37,7 @@ impl AioApp {
 
         self.wiki_session_id = target_sid.clone();
         self.selected_session_id = target_sid.clone();
-        self.dock_open = false;
+        self.close_terminal_dock(cx);
         self.refresh_current_agent(false);
         if let Some(sid) = target_sid {
             self.scroll_timeline_to_bottom(cx);

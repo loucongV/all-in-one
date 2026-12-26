@@ -14,10 +14,8 @@ use crate::app_view::{AioApp, DomainTab};
 use crate::theme::{
     ACCENT_BLUE, ACCENT_RED_BG, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL,
     BORDER_STRONG, BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, action_button, agent_icon, c, icon, icon_button, primary_button, status_color,
-    tip,
+    TEXT_SECONDARY, action_button, agent_icon, c, icon, primary_button, status_color, tip,
 };
-use crate::views::workspace_sidebar::InspectorLayout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentSplitHost {
@@ -130,24 +128,20 @@ fn render_split_reconnect_button(
     sid: String,
     enabled: bool,
     cx: &mut Context<AioApp>,
-) -> Button {
-    Button::new(id)
-        .xsmall()
-        .primary()
-        .on_click(cx.listener(move |this, _, window, cx| {
-            if enabled {
-                this.connect_session(sid.clone(), cx);
-            } else {
-                this.open_settings(window, cx);
-            }
-        }))
-        .label(if enabled { "重连" } else { "设置" })
+) -> impl IntoElement {
+    crate::ui::reconnect_tag(id, enabled).on_click(cx.listener(move |this, _, window, cx| {
+        if enabled {
+            this.connect_session(sid.clone(), cx);
+        } else {
+            this.open_settings(window, cx);
+        }
+    }))
 }
 
 impl AioApp {
     pub fn render_wiki_agent_split_pane(
         &self,
-        inspector: InspectorLayout,
+        width: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let header_meta = self.selected_session_id.as_deref().and_then(|sid| {
@@ -172,33 +166,37 @@ impl AioApp {
             .unwrap_or_else(|| "AI 知识库助手".to_string());
         let header_status = header_meta.as_ref().map(|m| m.2);
         let header_agent = header_meta.as_ref().map(|m| m.3);
-        let needs_reconnect = header_meta.as_ref().is_some_and(|m| {
-            !m.4 || matches!(m.2, SessionStatus::Interrupted | SessionStatus::Error)
-        });
+        let needs_reconnect = header_meta
+            .as_ref()
+            .is_some_and(|m| super::session_needs_reconnect(m.4, m.2));
         let enabled = header_agent.is_none_or(|kind| self.service.is_agent_enabled(kind));
         let sid_reconnect = active_sid.clone();
 
         let service_for_pop = Arc::clone(&self.service);
         let weak_app = cx.entity().downgrade();
-        let trigger_width = (inspector.width - 116.0).clamp(140.0, 320.0);
-        let popover_width = trigger_width.max(308.0);
+        let trigger_width = (width - 110.0).clamp(150.0, 320.0);
+        let popover_width = trigger_width.max(280.0);
 
-        inspector
-            .panel()
+        div()
+            .w(px(width))
+            .flex_shrink_0()
+            .h_full()
+            .flex()
+            .flex_col()
             .overflow_hidden()
             .child(
+                // Aligned pixel-for-pixel with Code & Terminal AI split headers
                 div()
                     .h(px(SUBBAR_HEIGHT))
                     .w_full()
                     .flex_shrink_0()
-                    .px_2p5()
-                    .bg(c(BG_PANEL))
+                    .px_3()
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_1p5()
+                    .gap_2()
                     .child(
                         Popover::new("wiki-agent-session-popover")
                             .anchor(Anchor::TopLeft)
@@ -206,7 +204,7 @@ impl AioApp {
                             .trigger(render_split_session_trigger(
                                 "wiki-agent-session-trigger",
                                 trigger_width,
-                                26.0,
+                                28.0,
                                 header_status,
                                 header_title,
                                 header_agent,
@@ -502,20 +500,32 @@ impl AioApp {
                                 },
                             )
                             .child(
-                                icon_button("wiki-split-header-new")
-                                    .icon(IconName::MessageSquarePlus)
-                                    .tooltip("新建知识库会话")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.create_wiki_session(header_agent, window, cx);
-                                    })),
-                            )
-                            .child(
-                                icon_button("wiki-split-header-close")
-                                    .icon(IconName::X)
-                                    .tooltip("收起 AI 知识库助手")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_wiki_ai_open(false, cx);
-                                    })),
+                                crate::ui::toolbar_group()
+                                    .child(
+                                        crate::ui::toolbar_group_item(
+                                            "wiki-split-header-new",
+                                            false,
+                                        )
+                                        .w(px(26.0))
+                                        .tooltip(tip("新建知识库会话"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.create_wiki_session(header_agent, window, cx);
+                                        }))
+                                        .child(icon(IconName::MessageSquarePlus, 14.0)),
+                                    )
+                                    .child(crate::ui::toolbar_group_divider())
+                                    .child(
+                                        crate::ui::toolbar_group_item(
+                                            "wiki-split-header-close",
+                                            false,
+                                        )
+                                        .w(px(26.0))
+                                        .tooltip(tip("收起 AI 知识库助手"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.set_wiki_ai_open(false, cx);
+                                        }))
+                                        .child(icon(IconName::X, 14.0)),
+                                    ),
                             ),
                     ),
             )
@@ -610,9 +620,9 @@ impl AioApp {
             .unwrap_or_else(|| "选择或新建会话".to_string());
         let header_status = header_meta.as_ref().map(|m| m.2);
         let header_agent = header_meta.as_ref().map(|m| m.3);
-        let needs_reconnect = header_meta.as_ref().is_some_and(|m| {
-            !m.4 || matches!(m.2, SessionStatus::Interrupted | SessionStatus::Error)
-        });
+        let needs_reconnect = header_meta
+            .as_ref()
+            .is_some_and(|m| super::session_needs_reconnect(m.4, m.2));
         let enabled = header_agent.is_none_or(|kind| self.service.is_agent_enabled(kind));
         let sid_reconnect = header_meta.as_ref().map(|m| m.0.clone());
 

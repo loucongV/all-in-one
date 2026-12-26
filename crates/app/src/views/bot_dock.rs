@@ -263,11 +263,7 @@ impl AioApp {
                 .unwrap_or(ExecutionEnv::Local),
         );
         let needs_reconnect = bot_snap.as_ref().is_some_and(|s| {
-            !s.connected
-                || matches!(
-                    s.record.status,
-                    SessionStatus::Interrupted | SessionStatus::Error
-                )
+            crate::views::agent_stage::session_needs_reconnect(s.connected, s.record.status)
         });
 
         // Collect pending permissions from child coding sessions under a single lock
@@ -339,14 +335,12 @@ impl AioApp {
                             .map(|s| s.record.id.clone()),
                         |row, sid_reconn| {
                             row.child(
-                                Button::new("bot-dock-reconnect")
-                                    .xsmall()
-                                    .primary()
-                                    .label("重连")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                crate::ui::reconnect_tag("bot-dock-reconnect", true).on_click(
+                                    cx.listener(move |this, _, _, cx| {
                                         this.connect_session(sid_reconn.clone(), cx);
                                         cx.notify();
-                                    })),
+                                    }),
+                                ),
                             )
                         },
                     )
@@ -509,31 +503,20 @@ impl AioApp {
 
         let resizing_this = self.resizing == Some(ResizeTarget::BotDock);
 
+        // Add the 12px right outer margin (`pr_3`) onto the wrapper so the inner Bot island
+        // matches the exact pixel width (`width`) of Code, Terminal, and Wiki AI split islands.
         div()
             .id("global-bot-dock-panel")
             .relative()
-            .w(px(width))
+            .w(px(width + 12.0))
             .h_full()
-            .pr_2()
-            .pb_2()
+            .pr_3()
+            .pb_3()
             .flex_shrink_0()
             .child(
-                div()
+                crate::ui::island_frame(BG_CANVAS)
                     .size_full()
-                    .rounded(px(crate::theme::RADIUS_LG))
-                    .bg(c(BG_CANVAS))
-                    .border_1()
-                    .border_color(if resizing_this {
-                        c(ACCENT_BLUE)
-                    } else {
-                        c(BORDER_SUBTLE)
-                    })
-                    .when(crate::theme::is_light_theme(), |d| {
-                        d.shadow(crate::ui::island_shadow())
-                    })
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
+                    .when(resizing_this, |d| d.border_color(c(BORDER_STRONG)))
                     .child(header)
                     .when_some(approvals_banner, |d, banner| d.child(banner))
                     .child(conversation_body),
@@ -541,13 +524,15 @@ impl AioApp {
             .child(
                 div()
                     .id("bot-dock-resize-handle")
+                    .group("bot-dock-seam")
                     .absolute()
-                    .left(px(-3.0))
+                    .left(px(-10.0))
                     .top_0()
-                    .bottom_0()
-                    .w(px(6.0))
+                    .bottom(px(12.0))
+                    .w(px(8.0))
                     .cursor_col_resize()
                     .flex()
+                    .items_center()
                     .justify_center()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -559,10 +544,18 @@ impl AioApp {
                     )
                     .child(
                         div()
-                            .w(px(2.0))
-                            .h_full()
-                            .when(resizing_this, |d| d.bg(c(ACCENT_BLUE)))
-                            .hover(|s| s.bg(c(ACCENT_BLUE))),
+                            .w(px(3.0))
+                            .h(px(40.0))
+                            .rounded_full()
+                            .bg(c(if resizing_this {
+                                ACCENT_BLUE
+                            } else {
+                                BORDER_STRONG
+                            }))
+                            .when(!resizing_this, |d| {
+                                d.opacity(0.0)
+                                    .group_hover("bot-dock-seam", |s| s.opacity(1.0))
+                            }),
                     ),
             )
             .into_any_element()

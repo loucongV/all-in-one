@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use aio_db::ide_core::CancellationToken;
 use aio_db::ide_db::{
-    DataSource, Databases, DbSshAuth, HistoryEntry, QueryResult, TableDetails, TableInfo,
+    DataSource, Databases, HistoryEntry, QueryResult, TableDetails, TableInfo,
 };
 use aio_db::{
     ConnectionType, DbKernel, DbPreset, RedisDeployMode, RedisSource, ResultPaneDock,
@@ -38,24 +38,54 @@ use uuid::Uuid;
 use self::grid::SqlResultTableDelegate;
 use self::highlight::{SharedSqlCompletion, SqlCompletionProvider, SqlInputHighlighter};
 
-/// Closed-domain SQL result copy/export formats (replacing bare string discriminators).
+/// DataGrip-style active data extractor used by `Ctrl+C` on selected result rows and
+/// by one-click full-result copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResultCopyFormat {
-    Cell,
-    RowTsv,
+pub enum DataExtractor {
+    SqlInserts,
+    SqlUpdates,
+    WhereClause,
+    Tsv,
     Csv,
     Json,
-    SqlInsert,
+    Markdown,
 }
 
-impl ResultCopyFormat {
-    pub fn copied_notice(self) -> &'static str {
+impl DataExtractor {
+    pub const SQL_GROUP: [Self; 3] = [Self::SqlInserts, Self::SqlUpdates, Self::WhereClause];
+    pub const TEXT_GROUP: [Self; 4] = [Self::Tsv, Self::Csv, Self::Json, Self::Markdown];
+
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Cell => "已复制单元格内容",
-            Self::RowTsv => "已复制当前行 (TSV)",
-            Self::Csv => "已复制结果集 (CSV)",
-            Self::Json => "已复制结果集 (JSON)",
-            Self::SqlInsert => "已复制 SQL INSERT 语句",
+            Self::SqlInserts => "SQL Inserts",
+            Self::SqlUpdates => "SQL Updates",
+            Self::WhereClause => "Where Clause",
+            Self::Tsv => "TSV",
+            Self::Csv => "CSV",
+            Self::Json => "JSON",
+            Self::Markdown => "Markdown",
+        }
+    }
+
+    pub fn file_extension(self) -> &'static str {
+        match self {
+            Self::SqlInserts | Self::SqlUpdates | Self::WhereClause => "sql",
+            Self::Tsv => "tsv",
+            Self::Csv => "csv",
+            Self::Json => "json",
+            Self::Markdown => "md",
+        }
+    }
+
+    pub fn format(self, table_name: &str, result: &QueryResult) -> String {
+        match self {
+            Self::SqlInserts => aio_db::export::to_sql_inserts(table_name, result),
+            Self::SqlUpdates => aio_db::export::to_sql_updates(table_name, result),
+            Self::WhereClause => aio_db::export::to_where_clause(result),
+            Self::Tsv => aio_db::export::to_tsv(result),
+            Self::Csv => aio_db::export::to_csv(result),
+            Self::Json => aio_db::export::to_json(result),
+            Self::Markdown => aio_db::export::to_markdown(result),
         }
     }
 }
@@ -88,23 +118,36 @@ pub struct HistoryDrawerState {
     pub loading: bool,
 }
 
+/// Lightweight query-result metadata retained alongside a `DataTable` so full row buffers
+/// live in a single `Arc` inside `SqlResultTableDelegate` without duplicate cloning.
+#[derive(Debug, Clone, Copy)]
+pub struct ResultSetMeta {
+    pub row_count: usize,
+    pub has_more: bool,
+    pub elapsed_ms: f64,
+}
+
+impl ResultSetMeta {
+    pub fn from_result(result: &QueryResult) -> Self {
+        Self {
+            row_count: result.rows.len(),
+            has_more: result.has_more,
+            elapsed_ms: result.elapsed_ms,
+        }
+    }
+}
+
 /// One independent result set produced by a statement in a SQL Console execution.
 pub struct ConsoleResultSet {
     pub id: String,
     pub title: String,
     pub table_hint: Option<String>,
     pub sql: String,
-    pub result: QueryResult,
+    pub meta: ResultSetMeta,
     pub table: Entity<TableState<SqlResultTableDelegate>>,
     pub selected_cell: Option<(usize, usize)>,
     pub _table_sub: Subscription,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SshTunnelMode {
-    Disabled,
-    AioHost,
-    Custom,
+    pub _table_obs: Subscription,
 }
 
 #[derive(Debug, Clone)]
@@ -118,12 +161,36 @@ pub struct ConnectionFormState {
     pub has_saved_password: bool,
     pub forget_password: bool,
     pub tags: Vec<String>,
-    pub ssh_mode: SshTunnelMode,
-    pub selected_aio_host_id: Option<Uuid>,
-    pub ssh_auth: DbSshAuth,
-    pub ssh_save_secret: bool,
     pub testing: bool,
     pub test_feedback: Option<Result<String, String>>,
+}
+
+#[derive(Debug, Clone)]
+pub enum SqlTreeMenuTarget {
+    AddNew,
+    Source { sid: String, name: String },
+    Database { sid: String, db_name: String },
+    Table {
+        sid: String,
+        db_name: String,
+        schema: String,
+        table_name: String,
+    },
+    RedisSource { rid: String, name: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqlTreeSubmenu {
+    AddDataSource,
+    InstanceNew,
+    InstanceNewDataSource,
+}
+
+#[derive(Debug, Clone)]
+pub struct SqlTreeContextMenu {
+    pub target: SqlTreeMenuTarget,
+    pub position: Point<Pixels>,
+    pub submenu: Option<SqlTreeSubmenu>,
 }
 
 #[derive(Debug, Clone)]
@@ -163,7 +230,7 @@ pub enum SqlTabKind {
         offset: u64,
         limit: u64,
         table: Entity<TableState<SqlResultTableDelegate>>,
-        last_result: Option<Box<QueryResult>>,
+        last_meta: Option<ResultSetMeta>,
         details: Option<Box<TableDetails>>,
         last_error: Option<String>,
         selected_cell: Option<(usize, usize)>,
@@ -181,6 +248,7 @@ pub struct SqlTab {
     pub source_id: Option<String>,
     pub database: Option<String>,
     pub running: bool,
+    pub request_seq: u64,
     pub cancel: Option<CancellationToken>,
     pub kind: SqlTabKind,
 }
@@ -198,11 +266,6 @@ pub(super) struct ConnectionFormInputs {
     pub socket: Entity<InputState>,
     pub cluster_nodes: Entity<InputState>,
     pub tag_input: Entity<InputState>,
-    pub ssh_host: Entity<InputState>,
-    pub ssh_port: Entity<InputState>,
-    pub ssh_user: Entity<InputState>,
-    pub ssh_key: Entity<InputState>,
-    pub ssh_secret: Entity<InputState>,
 }
 
 impl ConnectionFormInputs {
@@ -233,45 +296,7 @@ impl ConnectionFormInputs {
                     .placeholder("多个节点用逗号分隔，例如 10.0.0.1:7001, 10.0.0.2:7002")
             }),
             tag_input: cx.new(|cx| InputState::new(window, cx).placeholder("输入标签，回车添加")),
-            ssh_host: cx.new(|cx| InputState::new(window, cx).placeholder("跳板机地址")),
-            ssh_port: cx.new(|cx| InputState::new(window, cx).placeholder("22")),
-            ssh_user: cx.new(|cx| InputState::new(window, cx).placeholder("SSH 用户名")),
-            ssh_key: cx.new(|cx| InputState::new(window, cx).placeholder("~/.ssh/id_ed25519")),
-            ssh_secret: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("SSH 密码或私钥口令（可选）")
-                    .masked(true)
-            }),
         }
-    }
-
-    pub fn reset_ssh(&self, window: &mut Window, cx: &mut Context<SqlWorkbenchView>) {
-        self.set_ssh("", "22", "", "~/.ssh/id_ed25519", window, cx);
-    }
-
-    pub fn set_ssh(
-        &self,
-        host: impl Into<gpui::SharedString>,
-        port: impl Into<gpui::SharedString>,
-        user: impl Into<gpui::SharedString>,
-        key: impl Into<gpui::SharedString>,
-        window: &mut Window,
-        cx: &mut Context<SqlWorkbenchView>,
-    ) {
-        let host = host.into();
-        let port = port.into();
-        let user = user.into();
-        let key = key.into();
-        self.ssh_host
-            .update(cx, |s, cx| s.set_value(host, window, cx));
-        self.ssh_port
-            .update(cx, |s, cx| s.set_value(port, window, cx));
-        self.ssh_user
-            .update(cx, |s, cx| s.set_value(user, window, cx));
-        self.ssh_key
-            .update(cx, |s, cx| s.set_value(key, window, cx));
-        self.ssh_secret
-            .update(cx, |s, cx| s.set_value("", window, cx));
     }
 }
 
@@ -307,15 +332,19 @@ pub struct SqlWorkbenchView {
 
     pub(super) result_maximized: bool,
     pub(super) result_resize: Option<(ResultPaneDock, Point<Pixels>, f32)>,
+    pub(super) data_extractor: DataExtractor,
 
     pub(super) history_drawer: Option<HistoryDrawerState>,
     pub(super) f_history_filter: Entity<InputState>,
 
     pub(super) overlay: Option<SqlOverlay>,
+    pub(super) tree_context_menu: Option<SqlTreeContextMenu>,
     pub(super) form_inputs: ConnectionFormInputs,
 
     pub(super) notice: Option<(String, bool)>,
     notice_seq: u64,
+    /// Single-mutex coalesced save state `(latest_pending_snapshot, worker_in_flight)`.
+    save_state: Arc<Mutex<(Option<SqlWorkbenchStoreState>, bool)>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -394,12 +423,15 @@ impl SqlWorkbenchView {
             next_console_num: 1,
             result_maximized: false,
             result_resize: None,
+            data_extractor: DataExtractor::Tsv,
             history_drawer: None,
             f_history_filter,
             overlay: None,
+            tree_context_menu: None,
             form_inputs,
             notice: None,
             notice_seq: 0,
+            save_state: Arc::new(Mutex::new((None, false))),
             _subscriptions: vec![sub_filter, sub_hist_filter, sub_tag],
         };
 
@@ -432,7 +464,40 @@ impl SqlWorkbenchView {
     }
 
     pub fn has_overlay(&self) -> bool {
-        self.overlay.is_some()
+        self.overlay.is_some() || self.tree_context_menu.is_some()
+    }
+
+    pub(super) fn refresh_database_node(
+        &mut self,
+        source_id: String,
+        database: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (source_id.clone(), database.clone());
+        self.schemas_by_db.remove(&key);
+        self.expanded_databases.remove(&key);
+        self.toggle_database_node(source_id, database, window, cx);
+    }
+
+    pub(super) fn disconnect_source(&mut self, source_id: String, cx: &mut Context<Self>) {
+        self.connected_sources.remove(&source_id);
+        self.expanded_sources.remove(&source_id);
+        self.databases_by_source.remove(&source_id);
+        self.expanded_databases
+            .retain(|(sid, _)| sid != &source_id);
+        self.schemas_by_db.retain(|(sid, _), _| sid != &source_id);
+        self.expanded_schemas
+            .retain(|(sid, _, _)| sid != &source_id);
+        self.tables_by_schema
+            .retain(|(sid, _, _), _| sid != &source_id);
+        self.expanded_tables
+            .retain(|(sid, _, _, _)| sid != &source_id);
+        self.details_by_table
+            .retain(|(sid, _, _, _), _| sid != &source_id);
+        self.source_errors.remove(&source_id);
+        self.set_transient_notice("已断开数据源连接", 2, cx);
+        cx.notify();
     }
 
     pub(super) fn set_notice(&mut self, msg: impl Into<String>, is_error: bool) {
@@ -482,7 +547,45 @@ impl SqlWorkbenchView {
             })
             .collect();
         self.store.active_tab_id = self.active_tab_id.clone();
-        let _ = self.store.save(&self.db);
+        // Coalesce rapid state saves onto a single background worker under one mutex so
+        // rapid edits never race across separate atomic flags or pile up blocking threads.
+        let should_spawn = {
+            let mut state = self.save_state.lock().unwrap_or_else(|e| e.into_inner());
+            state.0 = Some(self.store.clone());
+            if state.1 {
+                false
+            } else {
+                state.1 = true;
+                true
+            }
+        };
+        if !should_spawn {
+            return;
+        }
+        let save_state = Arc::clone(&self.save_state);
+        let db = self.db.clone();
+        self.runtime.spawn_blocking(move || {
+            loop {
+                let next = {
+                    let mut state = save_state.lock().unwrap_or_else(|e| e.into_inner());
+                    match state.0.take() {
+                        Some(snapshot) => Some(snapshot),
+                        None => {
+                            state.1 = false;
+                            None
+                        }
+                    }
+                };
+                match next {
+                    Some(snapshot) => {
+                        if let Err(err) = snapshot.save(&db) {
+                            tracing::warn!(%err, "failed to persist SQL workbench state");
+                        }
+                    }
+                    None => break,
+                }
+            }
+        });
     }
 
     pub(super) fn active_tab(&self) -> Option<&SqlTab> {
@@ -790,6 +893,7 @@ impl SqlWorkbenchView {
             source_id,
             database,
             running: false,
+            request_seq: 0,
             cancel: None,
             kind: SqlTabKind::Console {
                 editor,
@@ -1380,6 +1484,14 @@ impl SqlWorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> SqlKeyOutcome {
+        if self.tree_context_menu.is_some() {
+            if !ctrl && !alt && !shift && key == "escape" {
+                self.tree_context_menu = None;
+                cx.notify();
+                return SqlKeyOutcome::Handled;
+            }
+            return SqlKeyOutcome::Ignored;
+        }
         if self.overlay.is_some() {
             if !ctrl && !alt && !shift && key == "escape" {
                 self.overlay = None;
@@ -1387,6 +1499,27 @@ impl SqlWorkbenchView {
                 return SqlKeyOutcome::Handled;
             }
             return SqlKeyOutcome::Ignored;
+        }
+
+        // DataTable shortcuts (only when the active result grid has keyboard focus, never
+        // hijacking the SQL editor or WHERE filter input).
+        if self.is_active_table_focused(window, cx) {
+            if ctrl && !alt && !shift && key.eq_ignore_ascii_case("c") {
+                self.copy_active_selection(cx);
+                return SqlKeyOutcome::Handled;
+            }
+            if ctrl && !alt && !shift && key.eq_ignore_ascii_case("a") {
+                self.select_all_active_table_rows(cx);
+                return SqlKeyOutcome::Handled;
+            }
+            if !ctrl
+                && !alt
+                && !shift
+                && key == "escape"
+                && self.clear_active_table_selection(cx)
+            {
+                return SqlKeyOutcome::Handled;
+            }
         }
 
         // Ctrl+Enter / Ctrl+Shift+Enter: Run selected SQL or all statements
@@ -1439,14 +1572,9 @@ struct BuiltRedisForm {
     password: Option<String>,
 }
 
-/// Splits comma/space-separated tags and deduplicates while preserving order (matches SSH Hosts).
+/// Splits comma/semicolon-separated tags, strips optional `#`, and deduplicates preserving order.
 pub(super) fn append_tags(target: &mut Vec<String>, raw: &str) {
-    for part in raw.split([',', '，', ';', '；']) {
-        let tag = part.trim();
-        if !tag.is_empty() && !target.iter().any(|t| t == tag) {
-            target.push(tag.to_owned());
-        }
-    }
+    crate::ui::append_unique_tags(target, raw);
 }
 
 pub(super) fn expand_tilde(path: &str) -> PathBuf {

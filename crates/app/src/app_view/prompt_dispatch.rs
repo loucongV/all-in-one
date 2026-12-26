@@ -181,6 +181,11 @@ impl AioApp {
                             linked,
                         ));
                     }
+                    PendingContextRef::Terminal(payload) => {
+                        wire_blocks.push(
+                            crate::views::terminal::format_terminal_selection_prompt(payload),
+                        );
+                    }
                 }
             }
         }
@@ -847,13 +852,13 @@ impl AioApp {
         {
             return memo.items.clone();
         }
-        let hosts = self.service.load_hosts().unwrap_or_default();
+        let hosts = self.hosts.read(cx).list_hosts();
         let dbs = self.sql.read(cx).list_mention_targets();
         let secrets = self.service.list_vault_entries();
         let sessions = self.service.list_mentionable_sessions(sid.as_deref());
         let items = build_at_mention_suggestions(
             &query,
-            &hosts,
+            hosts,
             &dbs,
             &secrets,
             &sessions,

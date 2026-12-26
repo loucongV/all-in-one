@@ -13,12 +13,14 @@ use gpui_component::tooltip::Tooltip;
 use super::workspace_sidebar::SidebarLayout;
 use crate::app_view::AioApp;
 use crate::theme::{
-    ACCENT_RED, BG_CARD, BG_HOVER, BORDER_SUBTLE, IconName, RADIUS_SM, SUBBAR_HEIGHT, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, agent_icon, c, icon, status_color, tip,
+    ACCENT_RED, BG_CARD, BG_CONTROL_HOVER, BG_HOVER, BG_INPUT, BORDER_STRONG, BORDER_SUBTLE,
+    IconName, RADIUS_MD, RADIUS_SM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, agent_icon, c, icon,
+    status_color, tip,
 };
 use crate::ui::{
-    BadgeTone, badge, ghost_pill_trigger, menu_danger_row, menu_divider, menu_item_row, menu_label,
-    menu_panel, sidebar_selectable_row,
+    BadgeTone, badge, control_inset_shadow, count_pill, ghost_pill_trigger, menu_danger_row,
+    menu_divider, menu_item_row, menu_label, menu_panel, search_filter_input,
+    sidebar_selectable_row,
 };
 
 type DismissFn = Rc<dyn Fn(&mut Window, &mut gpui::App)>;
@@ -48,56 +50,103 @@ impl AioApp {
     pub fn render_sidebar(
         &self,
         layout: SidebarLayout,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let projects = self.service.list_projects();
         let (archived_total, mut sessions_by_project) =
             self.service.sidebar_sessions_grouped(self.show_archived_sessions);
+        let filter_query = self
+            .sidebar_filter_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
+        let is_filtering = !filter_query.is_empty();
+        let total_projects = projects.len();
+        let filtered_projects: Vec<_> = if is_filtering {
+            projects
+                .into_iter()
+                .filter(|proj| {
+                    let proj_match = proj.name.to_lowercase().contains(&filter_query);
+                    let any_sess_match = sessions_by_project
+                        .get(&proj.id)
+                        .is_some_and(|list| {
+                            list.iter().any(|s| {
+                                s.title.to_lowercase().contains(&filter_query)
+                                    || s.worktree_branch
+                                        .as_deref()
+                                        .is_some_and(|b| b.to_lowercase().contains(&filter_query))
+                            })
+                        });
+                    proj_match || any_sess_match
+                })
+                .collect()
+        } else {
+            projects
+        };
         let weak_app = cx.entity().downgrade();
 
         layout
             .panel()
             .overflow_hidden()
             .child(
-                // Sidebar header: aligned with the 40px SUBBAR_HEIGHT baseline (center y=20px)
+                // Row 1: Filter bar + Add Project trigger cleanly inset inside the rounded left island.
                 div()
                     .px_3()
-                    .h(px(SUBBAR_HEIGHT))
+                    .pt_3()
+                    .pb_2p5()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .gap_1p5()
+                    .child(div().flex_1().min_w_0().child(search_filter_input(
+                        "sidebar-filter-frame",
+                        "sidebar-filter-clear",
+                        &self.sidebar_filter_input,
+                        window,
+                        cx,
+                    )))
                     .child(
                         div()
+                            .id("open-add-project-modal")
+                            .w(px(32.0))
+                            .h(px(32.0))
+                            .flex_shrink_0()
+                            .rounded(px(RADIUS_MD))
+                            .bg(c(BG_INPUT))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .shadow(control_inset_shadow())
+                            .cursor_pointer()
+                            .hover(|s| {
+                                s.bg(c(BG_CONTROL_HOVER))
+                                    .border_color(c(BORDER_STRONG))
+                                    .text_color(c(TEXT_PRIMARY))
+                            })
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(crate::theme::text_ui())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child("工作区"),
-                            )
-                            .when(!projects.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .font_family("JetBrains Mono")
-                                        .text_size(crate::theme::text_micro())
-                                        .text_color(c(TEXT_MUTED))
-                                        .child(format!("{}", projects.len())),
-                                )
-                            }),
-                    )
-                    .child(
-                        ghost_pill_trigger("open-add-project-modal", false)
-                            .w(px(26.0))
-                            .h(px(26.0))
                             .justify_center()
                             .tooltip(tip("添加项目"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_add_project_modal(window, cx);
                             }))
-                            .child(icon(IconName::Plus, 15.0).text_color(c(TEXT_SECONDARY))),
+                            .child(icon(IconName::Plus, 14.0).text_color(c(TEXT_SECONDARY))),
+                    ),
+            )
+            .child(
+                // Row 2: Quiet section heading (`Workspace Explorer` rhythm)
+                div()
+                    .px_3()
+                    .pb_1p5()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(crate::theme::text_caption())
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(c(TEXT_MUTED))
+                            .child("工作区"),
                     ),
             )
             .child(
@@ -111,8 +160,8 @@ impl AioApp {
                     .pb_2()
                     .flex()
                     .flex_col()
-                    .gap_2p5()
-                    .when(projects.is_empty(), |d| {
+                    .gap_2()
+                    .when(total_projects == 0, |d| {
                         d.child(
                             div()
                                 .p_3()
@@ -140,7 +189,7 @@ impl AioApp {
                                 ),
                         )
                     })
-                    .children(projects.into_iter().map(|proj| {
+                    .children(filtered_projects.into_iter().map(|proj| {
                         let pid = proj.id.clone();
                         let pid_new = proj.id.clone();
                         let pid_menu = proj.id.clone();
@@ -150,25 +199,40 @@ impl AioApp {
                         let pid_empty_new = proj.id.clone();
                         let app_for_menu = weak_app.clone();
                         let app_for_sess = weak_app.clone();
-                        let expanded = self.expanded_projects.contains(&proj.id);
+                        let expanded = is_filtering || self.expanded_projects.contains(&proj.id);
                         let is_selected_proj =
                             self.selected_project_id.as_deref() == Some(&proj.id);
-                        let sessions = sessions_by_project.remove(&proj.id).unwrap_or_default();
+                        let proj_name_matches =
+                            is_filtering && proj.name.to_lowercase().contains(&filter_query);
+                        let raw_sessions = sessions_by_project.remove(&proj.id).unwrap_or_default();
+                        let sessions: Vec<_> = if is_filtering && !proj_name_matches {
+                            raw_sessions
+                                .into_iter()
+                                .filter(|s| {
+                                    s.title.to_lowercase().contains(&filter_query)
+                                        || s.worktree_branch.as_deref().is_some_and(|b| {
+                                            b.to_lowercase().contains(&filter_query)
+                                        })
+                                })
+                                .collect()
+                        } else {
+                            raw_sessions
+                        };
                         let sess_count = sessions.len();
 
                         let proj_group = SharedString::from(format!("proj-row-{}", proj.id));
                         div()
                             .flex()
                             .flex_col()
-                            .gap_1()
+                            .gap_0p5()
                             .child(
-                                // Project header row with hover-revealed '+' and Popover menu '⋯'
+                                // Quiet project group header (stays subordinate to sessions below)
                                 div()
                                     .id(SharedString::from(format!("tree-proj-{}", proj.id)))
                                     .group(proj_group.clone())
-                                    .h(px(30.0))
+                                    .h(px(26.0))
                                     .px_2()
-                                    .rounded(px(crate::theme::RADIUS_MD))
+                                    .rounded(px(RADIUS_SM))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(c(BG_HOVER)))
                                     .flex()
@@ -211,33 +275,24 @@ impl AioApp {
                                                     } else {
                                                         IconName::ChevronRight
                                                     },
-                                                    12.0,
+                                                    11.0,
                                                 )
                                                 .text_color(c(TEXT_MUTED)),
                                             )
                                             .child(
-                                                icon(IconName::FolderGit2, 14.0).text_color(
-                                                    if is_selected_proj {
-                                                        c(TEXT_PRIMARY)
-                                                    } else {
-                                                        c(TEXT_MUTED)
-                                                    },
-                                                ),
+                                                icon(IconName::FolderGit2, 12.5)
+                                                    .text_color(c(TEXT_MUTED)),
                                             )
                                             .child(
                                                 div()
                                                     .min_w_0()
                                                     .truncate()
-                                                    .text_size(crate::theme::text_ui())
-                                                    .font_weight(if is_selected_proj {
-                                                        gpui::FontWeight::SEMIBOLD
-                                                    } else {
-                                                        gpui::FontWeight::NORMAL
-                                                    })
+                                                    .text_size(crate::theme::text_caption())
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
                                                     .text_color(if is_selected_proj {
-                                                        c(TEXT_PRIMARY)
-                                                    } else {
                                                         c(TEXT_SECONDARY)
+                                                    } else {
+                                                        c(TEXT_MUTED)
                                                     })
                                                     .child(proj.name),
                                             ),
@@ -252,15 +307,10 @@ impl AioApp {
                                             .items_center()
                                             .when(sess_count > 0, |d| {
                                                 d.child(
-                                                    div()
-                                                        .pr_1()
-                                                        .font_family("JetBrains Mono")
-                                                        .text_size(crate::theme::text_micro())
-                                                        .text_color(c(TEXT_MUTED))
+                                                    count_pill(sess_count, is_selected_proj)
                                                         .group_hover(proj_group.clone(), |s| {
                                                             s.opacity(0.0)
-                                                        })
-                                                        .child(format!("{sess_count}")),
+                                                        }),
                                                 )
                                             })
                                             .child(
@@ -348,12 +398,12 @@ impl AioApp {
                             )
                             .when(expanded, |d| {
                                 d.child(
-                                    // Cleanly indented sessions under this workspace (no stiff guide line next to floating cards)
+                                    // Cleanly indented compact sessions matching Aether ADE nav rhythm
                                     div()
-                                        .pl_2p5()
+                                        .pl_2()
                                         .flex()
                                         .flex_col()
-                                        .gap_1()
+                                        .gap(px(2.0))
                                         .when(sessions.is_empty(), |inner| {
                                             inner.child(
                                                 div()
@@ -414,8 +464,8 @@ impl AioApp {
                                             )
                                                 .group(sess_group.clone())
                                                 .min_h(px(34.0))
-                                                .pl_2()
-                                                .pr(px(5.0))
+                                                .pl_3()
+                                                .pr_2()
                                                 .py_1p5()
                                                 .flex()
                                                 .items_center()
@@ -460,18 +510,18 @@ impl AioApp {
                                                         .items_center()
                                                         .gap_2()
                                                         .child(
-                                                            // Clean Agent icon; status dot illuminates only on active/attention states
+                                                            // Compact 14px Agent icon matching Aether ADE explorer icon scale
                                                             div()
                                                                 .relative()
-                                                                .w(px(16.0))
-                                                                .h(px(16.0))
+                                                                .w(px(14.0))
+                                                                .h(px(14.0))
                                                                 .flex_shrink_0()
                                                                 .flex()
                                                                 .items_center()
                                                                 .justify_center()
                                                                 .child(agent_icon(
                                                                     sess.agent_kind,
-                                                                    16.0,
+                                                                    14.0,
                                                                 ))
                                                                 .when(show_live_dot, |d| {
                                                                     d.child(
@@ -479,8 +529,8 @@ impl AioApp {
                                                                             .absolute()
                                                                             .bottom(px(-1.0))
                                                                             .right(px(-1.0))
-                                                                            .w(px(6.0))
-                                                                            .h(px(6.0))
+                                                                            .w(px(5.5))
+                                                                            .h(px(5.5))
                                                                             .rounded_full()
                                                                             .bg(status_color(
                                                                                 sess.status,
@@ -494,7 +544,7 @@ impl AioApp {
                                                                 .min_w_0()
                                                                 .flex()
                                                                 .flex_col()
-                                                                .gap(px(1.5))
+                                                                .gap(px(1.0))
                                                                 .child(
                                                                     div()
                                                                         .flex()
@@ -505,7 +555,7 @@ impl AioApp {
                                                                             d.child(
                                                                                 icon(
                                                                                     IconName::Pin,
-                                                                                    12.0,
+                                                                                    11.0,
                                                                                 )
                                                                                 .flex_shrink_0()
                                                                                 .text_color(c(
@@ -519,12 +569,16 @@ impl AioApp {
                                                                                 .min_w_0()
                                                                                 .truncate()
                                                                                 .text_size(
-                                                                                    crate::theme::text_ui(
+                                                                                    crate::theme::text_nav(
+                                                                                    ),
+                                                                                )
+                                                                                .line_height(
+                                                                                    crate::theme::lh_nav(
                                                                                     ),
                                                                                 )
                                                                                 .font_weight(
                                                                                     if selected {
-                                                                                        gpui::FontWeight::SEMIBOLD
+                                                                                        gpui::FontWeight::MEDIUM
                                                                                     } else {
                                                                                         gpui::FontWeight::NORMAL
                                                                                     },
@@ -575,7 +629,11 @@ impl AioApp {
                                                                                 "JetBrains Mono",
                                                                             )
                                                                             .text_size(
-                                                                                crate::theme::text_caption(
+                                                                                crate::theme::text_micro(
+                                                                                ),
+                                                                            )
+                                                                            .line_height(
+                                                                                crate::theme::lh_micro(
                                                                                 ),
                                                                             )
                                                                             .text_color(c(
@@ -596,7 +654,7 @@ impl AioApp {
                                                                             .child(
                                                                                 icon(
                                                                                     IconName::GitBranch,
-                                                                                    12.0,
+                                                                                    10.5,
                                                                                 )
                                                                                 .flex_shrink_0()
                                                                                 .text_color(c(
@@ -685,7 +743,10 @@ impl AioApp {
                                     cx.notify();
                                 }))
                                 .child(icon(IconName::Archive, 12.0).text_color(c(TEXT_MUTED)))
-                                .child(format!("已归档 · {archived_total}")),
+                                .child("已归档")
+                                .when(archived_total > 0, |d| {
+                                    d.child(count_pill(archived_total, self.show_archived_sessions))
+                                }),
                         ),
                 )
             })

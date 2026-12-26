@@ -59,16 +59,19 @@ impl CodeWorkbenchView {
         cx.notify();
     }
 
-    pub fn open_create_stash_in_tab(&mut self, cx: &mut Context<Self>) {
-        self.git.commit_tab = CommitPanelTab::Stash;
-        self.git.show_create_stash_form = true;
+    /// Opens the centered "Create Stash" modal (`CodeOverlay::CreateStash`).
+    pub fn open_create_stash_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay_error = None;
         self.git.feedback = None;
-        self.ensure_default_stash_selected(cx);
+        self.git
+            .stash_msg_input
+            .update(cx, |st, cx| st.focus(window, cx));
+        self.overlay = Some(CodeOverlay::CreateStash);
         cx.notify();
     }
 
-    /// Ensures the first available stash across all repositories is selected and its file
-    /// preview is loaded when entering the IDEA Stash tab.
+    /// Validates any currently selected stash against fresh snapshots and reloads its file
+    /// preview if needed; leaves the bottom preview pane collapsed by default when none is selected.
     pub fn ensure_default_stash_selected(&mut self, cx: &mut Context<Self>) {
         let current_valid = self.git.expanded_stash.as_ref().is_some_and(|(root, r)| {
             self.git
@@ -82,14 +85,6 @@ impl CodeWorkbenchView {
             {
                 self.select_stash(root, r, cx);
             }
-            return;
-        }
-        if let Some((root, r)) = self.git.snapshots.iter().find_map(|s| {
-            s.stashes
-                .first()
-                .map(|st| (s.repo.host_root.clone(), st.reference.clone()))
-        }) {
-            self.select_stash(root, r, cx);
         } else {
             self.git.expanded_stash = None;
         }
@@ -234,30 +229,46 @@ impl CodeWorkbenchView {
         };
         let rel_path = active.rel_path.clone();
         let full_path = repo.host_file_path(&rel_path);
+        let reload_ws_root = self
+            .buffers
+            .contains_key(&full_path)
+            .then(|| {
+                self.active_workspace()
+                    .map(|w| w.root())
+                    .unwrap_or_else(|| PathBuf::from("/"))
+            });
         let runtime = self.runtime.clone();
 
         cx.spawn_in(window, async move |this, cx| {
             let rel_for_git = rel_path.clone();
+            let full_for_load = full_path.clone();
             let res = runtime
-                .spawn(async move { repo.revert_working_hunk(&rel_for_git, &hunk).await })
+                .spawn(async move {
+                    repo.revert_working_hunk(&rel_for_git, &hunk).await?;
+                    let reloaded = if let Some(ws_root) = reload_ws_root {
+                        tokio::task::spawn_blocking(move || {
+                            aio_code::load_file_text(&ws_root, &full_for_load).ok()
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    } else {
+                        None
+                    };
+                    Ok::<_, anyhow::Error>(reloaded)
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match res {
-                Ok(Ok(())) => {
-                    if this.buffers.contains_key(&full_path) {
-                        let ws_root = this
-                            .active_workspace()
-                            .map(|w| w.root())
-                            .unwrap_or_else(|| PathBuf::from("/"));
-                        if let Ok(loaded) = aio_code::load_file_text(&ws_root, &full_path)
-                            && let Some(buf) = this.buffers.get_mut(&full_path)
-                        {
-                            buf.saved_text = loaded.text.clone();
-                            buf.mtime_ms = loaded.mtime_ms;
-                            buf.dirty = false;
-                            buf.editor.update(cx, |st, cx| {
-                                st.set_value(loaded.text, window, cx);
-                            });
-                        }
+                Ok(Ok(reloaded)) => {
+                    if let Some(loaded) = reloaded
+                        && let Some(buf) = this.buffers.get_mut(&full_path)
+                    {
+                        buf.saved_text = loaded.text.clone();
+                        buf.mtime_ms = loaded.mtime_ms;
+                        buf.dirty = false;
+                        buf.editor.update(cx, |st, cx| {
+                            st.set_value(loaded.text, window, cx);
+                        });
                     }
                     this.set_transient_notice("已撤销该处差异块".to_owned(), 2, cx);
                     this.refresh_git(cx);
@@ -282,7 +293,7 @@ impl CodeWorkbenchView {
         if self.git.log_open {
             self.refresh_git_log(cx);
         }
-        if matches!(self.overlay, Some(CodeOverlay::GitBranches)) {
+        if matches!(self.overlay, Some(CodeOverlay::GitBranches)) || self.git.log_open {
             self.refresh_git_branches(cx);
         }
         cx.notify();
@@ -304,7 +315,9 @@ impl CodeWorkbenchView {
         cx.spawn(async move |this, cx| {
             let result = runtime
                 .spawn(async move {
-                    let repos = discover_git_repos(&ws_root);
+                    let repos = tokio::task::spawn_blocking(move || discover_git_repos(&ws_root))
+                        .await
+                        .unwrap_or_default();
                     let mut snapshots = Vec::with_capacity(repos.len());
                     for repo in &repos {
                         match repo.load_snapshot().await {
@@ -410,49 +423,88 @@ impl CodeWorkbenchView {
 
     /// Resolves `host_path` to its owning Git repository, opens the Commit sidebar, and opens
     /// the IDEA-style Diff directly scrolled to the hunk closest to `target_line` (1-based).
+    /// When the workspace repos haven't been discovered yet, falls back to async `spawn_blocking`
+    /// discovery so the UI thread never stalls on WSL UNC filesystem scans.
     pub fn open_working_diff_by_host_path(
         &mut self,
         host_path: PathBuf,
         target_line: Option<u32>,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let norm_file = aio_code::normalize_comparable_path(&host_path);
-        let strip_under_repo = |root: &PathBuf| -> Option<String> {
-            let norm_root = aio_code::normalize_comparable_path(root);
-            let prefix = format!("{}/", norm_root.trim_end_matches('/'));
-            norm_file
-                .strip_prefix(&prefix)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-        };
-        let mut matched = self
-            .git
-            .repos
-            .iter()
-            .find_map(|r| strip_under_repo(&r.host_root).map(|rel| (r.clone(), rel)));
-
-        if matched.is_none() {
-            let discovered = self
-                .active_workspace()
-                .map(|w| discover_git_repos(&w.root()))
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| {
-                    host_path
-                        .parent()
-                        .map(discover_git_repos)
-                        .unwrap_or_default()
-                });
-            if !discovered.is_empty() && self.git.repos.is_empty() {
-                self.git.repos = discovered.clone();
-            }
-            matched = discovered
-                .into_iter()
-                .find_map(|r| strip_under_repo(&r.host_root).map(|rel| (r, rel)));
+    ) {
+        let matched = find_repo_for_host_path(&self.git.repos, &host_path);
+        if let Some((repo, rel_path)) = matched {
+            self.activate_working_diff_for_repo(repo, rel_path, target_line, cx);
+            return;
         }
 
-        let Some((repo, rel_path)) = matched else {
-            return false;
-        };
+        let ws_root = self.active_workspace().map(|w| w.root());
+        let expected_ws = ws_root.clone();
+        let fallback_parent = host_path.parent().map(PathBuf::from);
+        self.git.diff_seq = self.git.diff_seq.wrapping_add(1);
+        let seq = self.git.diff_seq;
+        let runtime = self.runtime.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let host_for_bg = host_path.clone();
+            let (discovered, matched) = runtime
+                .spawn_blocking(move || {
+                    let ws_repos = ws_root
+                        .as_deref()
+                        .map(discover_git_repos)
+                        .unwrap_or_default();
+                    if let Some(hit) = find_repo_for_host_path(&ws_repos, &host_for_bg) {
+                        return (ws_repos, Some(hit));
+                    }
+                    // Also check the file's own parent repo when the file lives outside discovered
+                    // workspace repos (e.g. a sibling worktree or nested repo).
+                    let parent_repos = fallback_parent
+                        .as_deref()
+                        .map(discover_git_repos)
+                        .unwrap_or_default();
+                    let hit = find_repo_for_host_path(&parent_repos, &host_for_bg);
+                    let repos = if ws_repos.is_empty() {
+                        parent_repos
+                    } else {
+                        ws_repos
+                    };
+                    (repos, hit)
+                })
+                .await
+                .unwrap_or_default();
+            let _ = this.update_in(cx, |this, window, cx| {
+                let current_ws = this.active_workspace().map(|w| w.root());
+                if this.git.diff_seq != seq || current_ws != expected_ws {
+                    return;
+                }
+                if !discovered.is_empty() && this.git.repos.is_empty() {
+                    this.git.repos = discovered;
+                }
+                if let Some((repo, rel_path)) = matched {
+                    this.activate_working_diff_for_repo(repo, rel_path, target_line, cx);
+                } else {
+                    let target_pos = target_line.map(|line| (line.saturating_sub(1), 0));
+                    this.open_file(
+                        host_path,
+                        crate::views::code::EditorPane::Primary,
+                        target_pos,
+                        true,
+                        window,
+                        cx,
+                    );
+                    this.set_transient_notice("该文件不在 Git 仓库中，已打开源文件".to_owned(), 3, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn activate_working_diff_for_repo(
+        &mut self,
+        repo: GitRepoInfo,
+        rel_path: String,
+        target_line: Option<u32>,
+        cx: &mut Context<Self>,
+    ) {
         let kind = self
             .git
             .find_change(&repo.host_root, &rel_path)
@@ -464,8 +516,7 @@ impl CodeWorkbenchView {
         self.git.commit_tab = CommitPanelTab::Commit;
         cx.emit(CodeWorkbenchEvent::EnsureSidebarOpen);
         self.refresh_git(cx);
-        self.open_working_diff_with_target_line(repo.host_root, rel_path, kind, target_line, cx);
-        true
+        self.open_working_diff_for_repo(repo, rel_path, kind, target_line, cx);
     }
 
     pub fn open_working_diff_with_target_line(
@@ -476,15 +527,22 @@ impl CodeWorkbenchView {
         target_line: Option<u32>,
         cx: &mut Context<Self>,
     ) {
-        let Some(repo) = self.git.repo_by_root(&repo_root).cloned().or_else(|| {
-            if repo_root.join(".git").exists() {
-                Some(GitRepoInfo::from_host_root(repo_root.clone()))
-            } else {
-                None
-            }
-        }) else {
-            return;
-        };
+        let repo = self
+            .git
+            .repo_by_root(&repo_root)
+            .cloned()
+            .unwrap_or_else(|| GitRepoInfo::from_host_root(repo_root));
+        self.open_working_diff_for_repo(repo, rel_path, kind, target_line, cx);
+    }
+
+    fn open_working_diff_for_repo(
+        &mut self,
+        repo: GitRepoInfo,
+        rel_path: String,
+        kind: GitFileKind,
+        target_line: Option<u32>,
+        cx: &mut Context<Self>,
+    ) {
         let opts = DiffOptions {
             ignore_whitespace: self.git.diff_ignore_whitespace,
         };
@@ -834,10 +892,15 @@ impl CodeWorkbenchView {
             return;
         };
         let count = entries.len();
-        let rolled_paths: Vec<PathBuf> = entries
+        let open_rolled_paths: Vec<PathBuf> = entries
             .iter()
             .map(|e| repo.host_file_path(&e.rel_path))
+            .filter(|p| self.buffers.contains_key(p))
             .collect();
+        let reload_ws_root = self
+            .active_workspace()
+            .map(|w| w.root())
+            .unwrap_or_else(|| PathBuf::from("/"));
         self.git.in_flight_op = Some(format!("正在回滚 {count} 个文件..."));
         self.git.feedback = None;
         cx.notify();
@@ -845,29 +908,40 @@ impl CodeWorkbenchView {
         let runtime = self.runtime.clone();
         cx.spawn_in(window, async move |this, cx| {
             let res = runtime
-                .spawn(async move { repo.rollback_files(&entries).await })
+                .spawn(async move {
+                    repo.rollback_files(&entries).await?;
+                    let reloaded = if open_rolled_paths.is_empty() {
+                        Vec::new()
+                    } else {
+                        tokio::task::spawn_blocking(move || {
+                            open_rolled_paths
+                                .into_iter()
+                                .filter_map(|p| {
+                                    aio_code::load_file_text(&reload_ws_root, &p)
+                                        .ok()
+                                        .map(|loaded| (p, loaded))
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .await
+                        .unwrap_or_default()
+                    };
+                    Ok::<_, anyhow::Error>(reloaded)
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.git.in_flight_op = None;
                 match res {
-                    Ok(Ok(())) => {
-                        // Reload any open editor buffers whose files were rolled back on disk.
-                        for full_path in rolled_paths {
-                            if this.buffers.contains_key(&full_path) {
-                                let ws_root = this
-                                    .active_workspace()
-                                    .map(|w| w.root())
-                                    .unwrap_or_else(|| PathBuf::from("/"));
-                                if let Ok(loaded) = aio_code::load_file_text(&ws_root, &full_path)
-                                    && let Some(buf) = this.buffers.get_mut(&full_path)
-                                {
-                                    buf.saved_text = loaded.text.clone();
-                                    buf.mtime_ms = loaded.mtime_ms;
-                                    buf.dirty = false;
-                                    buf.editor.update(cx, |st, cx| {
-                                        st.set_value(loaded.text, window, cx);
-                                    });
-                                }
+                    Ok(Ok(reloaded)) => {
+                        // Apply preloaded disk contents to any open editor buffers without UI-thread I/O.
+                        for (full_path, loaded) in reloaded {
+                            if let Some(buf) = this.buffers.get_mut(&full_path) {
+                                buf.saved_text = loaded.text.clone();
+                                buf.mtime_ms = loaded.mtime_ms;
+                                buf.dirty = false;
+                                buf.editor.update(cx, |st, cx| {
+                                    st.set_value(loaded.text, window, cx);
+                                });
                             }
                         }
                         if let Some(ref active) = this.git.active_diff
@@ -925,6 +999,9 @@ impl CodeWorkbenchView {
         };
         let message = self.git.stash_msg_input.read(cx).value().to_string();
         let include_untracked = self.git.stash_include_untracked;
+        if matches!(self.overlay, Some(CodeOverlay::CreateStash)) {
+            self.close_overlay(window, cx);
+        }
         self.git.in_flight_op = Some("正在暂存到 Stash...".to_owned());
         self.git.feedback = None;
         cx.notify();
@@ -974,7 +1051,10 @@ impl CodeWorkbenchView {
         let key = (repo_root.clone(), stash_ref.clone());
         self.git.expanded_stash = Some(key.clone());
         self.git.stash_files_collapsed = false;
+        self.git.stash_files_seq = self.git.stash_files_seq.wrapping_add(1);
+        let seq = self.git.stash_files_seq;
         if self.git.stash_files_cache.contains_key(&key) {
+            self.git.stash_files_loading = false;
             cx.notify();
             return;
         }
@@ -990,9 +1070,11 @@ impl CodeWorkbenchView {
                 .spawn(async move { repo.list_stash_files(&stash_ref).await })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.git.stash_files_loading = false;
                 if let Ok(Ok(files)) = res {
                     this.git.stash_files_cache.insert(key, files);
+                }
+                if this.git.stash_files_seq == seq {
+                    this.git.stash_files_loading = false;
                 }
                 cx.notify();
             });
@@ -1070,7 +1152,6 @@ impl CodeWorkbenchView {
             let res = runtime
                 .spawn(async move {
                     match op {
-                        GitRemoteOp::Fetch => repo.fetch().await,
                         GitRemoteOp::Pull => repo.pull().await,
                         GitRemoteOp::Push => repo.push().await,
                     }
@@ -1114,10 +1195,11 @@ impl CodeWorkbenchView {
             return;
         }
         self.overlay_error = None;
-        self.git.show_new_branch_form = false;
         self.git.show_checkout_rev_form = false;
         self.git.new_branch_from = None;
+        self.git.branch_cascade_repo = None;
         self.git.expanded_branch_menu = None;
+        self.git.tracked_branch_submenu_open = false;
         self.overlay = Some(CodeOverlay::GitBranches);
         self.git.branch_filter_input.update(cx, |st, cx| {
             st.set_value("", window, cx);
@@ -1196,8 +1278,43 @@ impl CodeWorkbenchView {
         .detach();
     }
 
+    pub fn open_create_branch_modal(
+        &mut self,
+        base_ref: Option<String>,
+        repo_root: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.git.repos.is_empty() {
+            self.set_transient_notice("当前工作空间未检测到 Git 仓库", 3, cx);
+            return;
+        }
+        let target_root = repo_root
+            .or_else(|| self.git.active_repo().map(|r| r.host_root.clone()))
+            .or_else(|| self.git.repos.first().map(|r| r.host_root.clone()));
+        self.overlay_error = None;
+        self.git.show_checkout_rev_form = false;
+        self.git.new_branch_from = base_ref;
+        self.git.new_branch_repo = target_root;
+        self.git.new_branch_checkout = true;
+        self.git.new_branch_overwrite = false;
+        self.overlay = Some(CodeOverlay::CreateBranch);
+        self.git.new_branch_input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+            st.focus(window, cx);
+        });
+        cx.notify();
+    }
+
     pub fn git_create_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repo) = self.git.active_repo().cloned() else {
+        let Some(repo) = self
+            .git
+            .new_branch_repo
+            .as_ref()
+            .and_then(|root| self.git.repo_by_root(root))
+            .or_else(|| self.git.active_repo())
+            .cloned()
+        else {
             return;
         };
         let name = self.git.new_branch_input.read(cx).value().trim().to_owned();
@@ -1207,6 +1324,9 @@ impl CodeWorkbenchView {
             return;
         }
         let base_ref = self.git.new_branch_from.clone();
+        let checkout = self.git.new_branch_checkout;
+        let overwrite = self.git.new_branch_overwrite;
+        let target_root = repo.host_root.clone();
         self.overlay_error = None;
         self.git.in_flight_op = Some(format!("正在创建分支 {name}..."));
         cx.notify();
@@ -1215,11 +1335,9 @@ impl CodeWorkbenchView {
         cx.spawn_in(window, async move |this, cx| {
             let res = runtime
                 .spawn(async move {
-                    let result = match base_ref {
-                        Some(ref base) => repo.create_branch_from(&name, base, true).await,
-                        None => repo.create_branch(&name, true).await,
-                    };
-                    result.map(|_| name)
+                    repo.create_branch_with_options(&name, base_ref.as_deref(), checkout, overwrite)
+                        .await
+                        .map(|_| name)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -1229,10 +1347,15 @@ impl CodeWorkbenchView {
                         this.git.new_branch_input.update(cx, |st, cx| {
                             st.set_value("", window, cx);
                         });
-                        this.git.show_new_branch_form = false;
                         this.git.new_branch_from = None;
+                        this.git.active_repo_root = Some(target_root);
                         this.close_overlay(window, cx);
-                        this.set_transient_notice(format!("已创建并切换到 {branch_name}"), 3, cx);
+                        let notice = if checkout {
+                            format!("已创建并切换到 {branch_name}")
+                        } else {
+                            format!("已创建分支 {branch_name}")
+                        };
+                        this.set_transient_notice(notice, 3, cx);
                         this.refresh_git(cx);
                         if this.git.log_open {
                             this.refresh_git_log(cx);
@@ -1334,6 +1457,44 @@ impl CodeWorkbenchView {
         .detach();
     }
 
+    pub fn git_rebase_branch(
+        &mut self,
+        target: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repo) = self.git.active_repo().cloned() else {
+            return;
+        };
+        self.overlay_error = None;
+        self.git.in_flight_op = Some(format!("正在变基到 {target}..."));
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = runtime
+                .spawn(async move { repo.rebase_onto(&target).await.map(|_| target) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.git.in_flight_op = None;
+                match res {
+                    Ok(Ok(branch_name)) => {
+                        this.close_overlay(window, cx);
+                        this.set_transient_notice(format!("已将当前分支变基到 {branch_name}"), 4, cx);
+                        this.refresh_git(cx);
+                        if this.git.log_open {
+                            this.refresh_git_log(cx);
+                        }
+                    }
+                    Ok(Err(err)) => this.overlay_error = Some(err.to_string()),
+                    Err(err) => this.overlay_error = Some(err.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn git_delete_branch(&mut self, name: String, cx: &mut Context<Self>) {
         let Some(repo) = self.git.active_repo().cloned() else {
             return;
@@ -1352,6 +1513,41 @@ impl CodeWorkbenchView {
                 match res {
                     Ok(Ok(branch_name)) => {
                         this.set_transient_notice(format!("已删除分支 {branch_name}"), 3, cx);
+                        this.refresh_git_branches(cx);
+                        this.refresh_git(cx);
+                    }
+                    Ok(Err(err)) => this.overlay_error = Some(err.to_string()),
+                    Err(err) => this.overlay_error = Some(err.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn git_delete_remote_branch(&mut self, remote_ref: String, cx: &mut Context<Self>) {
+        let Some(repo) = self.git.active_repo().cloned() else {
+            return;
+        };
+        self.overlay_error = None;
+        self.git.in_flight_op = Some(format!("正在删除远程分支 {remote_ref}..."));
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime
+                .spawn(async move {
+                    repo.delete_remote_branch(&remote_ref)
+                        .await
+                        .map(|_| remote_ref)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.git.in_flight_op = None;
+                match res {
+                    Ok(Ok(target)) => {
+                        this.git.tracked_branch_submenu_open = false;
+                        this.set_transient_notice(format!("已删除远程分支 {target}"), 3, cx);
                         this.refresh_git_branches(cx);
                         this.refresh_git(cx);
                     }
@@ -1482,6 +1678,22 @@ impl CodeWorkbenchView {
         })
         .detach();
     }
+}
+
+/// Finds the owning Git repository in `repos` for `host_path` and returns `(repo, relative_path)`.
+fn find_repo_for_host_path(
+    repos: &[GitRepoInfo],
+    host_path: &std::path::Path,
+) -> Option<(GitRepoInfo, String)> {
+    let norm_file = aio_code::normalize_comparable_path(host_path);
+    repos.iter().find_map(|r| {
+        let norm_root = aio_code::normalize_comparable_path(&r.host_root);
+        let prefix = format!("{}/", norm_root.trim_end_matches('/'));
+        norm_file
+            .strip_prefix(&prefix)
+            .filter(|s| !s.is_empty())
+            .map(|rel| (r.clone(), rel.to_owned()))
+    })
 }
 
 /// Picks the hunk index closest to a 1-based `target_line` (e.g. from `#L200-L206`),

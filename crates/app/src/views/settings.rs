@@ -5,16 +5,17 @@ mod cli_picker;
 use aio_agent::AgentKind;
 use aio_platform::ExecutionEnv;
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use super::workspace_sidebar::SidebarLayout;
 use crate::app_view::{AioApp, DomainTab, SettingsSection};
 use crate::theme::{
-    ACCENT_BLUE, BG_CHROME, BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, c, icon, text_caption, text_ui,
+    ACCENT_BLUE, IconName, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon,
+    text_caption, text_ui,
 };
+pub(super) use crate::ui::{setting_row, setting_row_divider as row_divider};
 use cli_picker::CliPicker;
 
 pub struct AgentEditor {
@@ -64,6 +65,10 @@ impl AgentEditor {
 impl AioApp {
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_modal(cx);
+        self.close_machine_load_popover(cx);
+        if self.domain == DomainTab::Ssh {
+            self.hosts.update(cx, |view, _| view.on_leave_domain());
+        }
         self.settings_section = SettingsSection::Agent;
         self.domain = DomainTab::Settings;
         let (kind, _) = self.current_scope();
@@ -91,7 +96,8 @@ impl AioApp {
                 .tab_stop(true)
                 .w_full()
                 .h(px(32.))
-                .px_2p5()
+                .pl_3()
+                .pr_2p5()
                 .flex()
                 .items_center()
                 .gap_2p5()
@@ -226,7 +232,6 @@ impl AioApp {
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(c(BG_CHROME))
             .flex()
             .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
             .text_color(c(TEXT_PRIMARY))
@@ -253,39 +258,4 @@ pub(super) fn path_tooltip(path: String) -> impl Fn(&mut Window, &mut gpui::App)
             .max_w(px(460.))
             .build(window, cx)
     }
-}
-
-pub(super) fn setting_row(
-    title: &'static str,
-    subtitle: Option<AnyElement>,
-    control: impl IntoElement,
-) -> gpui::Div {
-    div()
-        .px_4()
-        .py_3()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_4()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap_0p5()
-                .child(
-                    div()
-                        .text_size(text_ui())
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(c(TEXT_PRIMARY))
-                        .child(title),
-                )
-                .when_some(subtitle, |d, sub| d.child(sub)),
-        )
-        .child(div().flex_shrink_0().child(control))
-}
-
-pub(super) fn row_divider() -> gpui::Div {
-    div().mx_4().h_px().bg(c(BORDER_SUBTLE))
 }

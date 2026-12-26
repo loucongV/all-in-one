@@ -2,19 +2,22 @@ use aio_db::ide_db::DbTableKind;
 use aio_db::{DbPreset, RedisDeployMode};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
-use gpui_component::button::ButtonVariants as _;
 
-use super::{SQL_TOOLBAR_HEIGHT, compact_bar_input, db_color_hex};
+use super::db_color_hex;
+use super::engine_icons::{db_engine_icon, db_engine_icon_with_status, db_source_icon};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED, ACCENT_RED_BG, BG_ACTIVE,
-    BG_CARD, BG_HOVER, BG_PANEL, BORDER_SUBTLE, IconName, SUBBAR_HEIGHT, SYN_ANNOTATION,
-    SYN_FUNCTION, SYN_NUMBER, SYN_PROPERTY, SYN_STRING, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    action_button, c, icon, tip,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, ACCENT_RED_BG, BG_CARD, BG_HOVER,
+    BORDER_SUBTLE, IconName, RADIUS_MD, SUBBAR_HEIGHT, SYN_ANNOTATION, SYN_FUNCTION, SYN_NUMBER,
+    SYN_PROPERTY, SYN_STRING, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, compact_button, icon,
+    tip,
 };
-use crate::views::sql::{SqlOverlay, SqlWorkbenchView};
+use crate::ui::{count_pill, icon_action_trigger, search_filter_input, sidebar_selectable_row};
+use crate::views::sql::{
+    SqlTreeContextMenu, SqlTreeMenuTarget, SqlTreeSubmenu, SqlWorkbenchView,
+};
 use crate::views::workspace_sidebar::SidebarLayout;
 
 struct TableRowsScope<'a> {
@@ -29,6 +32,7 @@ impl SqlWorkbenchView {
     pub(super) fn render_database_tree(
         &self,
         layout: SidebarLayout,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let filter = self
@@ -37,6 +41,11 @@ impl SqlWorkbenchView {
             .value()
             .trim()
             .to_ascii_lowercase();
+        let total_sources = self.sources.len() + self.store.redis_sources.len();
+        let add_menu_open = self
+            .tree_context_menu
+            .as_ref()
+            .is_some_and(|m| matches!(m.target, SqlTreeMenuTarget::AddNew));
 
         layout
             .panel()
@@ -45,7 +54,7 @@ impl SqlWorkbenchView {
                 // Header toolbar (aligned with SUBBAR_HEIGHT & right tab bar)
                 div()
                     .h(px(SUBBAR_HEIGHT))
-                    .px_2p5()
+                    .px_3()
                     .flex_shrink_0()
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
@@ -54,95 +63,65 @@ impl SqlWorkbenchView {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT_SECONDARY))
-                            .child("数据库"),
-                    )
-                    .child(
-                        div()
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .gap_2()
                             .child(
                                 div()
-                                    .id("sql-tree-add-source")
-                                    .w(px(22.0))
-                                    .h(px(22.0))
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                    .tooltip(tip("新建数据库连接"))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_new_connection_modal(DbPreset::Mysql, window, cx);
-                                    }))
-                                    .child(icon(IconName::Plus, 13.0).text_color(c(ACCENT_BLUE))),
+                                    .text_size(crate::theme::text_caption())
+                                    .line_height(crate::theme::lh_caption())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("数据库"),
                             )
-                            .child(
-                                div()
-                                    .id("sql-tree-new-console")
-                                    .w(px(22.0))
-                                    .h(px(22.0))
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                    .tooltip(tip("新建 SQL 控制台 (Ctrl+N)"))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        let sid =
-                                            this.active_tab().and_then(|t| t.source_id.clone());
-                                        let db = this.active_tab().and_then(|t| t.database.clone());
-                                        this.open_new_console(sid, db, String::new(), window, cx);
-                                    }))
-                                    .child(
-                                        icon(IconName::FileCode, 12.5)
-                                            .text_color(c(TEXT_SECONDARY)),
-                                    ),
+                            .when(total_sources > 0, |d| d.child(count_pill(total_sources, false))),
+                    )
+                    .child(
+                        icon_action_trigger("sql-tree-add-source", add_menu_open)
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .tooltip(tip("新建数据源或控制台"))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    if this
+                                        .tree_context_menu
+                                        .as_ref()
+                                        .is_some_and(|m| matches!(m.target, SqlTreeMenuTarget::AddNew))
+                                    {
+                                        this.tree_context_menu = None;
+                                    } else {
+                                        this.tree_context_menu = Some(SqlTreeContextMenu {
+                                            target: SqlTreeMenuTarget::AddNew,
+                                            position: gpui::point(
+                                                ev.position.x,
+                                                ev.position.y + px(14.0),
+                                            ),
+                                            submenu: Some(SqlTreeSubmenu::AddDataSource),
+                                        });
+                                    }
+                                    cx.notify();
+                                }),
                             )
-                            .child(
-                                div()
-                                    .id("sql-tree-refresh")
-                                    .w(px(22.0))
-                                    .h(px(22.0))
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(BG_HOVER)))
-                                    .tooltip(tip("刷新已展开的数据源元数据"))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        let expanded: Vec<String> =
-                                            this.expanded_sources.iter().cloned().collect();
-                                        for sid in expanded {
-                                            this.expand_and_introspect_source(
-                                                sid, true, window, cx,
-                                            );
-                                        }
-                                    }))
-                                    .child(
-                                        icon(IconName::RefreshCw, 12.0)
-                                            .text_color(c(TEXT_SECONDARY)),
-                                    ),
-                            ),
+                            .child(icon(IconName::Plus, 14.0)),
                     ),
             )
             .child(
-                // Quick filter bar (pixel-aligned with right SQL_TOOLBAR_HEIGHT)
+                // Unified new-style search filter bar
                 div()
-                    .h(px(SQL_TOOLBAR_HEIGHT))
-                    .px_2()
+                    .px_2p5()
+                    .py_2()
                     .flex_shrink_0()
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .child(compact_bar_input(&self.tree_filter_input)),
+                    .child(search_filter_input(
+                        "sql-tree-filter-frame",
+                        "sql-tree-filter-clear",
+                        &self.tree_filter_input,
+                        window,
+                        cx,
+                    )),
             )
             .child(self.render_sidebar_tags(cx))
             .child(
@@ -152,43 +131,47 @@ impl SqlWorkbenchView {
                     .id("sql-tree-scroll")
                     .track_scroll(&self.tree_scroll)
                     .overflow_y_scroll()
-                    .px_1p5()
-                    .py_1p5()
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.0))
-                    .when(
-                        self.sources.is_empty() && self.store.redis_sources.is_empty(),
-                        |d| {
-                        d.child(
-                            div()
-                                .px_2p5()
-                                .py_4()
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .child(
+                    .child(
+                        div()
+                            .w_full()
+                            .px_2()
+                            .py_2()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .when(total_sources == 0, |d| {
+                                d.child(
                                     div()
-                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
-                                        .text_color(c(TEXT_MUTED))
-                                        .child("尚未配置数据库连接"),
+                                        .px_2()
+                                        .py_4()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_2p5()
+                                        .child(
+                                            div()
+                                                .text_size(crate::theme::text_caption())
+                                                .line_height(crate::theme::lh_caption())
+                                                .text_color(c(TEXT_MUTED))
+                                                .child("尚未配置数据库连接"),
+                                        )
+                                        .child(
+                                            compact_button("sql-tree-empty-add")
+                                                .w_full()
+                                                .h(px(30.0))
+                                                .icon(IconName::Plus)
+                                                .label("新建连接")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.open_new_connection_modal(
+                                                        DbPreset::Mysql,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                        ),
                                 )
-                                .child(
-                                    action_button("sql-tree-empty-add")
-                                        .primary()
-                                        .icon(IconName::Plus)
-                                        .label("新建连接")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_new_connection_modal(
-                                                DbPreset::Mysql,
-                                                window,
-                                                cx,
-                                            );
-                                        })),
-                                ),
-                        )
-                    })
-                    .children(self.render_tree_rows(&filter, cx)),
+                            })
+                            .children(self.render_tree_rows(&filter, cx)),
+                    ),
             )
     }
 
@@ -202,8 +185,8 @@ impl SqlWorkbenchView {
 
         div()
             .flex_shrink_0()
-            .px_2()
-            .py_1p5()
+            .px_2p5()
+            .py_2()
             .border_b_1()
             .border_color(c(BORDER_SUBTLE))
             .flex()
@@ -213,23 +196,21 @@ impl SqlWorkbenchView {
                 div()
                     .px_1p5()
                     .pb_0p5()
-                    .text_size(crate::theme::text_caption())
+                    .text_size(crate::theme::text_micro())
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(c(TEXT_MUTED))
                     .child("标签"),
             )
             .child(
-                div()
-                    .id("sql-tag-filter-all")
-                    .h(px(26.0))
-                    .px_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(if all_active { c(BG_ACTIVE) } else { c(BG_PANEL) })
-                    .hover(|s| s.bg(c(BG_HOVER)))
+                sidebar_selectable_row("sql-tag-filter-all", all_active)
+                    .h(px(28.0))
+                    .pl_3()
+                    .pr_2()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
+                    .text_size(crate::theme::text_caption())
+                    .line_height(crate::theme::lh_caption())
                     .text_color(if all_active {
                         c(TEXT_PRIMARY)
                     } else {
@@ -242,31 +223,23 @@ impl SqlWorkbenchView {
                     .child(icon(IconName::Database, 13.0).text_color(if all_active {
                         c(ACCENT_BLUE)
                     } else {
-                        c(TEXT_SECONDARY)
+                        c(TEXT_MUTED)
                     }))
                     .child(div().flex_1().min_w_0().truncate().child("全部数据源"))
-                    .child(
-                        div()
-                            .text_size(crate::theme::text_caption())
-                            .text_color(c(TEXT_MUTED))
-                            .child(total.to_string()),
-                    ),
+                    .when(total > 0, |d| d.child(count_pill(total, all_active))),
             )
             .children(tags.into_iter().enumerate().map(|(i, (tag, count))| {
                 let active = self.selected_tag.as_deref() == Some(tag.as_str());
                 let tag_click = tag.clone();
-                div()
-                    .id(("sql-tag-filter", i))
-                    .h(px(26.0))
-                    .px_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .bg(if active { c(BG_ACTIVE) } else { c(BG_PANEL) })
-                    .hover(|s| s.bg(c(BG_HOVER)))
+                sidebar_selectable_row(("sql-tag-filter", i), active)
+                    .h(px(28.0))
+                    .pl_3()
+                    .pr_2()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
+                    .text_size(crate::theme::text_caption())
+                    .line_height(crate::theme::lh_caption())
                     .text_color(if active {
                         c(TEXT_PRIMARY)
                     } else {
@@ -283,21 +256,27 @@ impl SqlWorkbenchView {
                     .child(icon(IconName::Hash, 13.0).text_color(if active {
                         c(ACCENT_BLUE)
                     } else {
-                        c(TEXT_SECONDARY)
+                        c(TEXT_MUTED)
                     }))
                     .child(div().flex_1().min_w_0().truncate().child(tag))
-                    .child(
-                        div()
-                            .text_size(crate::theme::text_caption())
-                            .text_color(c(TEXT_MUTED))
-                            .child(count.to_string()),
-                    )
+                    .when(count > 0, |d| d.child(count_pill(count, active)))
             }))
             .into_any_element()
     }
 
     fn render_tree_rows(&self, filter: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut rows = Vec::new();
+        self.push_sql_source_rows(&mut rows, filter, cx);
+        self.push_redis_source_rows(&mut rows, filter, cx);
+        rows
+    }
+
+    fn push_sql_source_rows(
+        &self,
+        rows: &mut Vec<AnyElement>,
+        filter: &str,
+        cx: &mut Context<Self>,
+    ) {
         for src in &self.sources {
             let sid = src.id.clone();
             let tags = self.tags_for_sql_source(&sid);
@@ -327,10 +306,10 @@ impl SqlWorkbenchView {
 
             // Source row
             let sid_toggle = sid.clone();
-            let sid_console = sid.clone();
-            let sid_edit = sid.clone();
-            let sid_del = sid.clone();
-            let sname_del = src.name.clone();
+            let sid_ctx = sid.clone();
+            let sname_ctx = src.name.clone();
+            let sid_more = sid.clone();
+            let sname_more = src.name.clone();
 
             let mut child_rows = Vec::new();
             if expanded {
@@ -467,19 +446,22 @@ impl SqlWorkbenchView {
                             || db_label.to_ascii_lowercase().contains(filter)
                             || !db_children.is_empty()
                         {
+                            let sid_db_ctx = sid.clone();
+                            let db_ctx = db_name.clone();
                             child_rows.push(
                                 div()
                                     .id(SharedString::from(format!("sql-db-{sid}-{db_name}")))
-                                    .h(px(23.0))
+                                    .h(px(25.0))
                                     .pl(px(20.0))
                                     .pr_2()
-                                    .rounded_sm()
+                                    .rounded(px(RADIUS_MD - 2.0))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(c(BG_HOVER)))
                                     .flex()
                                     .items_center()
                                     .gap_1p5()
-                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
+                                    .text_size(crate::theme::text_caption())
+                                    .line_height(crate::theme::lh_caption())
                                     .text_color(c(TEXT_PRIMARY))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.toggle_database_node(
@@ -489,6 +471,21 @@ impl SqlWorkbenchView {
                                             cx,
                                         );
                                     }))
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.tree_context_menu = Some(SqlTreeContextMenu {
+                                                target: SqlTreeMenuTarget::Database {
+                                                    sid: sid_db_ctx.clone(),
+                                                    db_name: db_ctx.clone(),
+                                                },
+                                                position: ev.position,
+                                                submenu: None,
+                                            });
+                                            cx.notify();
+                                        }),
+                                    )
                                     .child(
                                         icon(
                                             if db_expanded {
@@ -520,164 +517,61 @@ impl SqlWorkbenchView {
                 continue;
             }
 
-            rows.push(
-                div()
-                    .id(SharedString::from(format!("sql-src-{sid}")))
-                    .group(SharedString::from(format!("sql-src-g-{sid}")))
-                    .h(px(26.0))
-                    .pl(px(6.0))
-                    .pr_1p5()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c(BG_HOVER)))
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.toggle_source_node(sid_toggle.clone(), window, cx);
-                    }))
-                    .child(
-                        icon(
-                            if expanded {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            },
-                            11.0,
-                        )
-                        .text_color(c(TEXT_MUTED)),
-                    )
-                    .child(
-                        div()
-                            .w(px(7.0))
-                            .h(px(7.0))
-                            .rounded_full()
-                            .flex_shrink_0()
-                            .bg(c(env_color.unwrap_or(if connected {
-                                ACCENT_GREEN
-                            } else {
-                                TEXT_MUTED
-                            }))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT_PRIMARY))
-                            .child(if loading {
-                                format!("{} ...", src.name)
-                            } else {
-                                src.name.clone()
-                            }),
-                    )
-                    .when(src.read_only, |d| {
-                        d.child(
-                            icon(IconName::Lock, 11.0)
-                                .text_color(c(ACCENT_AMBER)),
-                        )
-                    })
-                    .when(has_ssh, |d| {
-                        d.child(
-                            div()
-                                .px_1()
-                                .rounded_sm()
-                                .bg(c(ACCENT_BLUE_BG))
-                                .text_size(crate::theme::text_micro())
-                                .text_color(c(ACCENT_BLUE))
-                                .child(if linked_aio { "SSH*" } else { "SSH" }),
-                        )
-                    })
-                    .child(
-                        div()
-                            .px_1()
-                            .rounded_sm()
-                            .bg(c(BG_CARD))
-                            .text_size(crate::theme::text_micro())
-                            .text_color(c(TEXT_SECONDARY))
-                            .child(badge),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap_0p5()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("sql-src-console-{sid}")))
-                                    .w(px(18.0))
-                                    .h(px(18.0))
-                                    .rounded_sm()
-                                    .hover(|s| s.bg(c(BG_ACTIVE)))
-                                    .tooltip(tip("打开 SQL 控制台"))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_new_console(
-                                            Some(sid_console.clone()),
-                                            None,
-                                            String::new(),
-                                            window,
-                                            cx,
-                                        );
-                                    }))
-                                    .child(
-                                        icon(IconName::Terminal, 11.0)
-                                            .text_color(c(TEXT_SECONDARY)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("sql-src-edit-{sid}")))
-                                    .w(px(18.0))
-                                    .h(px(18.0))
-                                    .rounded_sm()
-                                    .hover(|s| s.bg(c(BG_ACTIVE)))
-                                    .tooltip(tip("编辑连接"))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_edit_connection_modal(&sid_edit, window, cx);
-                                    }))
-                                    .child(
-                                        icon(IconName::Settings, 11.0)
-                                            .text_color(c(TEXT_SECONDARY)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("sql-src-del-{sid}")))
-                                    .w(px(18.0))
-                                    .h(px(18.0))
-                                    .rounded_sm()
-                                    .hover(|s| s.bg(c(ACCENT_RED_BG)))
-                                    .tooltip(tip("删除连接"))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.overlay = Some(SqlOverlay::ConfirmDeleteSource {
-                                            source_id: sid_del.clone(),
-                                            source_name: sname_del.clone(),
-                                            is_redis: false,
-                                        });
-                                        cx.notify();
-                                    }))
-                                    .child(icon(IconName::Trash, 10.5).text_color(c(TEXT_MUTED))),
-                            ),
+            let leading = icon(
+                if expanded {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                },
+                11.0,
+            )
+            .text_color(c(TEXT_MUTED))
+            .into_any_element();
+            let title = if loading {
+                format!("{} ...", src.name)
+            } else {
+                src.name.clone()
+            };
+            let ssh_tag = has_ssh.then_some(if linked_aio { "SSH*" } else { "SSH" });
+            let _ = (sid_more, sname_more);
+            rows.push(self.render_source_tree_row(
+                SourceTreeRowSpec {
+                    id_prefix: "sql",
+                    source_id: &sid,
+                    leading,
+                    icon_el: db_engine_icon_with_status(
+                        db_source_icon(src, 15.0),
+                        15.0,
+                        connected,
+                        env_color,
                     )
                     .into_any_element(),
-            );
+                    title,
+                    read_only: src.read_only,
+                    ssh_tag,
+                    badge_label: badge,
+                    badge_bg: BG_CARD,
+                    badge_fg: TEXT_SECONDARY,
+                    menu_target: SqlTreeMenuTarget::Source {
+                        sid: sid_ctx,
+                        name: sname_ctx,
+                    },
+                },
+                cx.listener(move |this, _, window, cx| {
+                    this.toggle_source_node(sid_toggle.clone(), window, cx);
+                }),
+                cx,
+            ));
             rows.extend(child_rows);
         }
+    }
 
-        // Redis data sources in the same unified left Database tree
+    fn push_redis_source_rows(
+        &self,
+        rows: &mut Vec<AnyElement>,
+        filter: &str,
+        cx: &mut Context<Self>,
+    ) {
         for rsrc in &self.store.redis_sources {
             let rid = rsrc.id.clone();
             if let Some(sel_tag) = self.selected_tag.as_deref()
@@ -698,121 +592,148 @@ impl SqlWorkbenchView {
             let connected = self.connected_sources.contains(&rid);
             let is_prod = Self::is_prod_tagged(&rsrc.tags);
             let rid_open = rid.clone();
-            let rid_edit = rid.clone();
-            let rid_del = rid.clone();
-            let rname_del = rsrc.name.clone();
             let badge = if rsrc.mode == RedisDeployMode::Cluster {
                 "Cluster"
             } else {
                 "Redis"
             };
-
-            rows.push(
-                div()
-                    .id(SharedString::from(format!("redis-src-{rid}")))
-                    .h(px(26.0))
-                    .pl(px(6.0))
-                    .pr_1p5()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c(BG_HOVER)))
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_redis_tab(rid_open.clone(), window, cx);
-                    }))
-                    .child(div().w(px(11.0)).flex_shrink_0())
-                    .child(
-                        div()
-                            .w(px(7.0))
-                            .h(px(7.0))
-                            .rounded_full()
-                            .flex_shrink_0()
-                            .bg(c(if is_prod {
-                                ACCENT_RED
-                            } else if connected {
-                                ACCENT_GREEN
-                            } else {
-                                TEXT_MUTED
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT_PRIMARY))
-                            .child(rsrc.name.clone()),
-                    )
-                    .when(rsrc.read_only, |d| {
-                        d.child(icon(IconName::Lock, 11.0).text_color(c(ACCENT_AMBER)))
-                    })
-                    .child(
-                        div()
-                            .px_1()
-                            .rounded_sm()
-                            .bg(c(ACCENT_RED_BG))
-                            .text_size(crate::theme::text_micro())
-                            .text_color(c(ACCENT_RED))
-                            .child(badge),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap_0p5()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("redis-src-edit-{rid}")))
-                                    .w(px(18.0))
-                                    .h(px(18.0))
-                                    .rounded_sm()
-                                    .hover(|s| s.bg(c(BG_ACTIVE)))
-                                    .tooltip(tip("编辑 Redis 连接"))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_edit_redis_connection_modal(
-                                            &rid_edit, window, cx,
-                                        );
-                                    }))
-                                    .child(
-                                        icon(IconName::Settings, 11.0)
-                                            .text_color(c(TEXT_SECONDARY)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("redis-src-del-{rid}")))
-                                    .w(px(18.0))
-                                    .h(px(18.0))
-                                    .rounded_sm()
-                                    .hover(|s| s.bg(c(ACCENT_RED_BG)))
-                                    .tooltip(tip("删除 Redis 连接"))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.overlay = Some(SqlOverlay::ConfirmDeleteSource {
-                                            source_id: rid_del.clone(),
-                                            source_name: rname_del.clone(),
-                                            is_redis: true,
-                                        });
-                                        cx.notify();
-                                    }))
-                                    .child(icon(IconName::Trash, 10.5).text_color(c(TEXT_MUTED))),
-                            ),
+            rows.push(self.render_source_tree_row(
+                SourceTreeRowSpec {
+                    id_prefix: "redis",
+                    source_id: &rid,
+                    leading: div().w(px(11.0)).flex_shrink_0().into_any_element(),
+                    icon_el: db_engine_icon_with_status(
+                        db_engine_icon(DbPreset::Redis, 15.0).into_any_element(),
+                        15.0,
+                        connected,
+                        is_prod.then_some(ACCENT_RED),
                     )
                     .into_any_element(),
-            );
+                    title: rsrc.name.clone(),
+                    read_only: rsrc.read_only,
+                    ssh_tag: None,
+                    badge_label: badge,
+                    badge_bg: ACCENT_RED_BG,
+                    badge_fg: ACCENT_RED,
+                    menu_target: SqlTreeMenuTarget::RedisSource {
+                        rid: rid.clone(),
+                        name: rsrc.name.clone(),
+                    },
+                },
+                cx.listener(move |this, _, window, cx| {
+                    this.open_redis_tab(rid_open.clone(), window, cx);
+                }),
+                cx,
+            ));
         }
-        rows
+    }
+
+    fn render_source_tree_row(
+        &self,
+        spec: SourceTreeRowSpec<'_>,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let group_name = SharedString::from(format!("{}-src-g-{}", spec.id_prefix, spec.source_id));
+        let row_id = SharedString::from(format!("{}-src-{}", spec.id_prefix, spec.source_id));
+        let more_id = SharedString::from(format!("{}-src-more-{}", spec.id_prefix, spec.source_id));
+        let target_ctx = spec.menu_target.clone();
+        let target_more = spec.menu_target;
+
+        div()
+            .id(row_id)
+            .group(group_name.clone())
+            .h(px(28.0))
+            .pl(px(6.0))
+            .pr_1p5()
+            .rounded(px(RADIUS_MD - 2.0))
+            .cursor_pointer()
+            .hover(|s| s.bg(c(BG_HOVER)))
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .on_click(on_click)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.tree_context_menu = Some(SqlTreeContextMenu {
+                        target: target_ctx.clone(),
+                        position: ev.position,
+                        submenu: None,
+                    });
+                    cx.notify();
+                }),
+            )
+            .child(spec.leading)
+            .child(spec.icon_el)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(crate::theme::text_caption())
+                    .line_height(crate::theme::lh_caption())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(TEXT_PRIMARY))
+                    .child(spec.title),
+            )
+            .when(spec.read_only, |d| {
+                d.child(icon(IconName::Lock, 11.0).text_color(c(ACCENT_AMBER)))
+            })
+            .when_some(spec.ssh_tag, |d, label| {
+                d.child(
+                    div()
+                        .px_1()
+                        .rounded_sm()
+                        .bg(c(ACCENT_BLUE_BG))
+                        .text_size(crate::theme::text_micro())
+                        .text_color(c(ACCENT_BLUE))
+                        .child(label),
+                )
+            })
+            .child(
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .px_1p5()
+                            .py(px(1.0))
+                            .rounded_sm()
+                            .bg(c(spec.badge_bg))
+                            .text_size(crate::theme::text_micro())
+                            .text_color(c(spec.badge_fg))
+                            .group_hover(group_name.clone(), |s| s.opacity(0.0))
+                            .child(spec.badge_label),
+                    )
+                    .child(
+                        icon_action_trigger(more_id, false)
+                            .absolute()
+                            .right_0()
+                            .w(px(22.0))
+                            .h(px(22.0))
+                            .opacity(0.0)
+                            .group_hover(group_name, |s| s.opacity(1.0))
+                            .tooltip(tip("实例操作（也可右键）"))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.tree_context_menu = Some(SqlTreeContextMenu {
+                                        target: target_more.clone(),
+                                        position: ev.position,
+                                        submenu: None,
+                                    });
+                                    cx.notify();
+                                }),
+                            )
+                            .child(icon(IconName::Ellipsis, 13.0)),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn push_table_rows(
@@ -855,15 +776,10 @@ impl SqlWorkbenchView {
             let sc_t = schema.to_owned();
             let tn_t = tbl.name.clone();
 
-            let sid_open = sid.to_owned();
-            let db_open = db_name.to_owned();
-            let sc_open = schema.to_owned();
-            let tn_open = tbl.name.clone();
-
-            let sid_ddl = sid.to_owned();
-            let db_ddl = db_name.to_owned();
-            let sc_ddl = schema.to_owned();
-            let tn_ddl = tbl.name.clone();
+            let sid_ctx = sid.to_owned();
+            let db_ctx = db_name.to_owned();
+            let sc_ctx = schema.to_owned();
+            let tn_ctx = tbl.name.clone();
 
             let icon_color = match tbl.kind {
                 DbTableKind::Table => SYN_STRING,
@@ -876,16 +792,17 @@ impl SqlWorkbenchView {
                         "sql-tbl-{sid}-{db_name}-{schema}-{}",
                         tbl.name
                     )))
-                    .h(px(23.0))
+                    .h(px(24.0))
                     .pl(px(indent))
-                    .pr_1p5()
-                    .rounded_sm()
+                    .pr_2()
+                    .rounded(px(RADIUS_MD - 2.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(c(BG_HOVER)))
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
+                    .gap_1p5()
+                    .text_size(crate::theme::text_caption())
+                    .line_height(crate::theme::lh_caption())
                     .text_color(c(TEXT_PRIMARY))
                     .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                         if ev.click_count() >= 2 {
@@ -908,6 +825,23 @@ impl SqlWorkbenchView {
                             );
                         }
                     }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.tree_context_menu = Some(SqlTreeContextMenu {
+                                target: SqlTreeMenuTarget::Table {
+                                    sid: sid_ctx.clone(),
+                                    db_name: db_ctx.clone(),
+                                    schema: sc_ctx.clone(),
+                                    table_name: tn_ctx.clone(),
+                                },
+                                position: ev.position,
+                                submenu: None,
+                            });
+                            cx.notify();
+                        }),
+                    )
                     .child(
                         icon(
                             if t_expanded {
@@ -925,68 +859,6 @@ impl SqlWorkbenchView {
                     } else {
                         tbl.name.clone()
                     }))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap_0p5()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!(
-                                        "sql-tbl-data-{sid}-{db_name}-{schema}-{}",
-                                        tbl.name
-                                    )))
-                                    .px_1()
-                                    .h(px(17.0))
-                                    .rounded_sm()
-                                    .hover(|s| s.bg(c(BG_ACTIVE)))
-                                    .tooltip(tip("查看表数据（也可双击表名）"))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(crate::theme::text_micro())
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_table_data_tab(
-                                            sid_open.clone(),
-                                            db_open.clone(),
-                                            sc_open.clone(),
-                                            tn_open.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    }))
-                                    .child("数据"),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!(
-                                        "sql-tbl-ddl-{sid}-{db_name}-{schema}-{}",
-                                        tbl.name
-                                    )))
-                                    .px_1()
-                                    .h(px(17.0))
-                                    .rounded_sm()
-                                    .hover(|s| s.bg(c(BG_ACTIVE)))
-                                    .tooltip(tip("查看建表 DDL"))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(crate::theme::text_micro())
-                                    .text_color(c(TEXT_MUTED))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_table_ddl_tab(
-                                            sid_ddl.clone(),
-                                            db_ddl.clone(),
-                                            sc_ddl.clone(),
-                                            tn_ddl.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    }))
-                                    .child("DDL"),
-                            ),
-                    )
                     .into_any_element(),
             );
 
@@ -1041,9 +913,18 @@ impl SqlWorkbenchView {
             }
         }
     }
+}
 
-    // -------------------------------------------------------------------------
-    // Main Stage: Tab Bar + Active Console / Table Data / DDL View
-    // -------------------------------------------------------------------------
-
+struct SourceTreeRowSpec<'a> {
+    id_prefix: &'static str,
+    source_id: &'a str,
+    leading: AnyElement,
+    icon_el: AnyElement,
+    title: String,
+    read_only: bool,
+    ssh_tag: Option<&'static str>,
+    badge_label: &'static str,
+    badge_bg: u32,
+    badge_fg: u32,
+    menu_target: SqlTreeMenuTarget,
 }

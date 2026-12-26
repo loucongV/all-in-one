@@ -9,9 +9,10 @@ impl HostsView {
         height: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut content = column().gap_3().flex_shrink_0();
+        let mut content = column().w_full().gap_3().flex_shrink_0();
         let heading;
-        let mut submit = action_button("submit-host");
+        let submit;
+        let mut footer_left: Option<Div> = None;
         match dialog {
             Dialog::Edit(editor) => {
                 heading = if self.hosts.iter().any(|h| h.id == editor.host.id) {
@@ -20,8 +21,8 @@ impl HostsView {
                     "新建主机"
                 };
                 content = content.child(self.editor_view(editor, height, cx));
-                submit = submit
-                    .primary()
+                footer_left = Some(self.editor_probe_bar(editor, cx));
+                submit = primary_button("submit-host")
                     .label("保存并连接")
                     .on_click(cx.listener(|this, _, w, cx| this.save_editor(true, w, cx)));
             }
@@ -34,8 +35,7 @@ impl HostsView {
                 content = content
                     .child(title("分组名称"))
                     .child(form_input(name, false));
-                submit = submit
-                    .primary()
+                submit = primary_button("submit-host")
                     .label(if original.is_some() {
                         "保存"
                     } else {
@@ -49,7 +49,7 @@ impl HostsView {
                 content = content.child(title(name.clone())).child(muted(format!(
                     "组内 {count} 台主机将移至「未分组」，已有连接保持不变。"
                 )));
-                submit = submit
+                submit = action_button("submit-host")
                     .danger()
                     .label("解散分组")
                     .on_click(cx.listener(|this, _, _, cx| this.save_group(cx)));
@@ -65,29 +65,39 @@ impl HostsView {
                             "将移除主机资料和已保存的凭据。现有终端会话会继续运行。",
                         ));
                 }
-                submit = submit
+                submit = action_button("submit-host")
                     .danger()
                     .label("删除主机")
                     .on_click(cx.listener(move |this, _, _, cx| this.delete(id, cx)));
             }
         }
         let actions = row()
-            .justify_end()
+            .w_full()
+            .justify_between()
+            .gap_3()
             .child(
-                action_button("cancel-host")
-                    .label("取消")
-                    .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when_some(footer_left, |d, left| d.child(left)),
             )
-            .when(matches!(dialog, Dialog::Edit(_)), |d| {
-                d.child(
-                    action_button("save-host")
-                        .secondary()
-                        .label("保存")
-                        .on_click(cx.listener(|this, _, w, cx| this.save_editor(false, w, cx))),
-                )
-            })
-            .child(submit);
+            .child(
+                row()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .child(
+                        compact_ghost_button("cancel-host")
+                            .h(px(30.))
+                            .label("取消")
+                            .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
+                    )
+                    .child(submit),
+            );
         modal_backdrop("hosts-dialog-backdrop")
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.dismiss(cx)),
+            )
             .child(
                 column()
                     .w(px((width - 40.).min(match dialog {
@@ -96,11 +106,13 @@ impl HostsView {
                         Dialog::Group(_) => ModalSize::Sm.width_px(),
                     })))
                     .max_h(px(height - 106.))
-                    .rounded_lg()
+                    .rounded(px(RADIUS_LG))
                     .border_1()
-                    .border_color(c(BORDER_STRONG))
-                    .bg(c(BG_PANEL))
+                    .border_color(c(BORDER_FLOAT))
+                    .bg(c(BG_FLOAT))
                     .shadow(modal_shadow())
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         row()
                             .flex_shrink_0()
@@ -109,7 +121,11 @@ impl HostsView {
                             .px_5()
                             .border_b_1()
                             .border_color(c(BORDER_SUBTLE))
-                            .child(title(heading).text_size(crate::theme::text_ui()).line_height(crate::theme::lh_ui()))
+                            .child(
+                                title(heading)
+                                    .text_size(crate::theme::text_ui())
+                                    .line_height(crate::theme::lh_ui()),
+                            )
                             .child(
                                 tool("close-editor", IconName::X, "关闭")
                                     .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
@@ -118,11 +134,10 @@ impl HostsView {
                     .child(
                         div()
                             .id("ssh-form-scroll")
+                            .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .py_4()
-                            .px_5()
-                            .child(content),
+                            .child(div().w_full().py_4().px_5().child(content)),
                     )
                     .when_some(self.error.clone(), |d, msg| {
                         d.child(div().px_5().pb_2().text_color(c(ACCENT_AMBER)).child(msg))

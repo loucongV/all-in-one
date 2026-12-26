@@ -1,6 +1,7 @@
 //! Profiles are safe to persist. A secret only crosses the OS keyring / askpass boundary.
 mod config;
 mod credentials;
+pub mod metrics;
 mod once;
 pub mod sftp;
 #[cfg(target_os = "linux")]

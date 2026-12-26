@@ -4,6 +4,7 @@ pub(crate) use choices::InteractiveChoicePrompt;
 #[cfg(test)]
 pub(super) use choices::parse_interactive_choices;
 
+use aio_agent::AgentKind;
 use aio_workbench::{NoticeLevel, TimelineItem, is_image_path};
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ObjectFit,
@@ -17,9 +18,9 @@ use super::tools::human_tool_action;
 use super::{plain_text_to_html, single_line_preview};
 use crate::app_view::{AioApp, CachedTimelineTextView};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL,
-    BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    action_button, c, icon, tip,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE,
+    IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TypographyExt as _, action_button, c, icon,
+    tip,
 };
 
 /// Lightweight descriptor for one virtualized row inside `gpui::list`.
@@ -31,20 +32,76 @@ pub(crate) enum TimelineBlock {
         block_start: usize,
         block_end: usize,
         collapsed_len: usize,
+        speaker_header: Option<AgentKind>,
     },
     SingleItem {
         idx: usize,
         allow_interactive_choices: bool,
         is_streaming: bool,
+        speaker_header: Option<AgentKind>,
     },
+}
+
+fn resolve_initial_turn_agent<T: AsRef<TimelineItem>>(
+    timeline: &[T],
+    fallback: AgentKind,
+) -> AgentKind {
+    for item in timeline {
+        match item.as_ref() {
+            TimelineItem::AgentSwitched { from, .. } => return *from,
+            TimelineItem::AssistantMessage {
+                agent_kind: Some(kind),
+                ..
+            } => return *kind,
+            _ => {}
+        }
+    }
+    fallback
+}
+
+fn peek_turn_agent<T: AsRef<TimelineItem>>(
+    timeline: &[T],
+    from_idx: usize,
+    current_agent: AgentKind,
+) -> AgentKind {
+    for item in &timeline[from_idx..] {
+        match item.as_ref() {
+            TimelineItem::UserMessage { .. } | TimelineItem::AgentSwitched { .. } => break,
+            TimelineItem::AssistantMessage {
+                agent_kind: Some(kind),
+                ..
+            } => return *kind,
+            _ => {}
+        }
+    }
+    current_agent
+}
+
+pub(super) fn render_agent_speaker_header(kind: AgentKind) -> gpui::Div {
+    div()
+        .px_1()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .child(crate::theme::agent_icon(kind, 14.0))
+        .child(
+            div()
+                .typo_caption()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(c(TEXT_SECONDARY))
+                .child(kind.name()),
+        )
 }
 
 pub(super) fn build_timeline_blocks<T: AsRef<TimelineItem>>(
     timeline: &[T],
     is_running: bool,
+    fallback_agent: AgentKind,
 ) -> Vec<TimelineBlock> {
     let last_idx = timeline.len().checked_sub(1);
     let mut blocks = Vec::with_capacity(timeline.len());
+    let mut current_agent = resolve_initial_turn_agent(timeline, fallback_agent);
+    let mut turn_header_shown = false;
     let mut i = 0;
     while i < timeline.len() {
         if matches!(
@@ -61,16 +118,47 @@ pub(super) fn build_timeline_blocks<T: AsRef<TimelineItem>>(
                 i += 1;
             }
             let collapsed_len = collapsible_activity_prefix_len(&timeline[block_start..i]);
+            let speaker_header = if !turn_header_shown {
+                turn_header_shown = true;
+                Some(peek_turn_agent(timeline, i, current_agent))
+            } else {
+                None
+            };
             blocks.push(TimelineBlock::ActivityRun {
                 block_start,
                 block_end: i,
                 collapsed_len,
+                speaker_header,
             });
         } else {
+            let speaker_header = match timeline[i].as_ref() {
+                TimelineItem::UserMessage { .. } => {
+                    turn_header_shown = false;
+                    None
+                }
+                TimelineItem::AgentSwitched { to, .. } => {
+                    current_agent = *to;
+                    turn_header_shown = false;
+                    None
+                }
+                TimelineItem::AssistantMessage { agent_kind, .. } => {
+                    if let Some(kind) = *agent_kind {
+                        current_agent = kind;
+                    }
+                    if !turn_header_shown {
+                        turn_header_shown = true;
+                        (*agent_kind).or(Some(current_agent))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
             blocks.push(TimelineBlock::SingleItem {
                 idx: i,
                 allow_interactive_choices: !is_running && last_idx == Some(i),
                 is_streaming: is_running && last_idx == Some(i),
+                speaker_header,
             });
             i += 1;
         }
@@ -102,6 +190,7 @@ pub(crate) struct TimelineBlockContext<'a> {
     pub slot: TimelineSlot,
     pub block_ix: usize,
     pub session_id: &'a str,
+    pub timeline_revision: u64,
     pub cwd: &'a str,
     pub env: &'a aio_platform::ExecutionEnv,
 }
@@ -111,7 +200,8 @@ impl AioApp {
     /// can check `is_parsing()` via `set_item_measurement_readiness`, keeping off-screen `> 4KB`
     /// replies provisional until background parsing completes instead of caching a 0px height.
     /// Compares `raw_key_text` against the cached text before invoking `build_rendered`, avoiding
-    /// per-frame HTML/Markdown string allocations on cache hits.
+    /// per-frame HTML/Markdown string allocations on cache hits. Supports multiple cached views
+    /// within a single `block_ix` (e.g. multiple expanded `Thought` items inside an `ActivityRun`).
     pub(super) fn cached_timeline_text_view(
         &self,
         rctx: TimelineBlockContext<'_>,
@@ -121,26 +211,58 @@ impl AioApp {
         build_rendered: impl FnOnce() -> String,
         cx: &mut Context<Self>,
     ) -> Entity<TextViewState> {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash as _, Hasher as _};
+
         let slot = rctx.slot;
         let block_ix = rctx.block_ix;
-        {
+        let text_len = raw_text.len();
+        let text_ptr = raw_text.as_ptr() as usize;
+        let rev = rctx.timeline_revision;
+        let hash_text = |s: &str| {
+            let mut h = DefaultHasher::new();
+            s.hash(&mut h);
+            h.finish()
+        };
+
+        let update_existing = {
             let mut map = self.timeline_text_views_for(slot).borrow_mut();
-            if let Some(entry) = map.get_mut(&block_ix)
-                && entry.key == key
+            if let Some(entries) = map.get_mut(&block_ix)
+                && let Some(entry) = entries.iter_mut().find(|e| e.key == key)
             {
-                if entry.text != raw_text {
-                    let rendered = build_rendered();
-                    entry.state.update(cx, |state, cx| {
-                        state.set_text(&rendered, cx);
-                    });
-                    entry.was_parsing.set(entry.state.read(cx).is_parsing());
-                    entry.text.clear();
-                    entry.text.push_str(raw_text);
+                // O(1) fast path: unchanged immutable snapshot buffer skips hashing & full compare.
+                if entry.text_len == text_len
+                    && entry.text_ptr == text_ptr
+                    && entry.timeline_revision == rev
+                {
+                    return entry.state.clone();
                 }
-                return entry.state.clone();
+                let next_hash = hash_text(raw_text);
+                if entry.text_len == text_len && entry.text_hash == next_hash {
+                    entry.text_ptr = text_ptr;
+                    entry.timeline_revision = rev;
+                    return entry.state.clone();
+                }
+                entry.text_len = text_len;
+                entry.text_ptr = text_ptr;
+                entry.timeline_revision = rev;
+                entry.text_hash = next_hash;
+                Some((entry.state.clone(), std::rc::Rc::clone(&entry.was_parsing)))
+            } else {
+                None
             }
+        };
+        if let Some((state, was_parsing)) = update_existing {
+            // RefCell borrow is dropped before `state.update` so re-entrant observers cannot panic.
+            let rendered = build_rendered();
+            state.update(cx, |s, cx| {
+                s.set_text(&rendered, cx);
+            });
+            was_parsing.set(state.read(cx).is_parsing());
+            return state;
         }
 
+        let text_hash = hash_text(raw_text);
         let rendered = build_rendered();
         let state = cx.new(move |cx| {
             if is_markdown {
@@ -158,7 +280,9 @@ impl AioApp {
                     .timeline_text_views_for(slot)
                     .borrow()
                     .get(&block_ix)
-                    .is_some_and(|e| e.state.entity_id() == tv.entity_id());
+                    .is_some_and(|entries| {
+                        entries.iter().any(|e| e.state.entity_id() == tv.entity_id())
+                    });
                 let list_state = this.timeline_list_state_for(slot);
                 if matches_slot && block_ix < list_state.item_count() {
                     list_state.remeasure_items(block_ix..block_ix + 1);
@@ -166,19 +290,39 @@ impl AioApp {
                 }
             }
         });
-        self.timeline_text_views_for(slot).borrow_mut().insert(
-            block_ix,
-            CachedTimelineTextView {
-                key,
-                text: raw_text.to_owned(),
-                state: state.clone(),
-                was_parsing,
-                _obs: obs,
-            },
-        );
+        let entry = CachedTimelineTextView {
+            key,
+            text_len,
+            text_ptr,
+            timeline_revision: rev,
+            text_hash,
+            state: state.clone(),
+            was_parsing,
+            _obs: obs,
+        };
+        let mut map = self.timeline_text_views_for(slot).borrow_mut();
+        // Bound cached blocks in long scrolling sessions by evicting the block farthest from `block_ix`.
+        if map.len() >= 96
+            && !map.contains_key(&block_ix)
+            && let Some(&evict_ix) = map.keys().max_by_key(|&&k| k.abs_diff(block_ix))
+        {
+            map.remove(&evict_ix);
+        }
+        let bucket = map.entry(block_ix).or_default();
+        if let Some(existing) = bucket.iter_mut().find(|e| e.key == entry.key) {
+            *existing = entry;
+        } else {
+            // Evict only the single oldest entry rather than wiping the whole bucket,
+            // preventing entity thrashing when many thoughts are expanded in one ActivityRun.
+            if bucket.len() >= 64 {
+                bucket.remove(0);
+            }
+            bucket.push(entry);
+        }
         state
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_timeline_item(
         &self,
         rctx: TimelineBlockContext<'_>,
@@ -186,6 +330,7 @@ impl AioApp {
         item: &TimelineItem,
         allow_interactive_choices: bool,
         is_streaming: bool,
+        speaker_header: Option<AgentKind>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let slot = rctx.slot;
@@ -208,18 +353,11 @@ impl AioApp {
                         .max_w(gpui::rems(42.0))
                         .px_4()
                         .py_2p5()
-                        .rounded_2xl()
-                        .bg(if crate::theme::is_light_theme() {
-                            c(BG_HOVER)
-                        } else {
-                            c(BG_CARD)
-                        })
+                        .rounded(px(crate::theme::RADIUS_LG))
+                        .bg(c(crate::theme::BG_CHAT_USER))
                         .border_1()
-                        .border_color(if crate::theme::is_light_theme() {
-                            c(BG_HOVER)
-                        } else {
-                            c(BORDER_SUBTLE)
-                        })
+                        .border_color(c(BORDER_SUBTLE))
+                        .shadow(crate::ui::tactile_shadow())
                         .flex()
                         .flex_col()
                         .gap_2()
@@ -305,7 +443,7 @@ impl AioApp {
                                             .items_center()
                                             .justify_center()
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.open_image_preview(click_p.clone(), cx);
+                                                this.open_image_preview_for(slot, click_p.clone(), cx);
                                             }))
                                             .child(
                                                 img(img_src)
@@ -388,6 +526,14 @@ impl AioApp {
                             ),
                     )
                     .when(expanded, |d| {
+                        let tv_state = self.cached_timeline_text_view(
+                            rctx,
+                            format!("thought-body-{session_id}-{idx}"),
+                            false,
+                            text,
+                            || plain_text_to_html(text),
+                            cx,
+                        );
                         d.child(
                             div()
                                 .ml_1p5()
@@ -395,32 +541,21 @@ impl AioApp {
                                 .py_1()
                                 .border_l_2()
                                 .border_color(c(BORDER_STRONG))
-                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
+                                .text_size(crate::theme::text_caption())
+                                .line_height(crate::theme::lh_caption())
                                 .text_color(c(TEXT_SECONDARY))
-                                .child(
-                                    TextView::html(
-                                        SharedString::from(format!(
-                                            "thought-body-{session_id}-{idx}"
-                                        )),
-                                        plain_text_to_html(text),
-                                    )
-                                    .selectable(true),
-                                ),
+                                .child(TextView::new(&tv_state).selectable(true)),
                         )
                     })
                     .into_any_element()
             }
 
-            TimelineItem::AssistantMessage {
-                id,
-                text,
-                agent_kind,
-            } => self.render_assistant_message(
+            TimelineItem::AssistantMessage { id, text, .. } => self.render_assistant_message(
                 rctx,
                 idx,
                 id,
                 text,
-                *agent_kind,
+                speaker_header,
                 allow_interactive_choices,
                 is_streaming,
                 cx,
@@ -436,9 +571,10 @@ impl AioApp {
                 resolved_option,
             } => {
                 let req_id = request.request_id.clone();
+                let is_pending = resolved_option.is_none();
                 let header_title = single_line_preview(
                     &format!(
-                        "等待审批 · {} {}",
+                        "{} {}",
                         request.tool_call.name,
                         request.tool_call.title.as_deref().unwrap_or_default()
                     ),
@@ -448,18 +584,20 @@ impl AioApp {
                     .w_full()
                     .min_w_0()
                     .overflow_hidden()
-                    .p_3()
-                    .rounded_lg()
-                    .bg(c(BG_CARD))
+                    .px_4()
+                    .py_3()
+                    .rounded(px(crate::theme::RADIUS_LG))
+                    .bg(c(crate::theme::BG_FLOAT))
                     .border_1()
-                    .border_color(if resolved_option.is_some() {
-                        c(BORDER_SUBTLE)
+                    .border_color(if is_pending {
+                        c(crate::theme::BORDER_FLOAT)
                     } else {
-                        c(ACCENT_AMBER)
+                        c(BORDER_SUBTLE)
                     })
+                    .shadow(crate::ui::popover_shadow())
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap_2p5()
                     .child(
                         div()
                             .w_full()
@@ -467,59 +605,104 @@ impl AioApp {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap_2()
+                            .gap_3()
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .truncate()
-                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(c(ACCENT_AMBER))
-                                    .child(header_title),
+                                    .flex()
+                                    .items_center()
+                                    .gap_2p5()
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .size(px(8.0))
+                                            .rounded_full()
+                                            .bg(c(if is_pending {
+                                                ACCENT_AMBER
+                                            } else {
+                                                ACCENT_GREEN
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(1.0))
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(crate::theme::text_ui())
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(c(TEXT_PRIMARY))
+                                                    .child(if is_pending {
+                                                        "等待操作审批"
+                                                    } else {
+                                                        "审批已处理"
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .font_family("JetBrains Mono")
+                                                    .text_size(crate::theme::text_caption())
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .child(header_title),
+                                            ),
+                                    ),
                             )
                             .when_some(resolved_option.clone(), |d, chosen| {
                                 d.child(
                                     div()
                                         .flex_shrink_0()
-                                        .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
+                                        .px_2p5()
+                                        .py(px(2.0))
+                                        .rounded_full()
+                                        .bg(c(crate::theme::ACCENT_GREEN_BG))
+                                        .text_size(crate::theme::text_caption())
                                         .text_color(c(ACCENT_GREEN))
-                                        .child(format!("已处理: {chosen}")),
+                                        .child(format!("已选择 · {chosen}")),
                                 )
                             }),
                     )
                     .when_some(request.tool_call.raw_input.as_ref(), |d, inp| {
                         let summary = serde_json::to_string_pretty(inp).unwrap_or_default();
+                        let tv_state = self.cached_timeline_text_view(
+                            rctx,
+                            format!("perm-input-body-{session_id}-{idx}"),
+                            false,
+                            &summary,
+                            || plain_text_to_html(&summary),
+                            cx,
+                        );
                         d.child(
                             div()
                                 .id(SharedString::from(format!("perm-input-{idx}")))
                                 .w_full()
                                 .min_w_0()
-                                .max_h(px(260.0))
+                                .max_h(px(220.0))
                                 .overflow_y_scroll()
-                                .p_2()
-                                .rounded_md()
-                                .bg(c(BG_CANVAS))
+                                .px_3()
+                                .py_2()
+                                .rounded(px(crate::theme::RADIUS_MD))
+                                .bg(c(crate::theme::EDITOR_BG))
                                 .border_1()
                                 .border_color(c(BORDER_SUBTLE))
-                                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
+                                .font_family("JetBrains Mono")
+                                .text_size(crate::theme::text_caption())
+                                .line_height(crate::theme::lh_caption())
                                 .text_color(c(TEXT_SECONDARY))
-                                .child(
-                                    TextView::html(
-                                        SharedString::from(format!(
-                                            "perm-input-body-{session_id}-{idx}"
-                                        )),
-                                        plain_text_to_html(&summary),
-                                    )
-                                    .selectable(true),
-                                ),
+                                .child(TextView::new(&tv_state).selectable(true)),
                         )
                     })
-                    .when(resolved_option.is_none(), |d| {
+                    .when(is_pending, |d| {
                         d.child(
                             div()
                                 .flex()
                                 .items_center()
+                                .justify_end()
                                 .gap_2()
                                 .flex_wrap()
                                 .children(request.options.iter().map(|opt| {
@@ -531,12 +714,13 @@ impl AioApp {
                                         .is_some_and(|k| k.contains("reject"))
                                         || opt.option_id.contains("deny");
                                     let button = action_button(SharedString::from(format!(
-                                        "perm-{idx}-{}", opt.option_id
+                                        "perm-{idx}-{}",
+                                        opt.option_id
                                     )));
                                     let button = if is_deny {
                                         button.danger()
                                     } else {
-                                        button.success()
+                                        button.primary()
                                     };
                                     let perm_sid = session_id.to_owned();
                                     button
@@ -558,14 +742,38 @@ impl AioApp {
             }
 
             TimelineItem::SystemNotice { level, message } => {
+                let tv_state = self.cached_timeline_text_view(
+                    rctx,
+                    format!("notice-{session_id}-{idx}"),
+                    false,
+                    message,
+                    || plain_text_to_html(message),
+                    cx,
+                );
+                if matches!(level, NoticeLevel::Info) {
+                    return div()
+                        .w_full()
+                        .py_1()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .max_w_full()
+                                .min_w_0()
+                                .px_3p5()
+                                .py_1()
+                                .rounded_full()
+                                .bg(c(crate::theme::BG_INPUT))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .text_size(crate::theme::text_caption())
+                                .line_height(crate::theme::lh_caption())
+                                .text_color(c(TEXT_MUTED))
+                                .child(TextView::new(&tv_state).selectable(true)),
+                        )
+                        .into_any_element();
+                }
                 let (bg, border, icon_name, icon_color, text_color) = match level {
-                    NoticeLevel::Info => (
-                        c(BG_PANEL),
-                        c(BORDER_SUBTLE),
-                        IconName::Info,
-                        c(ACCENT_BLUE),
-                        c(TEXT_SECONDARY),
-                    ),
                     NoticeLevel::Warning => (
                         c(crate::theme::ACCENT_AMBER_BG),
                         c(crate::theme::ACCENT_AMBER_BORDER),
@@ -580,6 +788,7 @@ impl AioApp {
                         c(ACCENT_RED),
                         c(TEXT_PRIMARY),
                     ),
+                    NoticeLevel::Info => unreachable!(),
                 };
                 div()
                     .w_full()
@@ -590,8 +799,8 @@ impl AioApp {
                             .max_w_full()
                             .min_w_0()
                             .px_3()
-                            .py_1p5()
-                            .rounded_lg()
+                            .py_2()
+                            .rounded(px(crate::theme::RADIUS_MD))
                             .bg(bg)
                             .border_1()
                             .border_color(border)
@@ -606,17 +815,10 @@ impl AioApp {
                             .child(
                                 div()
                                     .min_w_0()
-                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
+                                    .text_size(crate::theme::text_caption())
+                                    .line_height(crate::theme::lh_caption())
                                     .text_color(text_color)
-                                    .child(
-                                        TextView::html(
-                                            SharedString::from(format!(
-                                                "notice-{session_id}-{idx}"
-                                            )),
-                                            plain_text_to_html(message),
-                                        )
-                                        .selectable(true),
-                                    ),
+                                    .child(TextView::new(&tv_state).selectable(true)),
                             ),
                     )
                     .into_any_element()
@@ -685,6 +887,7 @@ impl AioApp {
                 block_start,
                 block_end,
                 collapsed_len,
+                speaker_header,
             } => {
                 let slice = &timeline[*block_start..*block_end];
                 let mut rows: Vec<AnyElement> = Vec::new();
@@ -712,6 +915,7 @@ impl AioApp {
                             item.as_ref(),
                             false,
                             false,
+                            None,
                             cx,
                         )
                         .into_any_element(),
@@ -721,14 +925,18 @@ impl AioApp {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap_0p5()
-                    .children(rows)
+                    .gap_2()
+                    .when_some(*speaker_header, |col, kind| {
+                        col.child(render_agent_speaker_header(kind))
+                    })
+                    .child(div().w_full().flex().flex_col().gap_0p5().children(rows))
                     .into_any_element()
             }
             TimelineBlock::SingleItem {
                 idx,
                 allow_interactive_choices,
                 is_streaming,
+                speaker_header,
             } => self
                 .render_timeline_item(
                     rctx,
@@ -736,6 +944,7 @@ impl AioApp {
                     timeline[*idx].as_ref(),
                     *allow_interactive_choices,
                     *is_streaming,
+                    *speaker_header,
                     cx,
                 )
                 .into_any_element(),
@@ -760,16 +969,22 @@ impl AioApp {
             .w_full()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_1p5()
             .child(
                 div()
                     .id(SharedString::from(group_key))
-                    .h(px(28.0))
+                    .h(px(30.0))
                     .overflow_hidden()
-                    .px_2()
+                    .px_2p5()
                     .rounded(px(crate::theme::RADIUS_MD))
+                    .bg(c(crate::theme::BG_INPUT))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
                     .cursor_pointer()
-                    .hover(|s| s.bg(c(BG_HOVER)))
+                    .hover(|s| {
+                        s.bg(c(crate::theme::BG_CONTROL_HOVER))
+                            .border_color(c(BORDER_STRONG))
+                    })
                     .flex()
                     .items_center()
                     .justify_between()
@@ -793,8 +1008,8 @@ impl AioApp {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .w(px(6.0))
-                                    .h(px(6.0))
+                                    .w(px(7.0))
+                                    .h(px(7.0))
                                     .rounded_full()
                                     .bg(c(if has_failure {
                                         ACCENT_AMBER
@@ -806,8 +1021,8 @@ impl AioApp {
                                 div()
                                     .flex_shrink_0()
                                     .text_size(crate::theme::text_caption())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_SECONDARY))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
                                     .child(heading),
                             )
                             .child(
@@ -815,6 +1030,7 @@ impl AioApp {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
+                                    .font_family("JetBrains Mono")
                                     .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .child(summary),
@@ -845,13 +1061,14 @@ impl AioApp {
             .when(expanded, |d| {
                 d.child(
                     div()
-                        .ml_2()
-                        .pl_2p5()
+                        .ml_3()
+                        .pl_3p5()
+                        .py_0p5()
                         .border_l_1()
-                        .border_color(c(BORDER_SUBTLE))
+                        .border_color(c(BORDER_STRONG))
                         .flex()
                         .flex_col()
-                        .gap_0p5()
+                        .gap_1()
                         .children(items.iter().enumerate().map(|(offset, item)| {
                             self.render_timeline_item(
                                 rctx,
@@ -859,6 +1076,7 @@ impl AioApp {
                                 item.as_ref(),
                                 false,
                                 false,
+                                None,
                                 cx,
                             )
                                 .into_any_element()
@@ -889,16 +1107,17 @@ fn looks_like_has_image_ext(markdown: &str) -> bool {
     })
 }
 
-pub(super) fn extract_existing_image_paths(
+/// Extracts candidate inline image paths (`(display_path, host_path)`) from Markdown text
+/// without touching the filesystem (existence checks run asynchronously off the UI thread).
+pub(super) fn extract_candidate_image_paths(
     markdown: &str,
     cwd: &str,
     env: &aio_platform::ExecutionEnv,
-    exists_cache: &std::cell::RefCell<std::collections::HashMap<String, bool>>,
-) -> Vec<String> {
+) -> Vec<(String, std::path::PathBuf)> {
     if !looks_like_has_image_ext(markdown) {
         return Vec::new();
     }
-    let mut found = Vec::new();
+    let mut found: Vec<(String, std::path::PathBuf)> = Vec::new();
     for token in markdown.split_whitespace() {
         // Also unwrap Markdown image/link syntax like `![alt](/path/to/img.png)` or `[img](file:///...)`.
         let inner = token
@@ -918,23 +1137,9 @@ pub(super) fn extract_existing_image_paths(
         } else {
             format!("{}/{}", cwd.trim_end_matches('/'), candidate)
         };
-        let host_path = env.to_host_path(&full);
-        let cache_key = host_path.to_string_lossy().into_owned();
-        let exists = {
-            let mut cache = exists_cache.borrow_mut();
-            if let Some(&cached) = cache.get(&cache_key) {
-                cached
-            } else {
-                if cache.len() >= 512 {
-                    cache.clear();
-                }
-                let ok = host_path.exists();
-                cache.insert(cache_key, ok);
-                ok
-            }
-        };
-        if exists && !found.contains(&full) {
-            found.push(full);
+        if !found.iter().any(|(existing, _)| existing == &full) {
+            let host_path = env.to_host_path(&full);
+            found.push((full, host_path));
         }
     }
     found

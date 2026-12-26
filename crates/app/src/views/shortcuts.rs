@@ -342,6 +342,12 @@ pub const SHORTCUT_CATALOG: &[ShortcutEntry] = &[
     },
     ShortcutEntry {
         category: ShortcutCategory::Terminal,
+        title: "引用终端输出到 AI 对话",
+        description: "将选中的终端输出（或最近输出）引用到 AI 对话分屏，不占用终端 Ctrl+L 清屏",
+        keys: &["Ctrl+Shift+L"],
+    },
+    ShortcutEntry {
+        category: ShortcutCategory::Terminal,
         title: "搜索终端输出",
         description: "在当前终端滚动缓冲区内检索关键字",
         keys: &["Ctrl+Shift+F"],

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use aio_db::ide_core::IpcPath;
-use aio_db::ide_db::{DataSource, DbColor, DbSsh, DbSshAuth};
+use aio_db::ide_db::{DataSource, DbColor};
 use aio_db::{
     ConnectionType, DbPreset, RedisDeployMode, RedisSource, map_aio_host_to_ssh,
 };
@@ -12,10 +12,24 @@ use uuid::Uuid;
 
 use super::{
     BuiltConnectionForm, BuiltRedisForm, ConnectionFormState, SqlOverlay, SqlWorkbenchView,
-    SshTunnelMode, append_tags, expand_tilde,
+    append_tags, expand_tilde,
 };
 
 impl SqlWorkbenchView {
+    pub fn open_new_connection_modal_with_type(
+        &mut self,
+        preset: DbPreset,
+        conn_type: ConnectionType,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_new_connection_modal(preset, window, cx);
+        if let Some(SqlOverlay::ConnectionForm(f)) = &mut self.overlay {
+            f.connection_type = conn_type;
+        }
+        cx.notify();
+    }
+
     pub fn open_new_connection_modal(
         &mut self,
         preset: DbPreset,
@@ -70,9 +84,7 @@ impl SqlWorkbenchView {
         self.form_inputs
             .tag_input
             .update(cx, |s, cx| s.set_value("", window, cx));
-        self.form_inputs.reset_ssh(window, cx);
 
-        let default_aio_host = self.aio_hosts.first().map(|h| h.id);
         self.overlay = Some(SqlOverlay::ConnectionForm(ConnectionFormState {
             editing_id: None,
             editing_is_redis: false,
@@ -83,10 +95,6 @@ impl SqlWorkbenchView {
             has_saved_password: false,
             forget_password: false,
             tags: Vec::new(),
-            ssh_mode: SshTunnelMode::Disabled,
-            selected_aio_host_id: default_aio_host,
-            ssh_auth: DbSshAuth::KeyPair,
-            ssh_save_secret: false,
             testing: false,
             test_feedback: None,
         }));
@@ -107,7 +115,6 @@ impl SqlWorkbenchView {
         };
         self.refresh_aio_hosts();
         let preset = DbPreset::from_source(&src).unwrap_or(DbPreset::Mysql);
-        let linked_host = self.store.ssh_host_links.get(&src.id).copied();
         let has_saved_pw = self.has_saved_password(&src.id);
         let tags = self.tags_for_sql_source(&src.id);
         let conn_type = if src.url_only {
@@ -187,42 +194,6 @@ impl SqlWorkbenchView {
             s.set_value(f, window, cx);
         });
 
-        let (ssh_mode, selected_aio_host_id, ssh_auth, ssh_save_secret) =
-            if let Some(host_id) = linked_host {
-                self.form_inputs.reset_ssh(window, cx);
-                (
-                    SshTunnelMode::AioHost,
-                    Some(host_id),
-                    DbSshAuth::KeyPair,
-                    false,
-                )
-            } else if let Some(ssh) = &src.ssh
-                && ssh.enabled
-            {
-                self.form_inputs.set_ssh(
-                    ssh.host.clone(),
-                    ssh.port.unwrap_or(22).to_string(),
-                    ssh.user.clone(),
-                    ssh.key_file.clone(),
-                    window,
-                    cx,
-                );
-                (
-                    SshTunnelMode::Custom,
-                    self.aio_hosts.first().map(|h| h.id),
-                    ssh.auth,
-                    ssh.save_secret,
-                )
-            } else {
-                self.form_inputs.reset_ssh(window, cx);
-                (
-                    SshTunnelMode::Disabled,
-                    self.aio_hosts.first().map(|h| h.id),
-                    DbSshAuth::KeyPair,
-                    false,
-                )
-            };
-
         self.overlay = Some(SqlOverlay::ConnectionForm(ConnectionFormState {
             editing_id: Some(src.id),
             editing_is_redis: false,
@@ -233,10 +204,6 @@ impl SqlWorkbenchView {
             has_saved_password: has_saved_pw,
             forget_password: false,
             tags,
-            ssh_mode,
-            selected_aio_host_id,
-            ssh_auth,
-            ssh_save_secret,
             testing: false,
             test_feedback: None,
         }));
@@ -295,11 +262,6 @@ impl SqlWorkbenchView {
             .tag_input
             .update(cx, |s, cx| s.set_value("", window, cx));
 
-        let (ssh_mode, selected_aio_host_id) = match src.aio_ssh_host_id {
-            Some(hid) => (SshTunnelMode::AioHost, Some(hid)),
-            None => (SshTunnelMode::Disabled, self.aio_hosts.first().map(|h| h.id)),
-        };
-
         self.overlay = Some(SqlOverlay::ConnectionForm(ConnectionFormState {
             editing_id: Some(src.id),
             editing_is_redis: true,
@@ -310,10 +272,6 @@ impl SqlWorkbenchView {
             has_saved_password: has_saved_pw,
             forget_password: false,
             tags: src.tags,
-            ssh_mode,
-            selected_aio_host_id,
-            ssh_auth: DbSshAuth::KeyPair,
-            ssh_save_secret: false,
             testing: false,
             test_feedback: None,
         }));
@@ -442,11 +400,11 @@ impl SqlWorkbenchView {
             format!("Redis · {host}:{port}")
         };
 
-        let aio_ssh_host_id = if form.ssh_mode == SshTunnelMode::AioHost {
-            form.selected_aio_host_id
-        } else {
-            None
-        };
+        let aio_ssh_host_id = form
+            .editing_id
+            .as_deref()
+            .and_then(|eid| self.redis_source_by_id(eid))
+            .and_then(|src| src.aio_ssh_host_id);
 
         let source = RedisSource {
             id,
@@ -571,60 +529,26 @@ impl SqlWorkbenchView {
             raw_name
         };
 
-        let (ssh, ssh_secret, linked_aio_host) = match form.ssh_mode {
-            SshTunnelMode::Disabled => (None, None, None),
-            SshTunnelMode::AioHost => {
-                let Some(host_id) = form.selected_aio_host_id else {
-                    return Err("请选择一个 AIO SSH 主机作为跳板机".into());
-                };
-                let Some(aio_host) = self.aio_hosts.iter().find(|h| h.id == host_id) else {
-                    return Err("选中的 AIO SSH 主机不存在，请重新选择".into());
-                };
-                let mapped = map_aio_host_to_ssh(aio_host);
-                (Some(mapped.ssh), mapped.secret, Some(host_id))
-            }
-            SshTunnelMode::Custom => {
-                let ssh_host = self.form_inputs.ssh_host.read(cx).value().trim().to_owned();
-                if ssh_host.is_empty() {
-                    return Err("请填写 SSH 跳板机地址".into());
-                }
-                let ssh_port_raw = self.form_inputs.ssh_port.read(cx).value().trim().to_owned();
-                let ssh_port = if ssh_port_raw.is_empty() {
-                    Some(22)
-                } else {
-                    Some(
-                        ssh_port_raw
-                            .parse::<u16>()
-                            .map_err(|_| "SSH 端口必须是有效数字".to_owned())?,
-                    )
-                };
-                let ssh_user = self.form_inputs.ssh_user.read(cx).value().trim().to_owned();
-                let ssh_key = self.form_inputs.ssh_key.read(cx).value().trim().to_owned();
-                let secret_val = self.form_inputs.ssh_secret.read(cx).value().to_string();
-                let secret = (!secret_val.is_empty()).then_some(secret_val);
-                (
-                    Some(DbSsh {
-                        enabled: true,
-                        config: String::new(),
-                        host: ssh_host,
-                        port: ssh_port,
-                        user: ssh_user,
-                        auth: form.ssh_auth,
-                        key_file: ssh_key,
-                        save_secret: form.ssh_save_secret,
-                    }),
-                    secret,
-                    None,
-                )
-            }
-        };
-
         let mut source = form
             .editing_id
             .as_deref()
             .and_then(|eid| self.source_by_id(eid))
             .cloned()
             .unwrap_or_default();
+
+        // Preserve any previously persisted SSH tunnel linkage or custom SSH config on edit.
+        let linked_aio_host = form
+            .editing_id
+            .as_deref()
+            .and_then(|eid| self.store.ssh_host_links.get(eid).copied());
+        let (ssh, ssh_secret) = if let Some(host_id) = linked_aio_host
+            && let Some(aio_host) = self.aio_hosts.iter().find(|h| h.id == host_id)
+        {
+            let mapped = map_aio_host_to_ssh(aio_host);
+            (Some(mapped.ssh), mapped.secret)
+        } else {
+            (source.ssh.clone(), None)
+        };
         source.id = id;
         source.name = name;
         source.driver = preset.driver();
@@ -869,7 +793,6 @@ impl SqlWorkbenchView {
         let source_id = source.id.clone();
         let source_name = source.name.clone();
         let mutation = SecretMutation::from_form(password, form.forget_password);
-        let save_ssh = form.ssh_save_secret && linked_aio_host.is_none();
         let is_editing = form.editing_id.is_some();
         let kernel = Arc::clone(&self.kernel);
         let runtime = self.runtime.clone();
@@ -923,7 +846,7 @@ impl SqlWorkbenchView {
                     if let Some(sec) = ssh_secret {
                         kernel
                             .manager()
-                            .set_ssh_secret(&sid, Some(sec), save_ssh)
+                            .set_ssh_secret(&sid, Some(sec), false)
                             .await
                             .map_err(|err| format!("保存 SSH 凭据失败: {}", err.message))?;
                     }

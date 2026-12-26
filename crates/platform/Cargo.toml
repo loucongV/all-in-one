@@ -12,6 +12,7 @@ rusqlite.workspace = true
 russh-sftp = { version = "4", features = ["raw-string"] }
 serde.workspace = true
 serde_json.workspace = true
+sysinfo.workspace = true
 tempfile = "3.19"
 tokio.workspace = true
 tracing.workspace = true

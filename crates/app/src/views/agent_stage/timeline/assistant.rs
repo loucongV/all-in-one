@@ -10,12 +10,12 @@ use gpui::{
 use gpui_component::text::TextView;
 
 use super::choices::{InteractiveChoicePrompt, parse_interactive_choices};
-use super::{TimelineBlockContext, extract_existing_image_paths};
+use super::{TimelineBlockContext, extract_candidate_image_paths};
 use crate::app_view::{AioApp, CachedReplyMeta, ReplyCacheKey};
 use crate::theme::{
     ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, BG_CARD, BG_HOVER, BG_PANEL,
     BORDER_STRONG, BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    TypographyExt as _, c, icon, markdown_prose_style, tip,
+    TypographyExt as _, apply_prose_text_view, c, icon, tip,
 };
 
 fn hash_reply_text(text: &str) -> u64 {
@@ -29,6 +29,100 @@ fn reply_cache_matches(entry: &CachedReplyMeta, text_len: usize, text_hash: u64)
 }
 
 impl AioApp {
+    fn resolve_inline_images_async(
+        &self,
+        markdown: &str,
+        rctx: TimelineBlockContext<'_>,
+        is_streaming: bool,
+        reply_key: &ReplyCacheKey,
+        cx: &mut Context<Self>,
+    ) -> (Vec<String>, bool) {
+        if is_streaming {
+            return (Vec::new(), false);
+        }
+        let candidates = extract_candidate_image_paths(markdown, rctx.cwd, rctx.env);
+        if candidates.is_empty() {
+            return (Vec::new(), true);
+        }
+        let mut confirmed = Vec::new();
+        let mut to_probe: Vec<(String, std::path::PathBuf)> = Vec::new();
+        let mut any_in_flight = false;
+        {
+            let mut cache = self.inline_image_exists.borrow_mut();
+            if cache.len() >= 512 {
+                cache.clear();
+            }
+            for (display_path, host_path) in candidates {
+                let cache_key = host_path.to_string_lossy().into_owned();
+                match cache.get(&cache_key).copied() {
+                    Some(Some(true)) => confirmed.push(display_path),
+                    Some(Some(false)) => {}
+                    Some(None) => {
+                        any_in_flight = true;
+                    }
+                    None => {
+                        // Mark in-flight so repeated frames never spawn duplicate probes.
+                        cache.insert(cache_key.clone(), None);
+                        any_in_flight = true;
+                        to_probe.push((cache_key, host_path));
+                    }
+                }
+            }
+        }
+        if !to_probe.is_empty() {
+            let runtime = self.service.runtime().clone();
+            let invalidate_key = reply_key.clone();
+            let slot = rctx.slot;
+            let block_ix = rctx.block_ix;
+            let probe_keys: Vec<String> = to_probe.iter().map(|(k, _)| k.clone()).collect();
+            cx.spawn(async move |this, cx| {
+                let probed = runtime
+                    .spawn_blocking(move || {
+                        to_probe
+                            .into_iter()
+                            .map(|(k, p)| (k, p.exists()))
+                            .collect::<Vec<_>>()
+                    })
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    let Ok(results) = probed else {
+                        // Clear in-flight sentinels so failed/cancelled probes don't get stuck forever.
+                        let mut cache = app.inline_image_exists.borrow_mut();
+                        for k in probe_keys {
+                            if cache.get(&k).copied() == Some(None) {
+                                cache.remove(&k);
+                            }
+                        }
+                        return;
+                    };
+                    let mut any_found = false;
+                    {
+                        let mut cache = app.inline_image_exists.borrow_mut();
+                        for (k, ok) in results {
+                            if ok {
+                                any_found = true;
+                            }
+                            cache.insert(k, Some(ok));
+                        }
+                    }
+                    if any_found {
+                        // Evict both the triggering reply and any sibling reply that was awaiting
+                        // an in-flight probe, then re-measure the virtualized row height.
+                        app.assistant_reply_cache.borrow_mut().retain(|k, v| {
+                            k != &invalidate_key && v.inline_images_checked
+                        });
+                        app.timeline_list_state_for(slot)
+                            .remeasure_items(block_ix..block_ix + 1);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        (confirmed, !any_in_flight)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn resolve_reply_meta(
         &self,
         rctx: TimelineBlockContext<'_>,
@@ -36,6 +130,8 @@ impl AioApp {
         id: &str,
         text: &str,
         allow_interactive_choices: bool,
+        is_streaming: bool,
+        cx: &mut Context<Self>,
     ) -> Rc<CachedReplyMeta> {
         let key = ReplyCacheKey {
             session_id: rctx.session_id.to_owned(),
@@ -45,38 +141,68 @@ impl AioApp {
             env: rctx.env.clone(),
         };
         let text_len = text.len();
-        let text_hash = hash_reply_text(text);
+        let text_ptr = text.as_ptr() as usize;
+        let rev = rctx.timeline_revision;
 
-        let mut cache = self.assistant_reply_cache.borrow_mut();
-        if let Some(hit) = cache.get(&key).and_then(|entry| {
-            (reply_cache_matches(entry, text_len, text_hash)
-                && (!allow_interactive_choices || entry.interactive_checked))
-                .then(|| Rc::clone(entry))
-        }) {
-            return hit;
+        {
+            let mut cache = self.assistant_reply_cache.borrow_mut();
+            // O(1) fast path: unchanged immutable snapshot buffer skips hashing long replies on hover/scroll.
+            if let Some(hit) = cache.get(&key).and_then(|entry| {
+                (entry.text_len == text_len
+                    && entry.text_ptr == text_ptr
+                    && entry.timeline_revision == rev
+                    && (!allow_interactive_choices || entry.interactive_checked)
+                    && (is_streaming || entry.inline_images_checked))
+                    .then(|| Rc::clone(entry))
+            }) {
+                return hit;
+            }
+
+            let text_hash = hash_reply_text(text);
+            if let Some(hit) = cache.get(&key).and_then(|entry| {
+                (reply_cache_matches(entry, text_len, text_hash)
+                    && (!allow_interactive_choices || entry.interactive_checked)
+                    && (is_streaming || entry.inline_images_checked))
+                    .then(|| Rc::clone(entry))
+            }) {
+                // Refresh pointer/revision so subsequent frames hit the O(1) fast path.
+                if hit.text_ptr != text_ptr || hit.timeline_revision != rev {
+                    let mut refreshed = (*hit).clone();
+                    refreshed.text_ptr = text_ptr;
+                    refreshed.timeline_revision = rev;
+                    let updated = Rc::new(refreshed);
+                    cache.insert(key, Rc::clone(&updated));
+                    return updated;
+                }
+                return hit;
+            }
         }
-        if cache.len() >= 512 {
-            cache.clear();
-        }
-        let prev_same_content = cache
-            .get(&key)
-            .filter(|entry| reply_cache_matches(entry, text_len, text_hash))
-            .cloned();
-        let (inline_images, shell_blocks, normalized_markdown) =
+
+        let text_hash = hash_reply_text(text);
+        let prev_same_content = {
+            let mut cache = self.assistant_reply_cache.borrow_mut();
+            if cache.len() >= 512 {
+                cache.clear();
+            }
+            cache
+                .get(&key)
+                .filter(|entry| reply_cache_matches(entry, text_len, text_hash))
+                .cloned()
+        };
+        let ((inline_images, inline_images_checked), shell_blocks, normalized_markdown) =
             if let Some(prev) = prev_same_content {
                 (
-                    prev.inline_images.clone(),
+                    if !is_streaming && !prev.inline_images_checked {
+                        self.resolve_inline_images_async(text, rctx, is_streaming, &key, cx)
+                    } else {
+                        (prev.inline_images.clone(), prev.inline_images_checked)
+                    },
                     prev.shell_blocks.clone(),
                     prev.normalized_markdown.clone(),
                 )
             } else {
                 (
-                    extract_existing_image_paths(
-                        text,
-                        rctx.cwd,
-                        rctx.env,
-                        &self.inline_image_exists,
-                    ),
+                    self.resolve_inline_images_async(text, rctx, is_streaming, &key, cx),
                     crate::views::terminal::shell_blocks(text),
                     crate::views::markdown::normalize_cjk_markdown_emphasis(text),
                 )
@@ -102,15 +228,20 @@ impl AioApp {
         };
         let entry = Rc::new(CachedReplyMeta {
             text_len,
+            text_ptr,
+            timeline_revision: rev,
             text_hash,
             inline_images,
+            inline_images_checked,
             shell_blocks,
             normalized_markdown,
             interactive_checked: allow_interactive_choices,
             interactive_prompt,
             interactive_markdown,
         });
-        cache.insert(key, Rc::clone(&entry));
+        self.assistant_reply_cache
+            .borrow_mut()
+            .insert(key, Rc::clone(&entry));
         entry
     }
 
@@ -127,12 +258,20 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let session_id = rctx.session_id;
-        let meta = self.resolve_reply_meta(rctx, idx, id, text, allow_interactive_choices);
+        let meta = self.resolve_reply_meta(
+            rctx,
+            idx,
+            id,
+            text,
+            allow_interactive_choices,
+            is_streaming,
+            cx,
+        );
 
         let weak_app = cx.entity().downgrade();
         let copy_key = format!("msg-{idx}");
         let is_copied = self.copied_key.as_deref() == Some(copy_key.as_str());
-        let copy_text = text.to_owned();
+        let copy_sid = session_id.to_owned();
         let copy_key_click = copy_key.clone();
         let interactive_prompt = allow_interactive_choices
             .then(|| meta.interactive_prompt.clone())
@@ -145,8 +284,15 @@ impl AioApp {
             meta.normalized_markdown.as_str()
         };
 
-        // Clean borderless editorial column directly on canvas
+        let msg_group = SharedString::from(format!(
+            "{}-assistant-msg-{idx}",
+            rctx.slot.id_prefix()
+        ));
+        let always_show_actions = is_copied || !meta.shell_blocks.is_empty();
+
+        // Clean borderless editorial column directly on canvas (ChatTranscript ADE flow)
         div()
+            .group(msg_group.clone())
             .w_full()
             .px_1()
             .py_0p5()
@@ -154,20 +300,7 @@ impl AioApp {
             .flex_col()
             .gap_2p5()
             .when_some(agent_kind, |col, kind| {
-                col.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(crate::theme::agent_icon(kind, 14.0))
-                        .child(
-                            div()
-                                .typo_caption()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(c(TEXT_SECONDARY))
-                                .child(kind.name()),
-                        ),
-                )
+                col.child(super::render_agent_speaker_header(kind).px_0())
             })
             .when(!markdown_body.trim().is_empty(), |d| {
                 let tv_state = self.cached_timeline_text_view(
@@ -183,10 +316,9 @@ impl AioApp {
                         .w_full()
                         .min_w_0()
                         .typo_body()
-                        .text_color(c(TEXT_PRIMARY))
+                        .text_color(c(crate::theme::TEXT_PROSE))
                         .child(
-                            TextView::new(&tv_state)
-                                .style(markdown_prose_style())
+                            apply_prose_text_view(TextView::new(&tv_state))
                                 .selectable(true)
                                 .on_link_click(move |href, _ev, window, cx| {
                                     let target = href.to_string();
@@ -222,10 +354,11 @@ impl AioApp {
                             );
                             // Fixed thumbnail height prevents async image decode from
                             // shifting cached ListState block heights while scrolling.
+                            let img_slot = rctx.slot;
                             div()
                                 .id(SharedString::from(format!(
                                     "{}-inline-img-{idx}-{i}",
-                                    rctx.slot.id_prefix()
+                                    img_slot.id_prefix()
                                 )))
                                 .h(px(180.0))
                                 .cursor_pointer()
@@ -234,13 +367,13 @@ impl AioApp {
                                 .border_color(c(BORDER_SUBTLE))
                                 .p_1()
                                 .bg(c(BG_PANEL))
-                                .hover(|s| s.border_color(c(ACCENT_BLUE)))
+                                .hover(|s| s.border_color(c(BORDER_STRONG)))
                                 .tooltip(tip("点击预览大图"))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open_image_preview(click_p.clone(), cx);
+                                    this.open_image_preview_for(img_slot, click_p.clone(), cx);
                                 }))
                                 .child(
                                     img(img_src)
@@ -258,6 +391,9 @@ impl AioApp {
                         .flex()
                         .items_center()
                         .gap_2()
+                        .when(!always_show_actions, |row| {
+                            row.opacity(0.0).group_hover(msg_group, |s| s.opacity(1.0))
+                        })
                         .when(!meta.shell_blocks.is_empty(), |d| {
                             d.child(self.command_to_terminal(idx, meta.shell_blocks.clone(), cx))
                         })
@@ -279,12 +415,19 @@ impl AioApp {
                                 c(TEXT_MUTED)
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.copy_text_with_feedback(
-                                    copy_key_click.clone(),
-                                    copy_text.clone(),
-                                    None,
-                                    cx,
-                                );
+                                if let Some(snap) = this.service.session_snapshot(&copy_sid)
+                                    && let Some(aio_workbench::TimelineItem::AssistantMessage {
+                                        text,
+                                        ..
+                                    }) = snap.timeline.get(idx).map(AsRef::as_ref)
+                                {
+                                    this.copy_text_with_feedback(
+                                        copy_key_click.clone(),
+                                        text.clone(),
+                                        None,
+                                        cx,
+                                    );
+                                }
                             }))
                             .child(
                                 icon(
@@ -449,8 +592,8 @@ impl AioApp {
                     .gap_2()
                     .text_size(crate::theme::text_caption())
                     .text_color(c(TEXT_SECONDARY))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.focus_composer(window, cx);
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.focus_composer_for(slot, window, cx);
                     }))
                     .child(icon(IconName::PenLine, 12.5).text_color(c(TEXT_MUTED)))
                     .child("其他（在下方输入框自定义回复）"),
@@ -827,8 +970,11 @@ mod tests {
 
         let meta_a = CachedReplyMeta {
             text_len: a.len(),
+            text_ptr: a.as_ptr() as usize,
+            timeline_revision: 1,
             text_hash: hash_reply_text(a),
             inline_images: Vec::new(),
+            inline_images_checked: true,
             shell_blocks: Vec::new(),
             normalized_markdown: a.to_owned(),
             interactive_checked: false,

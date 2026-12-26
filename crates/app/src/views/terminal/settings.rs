@@ -82,27 +82,48 @@ impl AioApp {
         let history = [1000, 5000, 10000, 20000, 50000, 100000]
             .map(|n| (format!("{n} 行"), n))
             .to_vec();
-        let prompts = vec![
-            ("跟随 Shell".into(), PromptStyle::Shell),
-            ("极简模式".into(), PromptStyle::Minimal),
-        ];
+        let prompt_switcher = crate::ui::segmented_track()
+            .children(
+                [
+                    ("跟随 Shell", PromptStyle::Shell),
+                    ("极简模式", PromptStyle::Minimal),
+                ]
+                .into_iter()
+                .map(|(label, style)| {
+                    let active = prefs.prompt == style;
+                    crate::ui::segmented_item(
+                        SharedString::from(format!("terminal-prompt-{style:?}")),
+                        active,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.update_terminal_settings(|p| p.prompt = style, cx);
+                    }))
+                    .child(label)
+                }),
+            )
+            .into_any_element();
+
         let mono_font = view.font_family();
         let sample = div()
             .flex()
             .items_center()
             .gap_2()
-            .rounded_md()
+            .rounded(px(RADIUS_MD))
             .bg(c(crate::theme::TERMINAL_BG))
             .text_color(c(crate::theme::TERMINAL_FG))
             .border_1()
             .border_color(c(BORDER_SUBTLE))
+            .shadow(crate::ui::control_inset_shadow())
             .px_3p5()
             .py_2p5()
-            .font_family(mono_font.clone())
+            .font_family(mono_font)
             .text_size(px(prefs.font_size as f32))
             .when(prefs.prompt == PromptStyle::Minimal, |d| {
                 d.child(div().text_color(c(TERMINAL_ANSI[4])).child("~/project"))
                     .child(div().text_color(c(TERMINAL_ANSI[2])).child("❯"))
+            })
+            .when(prefs.prompt == PromptStyle::Shell, |d| {
+                d.child(div().text_color(c(TERMINAL_ANSI[2])).child("$"))
             })
             .child(
                 div()
@@ -116,23 +137,16 @@ impl AioApp {
             vec![
                 choice_row(
                     "默认 Shell",
-                    "新建本地终端时默认启动的命令行程序",
+                    None,
                     prefs.default_shell.clone(),
                     profiles,
                     |p, v| p.default_shell = v,
                     cx,
                 ),
-                choice_row(
-                    "提示符风格",
-                    "默认保留 Shell 原生主题；极简模式仅显示目录与箭头（新建终端生效）",
-                    prefs.prompt,
-                    prompts,
-                    |p, v| p.prompt = v,
-                    cx,
-                ),
+                setting_row("提示符风格", Some("新建终端生效"), prompt_switcher),
                 choice_row(
                     "字体",
-                    "终端画布渲染使用的等宽字体",
+                    None,
                     prefs.font.clone(),
                     fonts,
                     |p, v| p.font = v,
@@ -140,7 +154,7 @@ impl AioApp {
                 ),
                 choice_row(
                     "字号",
-                    "终端画布文字显示大小",
+                    None,
                     prefs.font_size,
                     sizes,
                     |p, v| p.font_size = v,
@@ -154,7 +168,7 @@ impl AioApp {
                     .gap_2()
                     .child(
                         div()
-                            .text_size(crate::theme::text_caption())
+                            .text_size(crate::theme::text_micro())
                             .text_color(c(TEXT_MUTED))
                             .child("实时预览"),
                     )
@@ -168,7 +182,7 @@ impl AioApp {
             vec![
                 choice_row(
                     "滚动历史",
-                    "单个终端会话最多保留的历史输出行数",
+                    None,
                     prefs.history,
                     history,
                     |p, v| p.history = v,
@@ -176,21 +190,21 @@ impl AioApp {
                 ),
                 toggle_row(
                     "选中文字时自动复制",
-                    "鼠标拖选终端输出后自动写入系统剪贴板",
+                    None,
                     prefs.copy_on_select,
                     |p, v| p.copy_on_select = v,
                     cx,
                 ),
                 toggle_row(
                     "粘贴多行内容前确认",
-                    "粘贴包含换行符的文本时弹出确认，防止误执行命令",
+                    None,
                     prefs.confirm_paste,
                     |p, v| p.confirm_paste = v,
                     cx,
                 ),
                 toggle_row(
                     "关闭运行中的终端前确认",
-                    "存在活跃进程时关闭标签或分屏前弹出确认",
+                    None,
                     prefs.confirm_close,
                     |p, v| p.confirm_close = v,
                     cx,
@@ -209,22 +223,11 @@ impl AioApp {
             .gap_5()
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(crate::theme::text_title()).line_height(crate::theme::lh_title())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT_PRIMARY))
-                            .child("终端"),
-                    )
-                    .child(
-                        div()
-                            .text_size(crate::theme::text_caption())
-                            .text_color(c(TEXT_SECONDARY))
-                            .child("更改即时保存，终端工作区与底部终端面板共用配置。"),
-                    ),
+                    .text_size(crate::theme::text_title())
+                    .line_height(crate::theme::lh_title())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(TEXT_PRIMARY))
+                    .child("终端"),
             )
             .child(appearance_card)
             .child(behavior_card)
@@ -235,72 +238,46 @@ impl AioApp {
 fn card(title: &'static str, rows: Vec<AnyElement>) -> AnyElement {
     let mut inner = div().flex().flex_col();
     for (idx, row) in rows.into_iter().enumerate() {
-        inner = inner.child(
-            div()
-                .when(idx > 0, |d| d.border_t_1().border_color(c(BORDER_SUBTLE)))
-                .child(row),
-        );
+        if idx > 0 {
+            inner = inner.child(crate::ui::setting_row_divider());
+        }
+        inner = inner.child(row);
     }
-    div()
-        .w_full()
-        .rounded_xl()
-        .bg(c(BG_PANEL))
-        .border_1()
-        .border_color(c(BORDER_SUBTLE))
-        .overflow_hidden()
-        .flex()
-        .flex_col()
+    crate::ui::surface_card()
         .child(
             div()
                 .px_4()
                 .py_2p5()
+                .rounded_t(px(RADIUS_LG - 1.0))
                 .border_b_1()
                 .border_color(c(BORDER_SUBTLE))
                 .text_size(crate::theme::text_caption())
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c(TEXT_PRIMARY))
+                .text_color(c(TEXT_SECONDARY))
                 .child(title),
         )
         .child(inner)
         .into_any_element()
 }
 
-fn setting_row(title: &'static str, desc: &'static str, control: AnyElement) -> AnyElement {
-    div()
-        .px_4()
-        .py_3()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_4()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap_0p5()
-                .child(
-                    div()
-                        .text_size(crate::theme::text_ui())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(c(TEXT_PRIMARY))
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_size(crate::theme::text_caption())
-                        .text_color(c(TEXT_MUTED))
-                        .child(desc),
-                ),
-        )
-        .child(control)
-        .into_any_element()
+fn setting_row(
+    title: &'static str,
+    desc: Option<&'static str>,
+    control: AnyElement,
+) -> AnyElement {
+    let subtitle = desc.map(|d| {
+        div()
+            .text_size(crate::theme::text_micro())
+            .text_color(c(TEXT_MUTED))
+            .child(d)
+            .into_any_element()
+    });
+    crate::ui::setting_row(title, subtitle, control).into_any_element()
 }
 
 fn choice_row<T: Clone + PartialEq + 'static>(
     label: &'static str,
-    desc: &'static str,
+    desc: Option<&'static str>,
     selected: T,
     choices: Vec<(String, T)>,
     set: fn(&mut TerminalSettings, T),
@@ -313,29 +290,32 @@ fn choice_row<T: Clone + PartialEq + 'static>(
         .map(|(s, _)| s.clone())
         .unwrap_or_else(|| "当前选项不可用，请重新选择".into());
     let control = div()
-        .w(px(260.))
+        .w(px(280.))
         .flex_shrink_0()
         .child(crate::theme::matched_dropdown_menu(
-            Button::new(label)
-                .small()
-                .outline()
-                .w_full()
-                .px_3()
-                .h(px(32.))
-                .bg(c(BG_INPUT))
-                .border_color(c(BORDER_SUBTLE))
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(div().min_w_0().truncate().child(current))
-                        .child(icon(IconName::ChevronDown, 14.)),
-                ),
+            crate::ui::select_trigger_button(label).child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(crate::theme::text_ui())
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(current),
+                    )
+                    .child(
+                        icon(IconName::ChevronDown, 14.)
+                            .flex_shrink_0()
+                            .text_color(c(TEXT_MUTED)),
+                    ),
+            ),
             true,
-            260.,
+            280.,
             move |mut menu, _, _| {
                 for (title, value) in &choices {
                     let view = view.clone();
@@ -362,7 +342,7 @@ fn choice_row<T: Clone + PartialEq + 'static>(
 
 fn toggle_row(
     label: &'static str,
-    desc: &'static str,
+    desc: Option<&'static str>,
     checked: bool,
     set: fn(&mut TerminalSettings, bool),
     cx: &mut Context<AioApp>,

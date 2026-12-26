@@ -22,19 +22,19 @@ use crate::ui::{
 use crate::views::agent_stage::TimelineSlot;
 
 /// Unified elevated composer card container shared by Agent sessions, Wiki AI,
-/// Code Split Agent, and the global Orchestrator Bot panel.
+/// Code Split Agent, and the global Orchestrator Bot panel (`PromptComposer` surface).
 pub(crate) fn composer_card_shell() -> Div {
     div()
         .w_full()
         .min_w_0()
-        .rounded(px(crate::theme::RADIUS_XL))
+        .rounded(px(crate::theme::RADIUS_LG))
         .bg(c(BG_CARD))
         .border_1()
         .border_color(c(BORDER_STRONG))
         .shadow(card_shadow())
-        .px_4()
+        .px_3p5()
         .pt_3()
-        .pb_3()
+        .pb_2p5()
         .flex()
         .flex_col()
         .gap_2()
@@ -174,7 +174,7 @@ pub(crate) fn render_option_picker_popover(
                         .py_1p5()
                         .rounded_lg()
                         .cursor_pointer()
-                        .bg(if selected { c(BG_ACTIVE) } else { c(BG_CARD) })
+                        .when(selected, |d| d.bg(c(BG_ACTIVE)))
                         .hover(|s| s.bg(c(BG_HOVER)))
                         .flex()
                         .items_center()
@@ -231,59 +231,16 @@ pub(crate) fn render_option_picker_popover(
         })
 }
 
-pub(super) struct ConfigPopoverSpec {
-    pub popover_id: SharedString,
-    pub trigger_id: SharedString,
-    pub option_id_prefix: SharedString,
-    pub anchor: Anchor,
-    pub tooltip: &'static str,
-    pub header: &'static str,
-    pub config_key: ConfigKey,
-    pub current_value: String,
-    pub trigger_label: String,
-    pub trigger_color: u32,
-    pub trigger_max_width: Option<f32>,
-    pub show_chevron: bool,
-    pub compact: bool,
-    pub panel_width: f32,
-    pub scrollable_id: Option<SharedString>,
-    pub empty_placeholder: Option<&'static str>,
-    pub danger_value: Option<&'static str>,
-    pub fallback_value_as_desc: bool,
-    pub options: Vec<SelectOption>,
-}
-
 /// Shared upward option-picker Popover bound to the target slot's `set_config_for`.
 pub(super) fn render_config_option_popover(
     slot: TimelineSlot,
-    spec: ConfigPopoverSpec,
+    config_key: ConfigKey,
+    spec: OptionPickerSpec,
     weak_app: WeakEntity<AioApp>,
 ) -> impl IntoElement {
-    let config_key = spec.config_key;
-    render_option_picker_popover(
-        OptionPickerSpec {
-            popover_id: spec.popover_id,
-            trigger_id: spec.trigger_id,
-            option_id_prefix: spec.option_id_prefix,
-            anchor: spec.anchor,
-            tooltip: spec.tooltip,
-            header: spec.header,
-            current_value: spec.current_value,
-            trigger_label: spec.trigger_label,
-            trigger_color: spec.trigger_color,
-            trigger_max_width: spec.trigger_max_width,
-            show_chevron: spec.show_chevron,
-            compact: spec.compact,
-            panel_width: spec.panel_width,
-            scrollable_id: spec.scrollable_id,
-            empty_placeholder: spec.empty_placeholder,
-            danger_value: spec.danger_value,
-            fallback_value_as_desc: spec.fallback_value_as_desc,
-            options: spec.options,
-        },
-        weak_app,
-        move |app, value, cx| app.set_config_for(slot, config_key, value, cx),
-    )
+    render_option_picker_popover(spec, weak_app, move |app, value, cx| {
+        app.set_config_for(slot, config_key, value, cx)
+    })
 }
 
 pub(super) fn render_plus_actions_popover(
@@ -521,7 +478,7 @@ pub(crate) fn render_agent_switcher_menu(
                         .py_2()
                         .rounded(px(crate::theme::RADIUS_MD))
                         .cursor_pointer()
-                        .bg(if selected { c(BG_ACTIVE) } else { c(BG_CARD) })
+                        .when(selected, |d| d.bg(c(BG_ACTIVE)))
                         .hover(|s| s.bg(c(BG_HOVER)))
                         .flex()
                         .items_center()

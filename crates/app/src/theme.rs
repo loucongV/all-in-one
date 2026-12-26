@@ -6,13 +6,13 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use aio_workbench::{SessionStatus, UiThemeMode};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyView, App, Context, Div, ElementId, Entity, Hsla, IntoElement, ParentElement, Rems, Styled,
-    Window, canvas, div, px, rems, rgb,
+    AnyView, App, Background, BoxShadow, Context, Div, ElementId, HighlightStyle, Hsla,
+    IntoElement, ParentElement, Rems, StyleRefinement, Styled, Window, canvas, div, hsla,
+    linear_color_stop, linear_gradient, point, px, rems, rgba,
 };
 use gpui_component::highlighter::{FontStyle, FontWeightContent, HighlightTheme, ThemeStyle};
-use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenu};
-use gpui_component::text::TextViewStyle;
+use gpui_component::text::{TextView, TextViewStyle};
 use gpui_component::theme::{Theme, ThemeMode};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{
@@ -25,9 +25,10 @@ pub use gpui_kit_assets::IconName;
 // Dynamic Dual-Theme Semantic Color Token Engine (Single Source of Truth)
 // ---------------------------------------------------------------------------
 // Semantic tokens use top-byte tag `0x01` (`0x0100_0000 | id`), which never
-// collides with 24-bit RGB hex literals (`0x00RRGGBB`). `c(token)` resolves
-// every token in O(1) against the active theme palette (Graphite Dark or
-// Warm Paper Light) so the entire app switches themes atomically.
+// collides with 24-bit RGB hex literals (`0x00RRGGBB`). Palette entries store
+// full 32-bit `0xRRGGBBAA` values so translucent obsidian/mist borders,
+// surfaces, controls, and vibrancy shells resolve in O(1) against the active
+// theme (`Vibrancy Obsidian` Dark or `Light Mist` Light).
 
 const TOKEN_TAG: u32 = 0x0100_0000;
 const TOKEN_TAG_MASK: u32 = 0xFF00_0000;
@@ -136,7 +137,7 @@ pub const SYN_VARIABLE: u32 = tok(62);
 pub const SYN_PUNCT: u32 = tok(63);
 
 // Project Tree Semantic Colors
-pub const TREE_BG: u32 = BG_CHROME;
+pub const TREE_BG: u32 = tok(116);
 pub const TREE_INDENT_GUIDE: u32 = BORDER_SUBTLE;
 pub const TREE_ROW_HOVER_BG: u32 = BG_HOVER;
 pub const TREE_ROW_SELECTED_BG: u32 = tok(64);
@@ -183,248 +184,295 @@ pub const DIFF_EMPTY_SLOT_BG: u32 = tok(102);
 pub const DIFF_SPINE_BG: u32 = tok(103);
 pub const DIFF_FOLD_ROW_BG: u32 = tok(104);
 
-const TOKEN_COUNT: usize = 105;
+// Vibrancy Shell, Float, Code Header, Prose & Chat Surfaces
+pub const BG_SHELL: u32 = tok(105);
+pub const BG_FLOAT: u32 = tok(106);
+pub const BORDER_FLOAT: u32 = tok(107);
+pub const BG_SCRIM: u32 = tok(108);
+pub const BG_CODE_HEADER: u32 = tok(109);
+pub const BG_INLINE_CODE: u32 = tok(110);
+pub const BORDER_QUOTE: u32 = tok(111);
+pub const BG_CHAT_USER: u32 = tok(112);
+pub const BG_CONTROL_HOVER: u32 = tok(113);
+pub const SCROLLBAR_THUMB: u32 = tok(114);
+pub const SCROLLBAR_THUMB_HOVER: u32 = tok(115);
+pub const TEXT_PROSE: u32 = tok(117);
+pub const BG_SIDEBAR: u32 = tok(118);
 
-/// Graphite Dark — inspired by Precision Telemetry (Pulse) + JetBrains Islands Dark.
+const TOKEN_COUNT: usize = 119;
+
+/// Vibrancy Obsidian — 4-tier luminance hierarchy:
+/// deep obsidian outer shell (`BG_SHELL`) -> recessed left navigation island (`BG_SIDEBAR`)
+/// -> lifted main workspace island (`BG_CANVAS`) -> crisp elevated cards (`BG_CARD`).
 const DARK_PALETTE: [u32; TOKEN_COUNT] = [
-    // 0..7 Surfaces (Linear / IntelliJ Islands: deep outer shell -> elevated graphite island)
-    0x16171B, // BG_CANVAS (elevated main workspace island)
-    0x111215, // BG_CHROME (continuous outer shell: titlebar, rail, sidebar, statusbar)
-    0x1B1D23, // BG_PANEL (grouped cards & secondary surfaces inside island)
-    0x20232B, // BG_CARD (composer, floating popovers, elevated items)
-    0x191B21, // BG_INPUT
-    0x242730, // BG_HOVER
-    0x2C303A, // BG_ACTIVE
-    // 7..10 Monochrome CTA
-    0xE8EAF0, // CTA_BG
-    0xF5F6FA, // CTA_HOVER
-    0x131417, // CTA_FG
-    // 10..12 Borders
-    0x25272E, // BORDER_SUBTLE
-    0x343844, // BORDER_STRONG
-    // 12..16 Typography
-    0xECEEF2, // TEXT_PRIMARY
-    0x9CA2AE, // TEXT_SECONDARY
-    0x69707E, // TEXT_MUTED
-    0xF8FAFC, // TEXT_ON_PRIMARY
-    // 16..34 Accents
-    0x5A92E8, // ACCENT_BLUE
-    0x1A2538, // ACCENT_BLUE_BG
-    0x2B4266, // ACCENT_BLUE_BORDER
-    0x9BC2F8, // ACCENT_BLUE_TEXT
-    0x5EC293, // ACCENT_GREEN (calm Pulse mint)
-    0x162922, // ACCENT_GREEN_BG
-    0x24473A, // ACCENT_GREEN_BORDER
-    0x8FE0B9, // ACCENT_GREEN_TEXT
-    0xE2AE4B, // ACCENT_AMBER
-    0x292214, // ACCENT_AMBER_BG
-    0x4A3A1B, // ACCENT_AMBER_BORDER
-    0xE06C75, // ACCENT_RED (calm coral)
-    0x2C1A1D, // ACCENT_RED_BG
-    0x522930, // ACCENT_RED_BORDER
-    0xF5A4AA, // ACCENT_RED_TEXT
-    0xA88BF5, // ACCENT_PURPLE
-    0x221C35, // ACCENT_PURPLE_BG
-    0x43356E, // ACCENT_PURPLE_BORDER
-    // 34..46 Editor Surfaces
-    0x17181C, // EDITOR_BG
-    0x17181C, // EDITOR_GUTTER_BG
-    0x1F2127, // EDITOR_ACTIVE_LINE
-    0xBCBEC4, // EDITOR_FG
-    0xDFE1E5, // EDITOR_FG_STRONG
-    0xCED0D6, // EDITOR_CARET
-    0x4B5059, // EDITOR_LINE_NUMBER
-    0xA1A3AB, // EDITOR_ACTIVE_LINE_NUMBER
-    0x323438, // EDITOR_INVISIBLE
-    0x214283, // EDITOR_SELECTION
-    0x5A92E8, // EDITOR_LINK
-    0x78AAFA, // EDITOR_LINK_HOVER
-    // 46..64 Syntax (Islands Dark)
-    0xCF8E6D, // SYN_KEYWORD
-    0x6AAB73, // SYN_STRING
-    0xCF8E6D, // SYN_ESCAPE
-    0x42C3D4, // SYN_REGEXP
-    0x2AACB8, // SYN_NUMBER
-    0xBCBEC4, // SYN_TYPE
-    0x56A8F5, // SYN_FUNCTION
-    0xBCBEC4, // SYN_FUNCTION_CALL
-    0xB3AE60, // SYN_ANNOTATION
-    0xC77DBB, // SYN_PROPERTY
-    0xC77DBB, // SYN_CONSTANT
-    0x8888C6, // SYN_BUILTIN
-    0x94558D, // SYN_SELF
-    0x7A7E85, // SYN_COMMENT
-    0x5F826B, // SYN_DOC_COMMENT
-    0xD5B778, // SYN_TAG
-    0xBCBEC4, // SYN_VARIABLE
-    0xBCBEC4, // SYN_PUNCT
+    // 0..7 Surfaces (0xRRGGBBAA)
+    0x141418FF, // BG_CANVAS (--ui-surface-bg: elevated obsidian main workspace island)
+    0x0E0E11FF, // BG_CHROME (opaque inner obsidian chrome fallback)
+    0x18181EFF, // BG_PANEL (grouped cards & secondary surfaces inside island)
+    0x1F1F26FF, // BG_CARD (--ui-surface-elevated: composer, active cards)
+    0xFFFFFF0D, // BG_INPUT (--ui-control-bg: rgba(255,255,255,0.05))
+    0xFFFFFF10, // BG_HOVER (--ui-surface-hover: rgba(255,255,255,0.06))
+    0xFFFFFF1A, // BG_ACTIVE (--ui-accent-soft: rgba(255,255,255,0.10))
+    // 7..10 Monochrome Obsidian Silver CTA
+    0xECECEFFF, // CTA_BG (--ui-accent)
+    0xFFFFFFFF, // CTA_HOVER (--ui-accent-hover)
+    0x09090BFF, // CTA_FG (--ui-accent-ink)
+    // 10..12 Hairline Translucent Borders
+    0xFFFFFF14, // BORDER_SUBTLE (--ui-surface-border: rgba(255,255,255,0.08))
+    0xFFFFFF29, // BORDER_STRONG (rgba(255,255,255,0.16))
+    // 12..16 Neutral Silver Typography
+    0xF4F4F6FF, // TEXT_PRIMARY
+    0xA6A6B2FF, // TEXT_SECONDARY
+    0x7A7A86FF, // TEXT_MUTED (crisp enough for counts, timestamps, and paths)
+    0xF8FAFCFF, // TEXT_ON_PRIMARY (white ink on colored semantic badges)
+    // 16..34 Restrained Translucent Accents
+    0x60A5FAFF, // ACCENT_BLUE
+    0x60A5FA24, // ACCENT_BLUE_BG
+    0x60A5FA4D, // ACCENT_BLUE_BORDER
+    0x93C5FDFF, // ACCENT_BLUE_TEXT
+    0x34D399FF, // ACCENT_GREEN (--ui-success)
+    0x34D39924, // ACCENT_GREEN_BG (--ui-success-soft: 14%)
+    0x34D3994D, // ACCENT_GREEN_BORDER
+    0x6EE7B7FF, // ACCENT_GREEN_TEXT
+    0xFBBF24FF, // ACCENT_AMBER (--ui-warning)
+    0xFBBF2424, // ACCENT_AMBER_BG (--ui-warning-soft: 14%)
+    0xFBBF244D, // ACCENT_AMBER_BORDER
+    0xF87171FF, // ACCENT_RED (--ui-danger)
+    0xF8717126, // ACCENT_RED_BG (--ui-danger-soft: 15%)
+    0xF871714D, // ACCENT_RED_BORDER
+    0xFCA5A5FF, // ACCENT_RED_TEXT
+    0xA78BFAFF, // ACCENT_PURPLE
+    0xA78BFA24, // ACCENT_PURPLE_BG
+    0xA78BFA4D, // ACCENT_PURPLE_BORDER
+    // 34..46 Editor Surfaces (--ui-code-*)
+    0x0F1014FF, // EDITOR_BG (--ui-code-bg)
+    0x0F1014FF, // EDITOR_GUTTER_BG
+    0xFFFFFF0C, // EDITOR_ACTIVE_LINE (--ui-code-active-line: 4.5%)
+    0xE4E6ECFF, // EDITOR_FG (--ui-code-text)
+    0xF2F2F4FF, // EDITOR_FG_STRONG
+    0xECECEFFF, // EDITOR_CARET
+    0xA0A6B470, // EDITOR_LINE_NUMBER (--ui-code-gutter: 44%)
+    0xD4D6DEFF, // EDITOR_ACTIVE_LINE_NUMBER
+    0xFFFFFF1A, // EDITOR_INVISIBLE
+    0x60A5FA38, // EDITOR_SELECTION
+    0x7BB4FCFF, // EDITOR_LINK
+    0xA5CCFEFF, // EDITOR_LINK_HOVER
+    // 46..64 Syntax (Islands Dark refined for Obsidian #0F1014)
+    0xCF8E6DFF, // SYN_KEYWORD
+    0x6AAB73FF, // SYN_STRING
+    0xCF8E6DFF, // SYN_ESCAPE
+    0x42C3D4FF, // SYN_REGEXP
+    0x2AACB8FF, // SYN_NUMBER
+    0xD4D7E0FF, // SYN_TYPE
+    0x66B0F8FF, // SYN_FUNCTION
+    0xD4D7E0FF, // SYN_FUNCTION_CALL
+    0xC4BE6AFF, // SYN_ANNOTATION
+    0xCF86C4FF, // SYN_PROPERTY
+    0xCF86C4FF, // SYN_CONSTANT
+    0x9898D6FF, // SYN_BUILTIN
+    0xA6659EFF, // SYN_SELF
+    0x787C86FF, // SYN_COMMENT
+    0x648A72FF, // SYN_DOC_COMMENT
+    0xDEC080FF, // SYN_TAG
+    0xE4E6ECFF, // SYN_VARIABLE
+    0xB6BAC4FF, // SYN_PUNCT
     // 64..90 Project Tree
-    0x232C3D, // TREE_ROW_SELECTED_BG
-    0x1E1A14, // TREE_ROW_EXCLUDED_BG
-    0x262018, // TREE_ROW_EXCLUDED_HOVER_BG
-    0xC49A6C, // TREE_TEXT_EXCLUDED
-    0xB88A52, // TREE_TEXT_DOTFILE
-    0xDFE1E5, // TREE_TEXT_MODULE
-    0xCED0D6, // TREE_TEXT_NORMAL
-    0x868A91, // TREE_DIR_NORMAL
-    0x9DA0A8, // TREE_DIR_MODULE
-    0x5A92E8, // TREE_DIR_MODULE_BADGE
-    0x4A85E0, // TREE_DIR_SOURCE_ROOT
-    0x5EC293, // TREE_DIR_TEST_ROOT
-    0x868A91, // TREE_DIR_RESOURCES_ROOT
-    0xD4A754, // TREE_DIR_RESOURCES_BADGE
-    0xC78D46, // TREE_DIR_EXCLUDED
-    0x5A92E8, // TREE_FILE_MAVEN
-    0x5EC293, // TREE_FILE_SPRING_CONFIG
-    0x5A92E8, // TREE_FILE_JVM
-    0xE09145, // TREE_FILE_MARKUP
-    0x4DB8D9, // TREE_FILE_GO
-    0xDE7E4F, // TREE_FILE_RUST
-    0x4A85E0, // TREE_FILE_JS_TS
-    0x56A8F5, // TREE_FILE_PYTHON
-    0xC77DBB, // TREE_FILE_DATA
-    0x5A92E8, // TREE_FILE_IMAGE
-    0x9DA0A8, // TREE_FILE_TEXT
-    // 90..105 IDEA Diff Dark
-    0x1F3144, // DIFF_MOD_LINE_BG
-    0x35587E, // DIFF_MOD_INLINE_BG
-    0x263B52, // DIFF_MOD_GUTTER_BG
-    0x4A88C7, // DIFF_MOD_ACCENT
-    0x1B3126, // DIFF_ADD_LINE_BG
-    0x2C5640, // DIFF_ADD_INLINE_BG
-    0x20392C, // DIFF_ADD_GUTTER_BG
-    0x5EC293, // DIFF_ADD_ACCENT
-    0x302024, // DIFF_DEL_LINE_BG
-    0x572B33, // DIFF_DEL_INLINE_BG
-    0x382429, // DIFF_DEL_GUTTER_BG
-    0xC95B63, // DIFF_DEL_ACCENT
-    0x191B20, // DIFF_EMPTY_SLOT_BG
-    0x1C1E24, // DIFF_SPINE_BG
-    0x21242C, // DIFF_FOLD_ROW_BG
+    0xFFFFFF18, // TREE_ROW_SELECTED_BG
+    0xFBBF2410, // TREE_ROW_EXCLUDED_BG
+    0xFBBF2418, // TREE_ROW_EXCLUDED_HOVER_BG
+    0xC49A6CFF, // TREE_TEXT_EXCLUDED
+    0xB88A52FF, // TREE_TEXT_DOTFILE
+    0xF2F2F4FF, // TREE_TEXT_MODULE
+    0xD4D6DEFF, // TREE_TEXT_NORMAL
+    0x8C8E98FF, // TREE_DIR_NORMAL
+    0xA8AAB4FF, // TREE_DIR_MODULE
+    0x60A5FAFF, // TREE_DIR_MODULE_BADGE
+    0x60A5FAFF, // TREE_DIR_SOURCE_ROOT
+    0x34D399FF, // TREE_DIR_TEST_ROOT
+    0x8C8E98FF, // TREE_DIR_RESOURCES_ROOT
+    0xFBBF24FF, // TREE_DIR_RESOURCES_BADGE
+    0xC78D46FF, // TREE_DIR_EXCLUDED
+    0x60A5FAFF, // TREE_FILE_MAVEN
+    0x34D399FF, // TREE_FILE_SPRING_CONFIG
+    0x60A5FAFF, // TREE_FILE_JVM
+    0xE09145FF, // TREE_FILE_MARKUP
+    0x4DB8D9FF, // TREE_FILE_GO
+    0xDE7E4FFF, // TREE_FILE_RUST
+    0x60A5FAFF, // TREE_FILE_JS_TS
+    0x66B0F8FF, // TREE_FILE_PYTHON
+    0xCF86C4FF, // TREE_FILE_DATA
+    0x60A5FAFF, // TREE_FILE_IMAGE
+    0x9D9DA6FF, // TREE_FILE_TEXT
+    // 90..105 Diff Dark (--ui-diff-*)
+    0x60A5FA1A, // DIFF_MOD_LINE_BG
+    0x60A5FA36, // DIFF_MOD_INLINE_BG
+    0x60A5FA22, // DIFF_MOD_GUTTER_BG
+    0x60A5FAFF, // DIFF_MOD_ACCENT
+    0x34D3991C, // DIFF_ADD_LINE_BG (--ui-diff-add-bg: 11%)
+    0x34D39938, // DIFF_ADD_INLINE_BG
+    0x34D39924, // DIFF_ADD_GUTTER_BG
+    0x34D399FF, // DIFF_ADD_ACCENT (--ui-diff-add-rail)
+    0xF871711C, // DIFF_DEL_LINE_BG (--ui-diff-del-bg: 11%)
+    0xF8717138, // DIFF_DEL_INLINE_BG
+    0xF8717124, // DIFF_DEL_GUTTER_BG
+    0xF87171FF, // DIFF_DEL_ACCENT (--ui-diff-del-rail)
+    0x131316FF, // DIFF_EMPTY_SLOT_BG
+    0x15161CFF, // DIFF_SPINE_BG
+    0x1A1A1EFF, // DIFF_FOLD_ROW_BG
+    // 105..119 Vibrancy Shell, Float, Code Header, Prose, Scrollbar & Sidebar Island
+    0x09090CE8, // BG_SHELL (deepest obsidian outer trough & gutter over MicaAlt / Blurred)
+    0x17171CF7, // BG_FLOAT (high-legibility floating surface rgba(23,23,28,0.97))
+    0xFFFFFF24, // BORDER_FLOAT (--ui-float-border: rgba(255,255,255,0.14))
+    0x0404087A, // BG_SCRIM (--ui-scrim-bg: rgba(4,4,8,0.48))
+    0x15161CFF, // BG_CODE_HEADER (--ui-code-header-bg)
+    0xFFFFFF10, // BG_INLINE_CODE (whisper-soft single-layer inline code tint: 6.3%)
+    0xFFFFFF57, // BORDER_QUOTE (--ui-quote-border: 34%)
+    0xFFFFFF14, // BG_CHAT_USER (--ui-chat-user-bg: 8%)
+    0xFFFFFF18, // BG_CONTROL_HOVER (--ui-control-hover: 9.5%)
+    0xFFFFFF29, // SCROLLBAR_THUMB (--ui-scrollbar-thumb: 16%)
+    0xFFFFFF4D, // SCROLLBAR_THUMB_HOVER (--ui-scrollbar-thumb-hover: 30%)
+    0x00000000, // TREE_BG (transparent — inherits recessed BG_SIDEBAR island)
+    0xCFCFD8FF, // TEXT_PROSE (calm editorial body silver, contrasting bright TEXT_PRIMARY headings)
+    0x0E0E12FF, // BG_SIDEBAR (recessed left navigation island, visibly darker than BG_CANVAS)
 ];
 
-/// Pure Light — inspired by ChatGPT Desktop & IntelliJ New UI Light.
-/// Pure airy white canvas (`#FFFFFF`) paired with crisp neutral zinc chrome (`#F7F7F8` / `#F9F9FA`),
-/// zero yellow/warm cast, obsidian CTA (`#0D0D0D`), and WCAG AA+ neutral ink contrast.
+/// Neutral Alabaster — eye-comfort 4-tier neutral luminance hierarchy:
+/// calm neutral stone trough (`BG_SHELL`) -> soft alabaster sidebar (`BG_SIDEBAR`)
+/// -> glare-free gypsum main workspace island (`BG_CANVAS`) -> gently lifted cards (`BG_CARD`).
 const LIGHT_PALETTE: [u32; TOKEN_COUNT] = [
-    // 0..7 Surfaces (Linear / IntelliJ Islands: quiet neutral shell -> pure white island)
-    0xFFFFFF, // BG_CANVAS (pure airy white workspace island)
-    0xF3F4F6, // BG_CHROME (continuous outer shell: titlebar, rail, sidebar, statusbar)
-    0xF7F8FA, // BG_PANEL (grouped cards & secondary surfaces inside island)
-    0xFFFFFF, // BG_CARD (composer, floating popovers, tactile active keycaps)
-    0xFFFFFF, // BG_INPUT
-    0xEAECEF, // BG_HOVER
-    0xE2E5EA, // BG_ACTIVE (clean neutral selection pill)
-    // 7..10 Monochrome CTA (ChatGPT signature obsidian)
-    0x0D0D0D, // CTA_BG
-    0x27272A, // CTA_HOVER
-    0xFFFFFF, // CTA_FG
-    // 10..12 Borders (whisper-light modern hairlines)
-    0xE5E7EB, // BORDER_SUBTLE
-    0xD1D5DB, // BORDER_STRONG
-    // 12..16 Typography (pure neutral ink — zero brown/yellow cast)
-    0x0D0D0D, // TEXT_PRIMARY (~19.5:1 on white)
-    0x4B4B52, // TEXT_SECONDARY (~8.6:1 on white)
-    0x6B6B76, // TEXT_MUTED (~5.3:1 on white, WCAG AA+)
-    0xFFFFFF, // TEXT_ON_PRIMARY
-    // 16..34 Accents (clean modern palette on pure white)
-    0x2563EB, // ACCENT_BLUE
-    0xEFF6FF, // ACCENT_BLUE_BG
-    0xBFDBFE, // ACCENT_BLUE_BORDER
-    0x1D4ED8, // ACCENT_BLUE_TEXT
-    0x10A37F, // ACCENT_GREEN (clean emerald)
-    0xECFDF5, // ACCENT_GREEN_BG
-    0xA7F3D0, // ACCENT_GREEN_BORDER
-    0x047857, // ACCENT_GREEN_TEXT
-    0xB45309, // ACCENT_AMBER
-    0xFEF3C7, // ACCENT_AMBER_BG
-    0xFDE68A, // ACCENT_AMBER_BORDER
-    0xDC2626, // ACCENT_RED
-    0xFEF2F2, // ACCENT_RED_BG
-    0xFECACA, // ACCENT_RED_BORDER
-    0xB91C1C, // ACCENT_RED_TEXT
-    0x7C3AED, // ACCENT_PURPLE
-    0xF5F3FF, // ACCENT_PURPLE_BG
-    0xDDD6FE, // ACCENT_PURPLE_BORDER
-    // 34..46 Editor Surfaces (Pure Light / GitHub + IntelliJ Light)
-    0xFFFFFF, // EDITOR_BG
-    0xFAFAFB, // EDITOR_GUTTER_BG
-    0xF4F6FA, // EDITOR_ACTIVE_LINE
-    0x1F2328, // EDITOR_FG
-    0x0D0D0D, // EDITOR_FG_STRONG
-    0x0D0D0D, // EDITOR_CARET
-    0x8C959F, // EDITOR_LINE_NUMBER
-    0x24292F, // EDITOR_ACTIVE_LINE_NUMBER
-    0xD8DEE4, // EDITOR_INVISIBLE
-    0xD0E4FF, // EDITOR_SELECTION
-    0x2563EB, // EDITOR_LINK
-    0x1D4ED8, // EDITOR_LINK_HOVER
-    // 46..64 Syntax (JetBrains Light / Islands Light)
-    0x0033B3, // SYN_KEYWORD
-    0x067D17, // SYN_STRING
-    0x0037A6, // SYN_ESCAPE
-    0x264EFF, // SYN_REGEXP
-    0x1750EB, // SYN_NUMBER
-    0x1F2328, // SYN_TYPE
-    0x00627A, // SYN_FUNCTION
-    0x1F2328, // SYN_FUNCTION_CALL
-    0x8C7300, // SYN_ANNOTATION
-    0x871094, // SYN_PROPERTY
-    0x871094, // SYN_CONSTANT
-    0x5A3E99, // SYN_BUILTIN
-    0x7A2E7A, // SYN_SELF
-    0x6E7781, // SYN_COMMENT
-    0x57755C, // SYN_DOC_COMMENT
-    0x0033B3, // SYN_TAG
-    0x1F2328, // SYN_VARIABLE
-    0x3B4048, // SYN_PUNCT
+    // 0..7 Surfaces (0xRRGGBBAA)
+    0xF5F6F8FF, // BG_CANVAS (glare-free neutral alabaster workspace island)
+    0xE5E7EBFF, // BG_CHROME (opaque neutral stone inner chrome fallback)
+    0xEFEFF3FF, // BG_PANEL (calm grouped cards inside island)
+    0xFAFAFCFF, // BG_CARD (gently lifted surface without harsh pure-white glare)
+    0xE6E8ED99, // BG_INPUT (recessed neutral control fill: rgba(230,232,237,0.60))
+    0x1F23290D, // BG_HOVER (neutral charcoal hover: rgba(31,35,41,0.05))
+    0x2D68D61C, // BG_ACTIVE (restrained cobalt active wash: rgba(45,104,214,0.11))
+    // 7..10 Restrained Cobalt CTA
+    0x2D68D6FF, // CTA_BG (--ui-accent)
+    0x2356B8FF, // CTA_HOVER (--ui-accent-hover)
+    0xFFFFFFFF, // CTA_FG (--ui-accent-ink)
+    // 10..12 Neutral Graphite Hairline Borders
+    0x1F23291A, // BORDER_SUBTLE (rgba(31,35,41,0.10))
+    0x1F232930, // BORDER_STRONG (rgba(31,35,41,0.19))
+    // 12..16 Balanced Charcoal Typography (matte ink contrast for long reading sessions)
+    0x272C35FF, // TEXT_PRIMARY (~12.5:1 soft charcoal headings & controls)
+    0x4B5360FF, // TEXT_SECONDARY (~6.8:1 clear metadata & labels)
+    0x5E6775FF, // TEXT_MUTED (>=4.5:1 legible on canvas, sidebar, and recessed inputs)
+    0xFFFFFFFF, // TEXT_ON_PRIMARY
+    // 16..34 Restrained Translucent Accents
+    0x2D68D6FF, // ACCENT_BLUE (--ui-accent)
+    0x2D68D61C, // ACCENT_BLUE_BG (11%)
+    0x2D68D64D, // ACCENT_BLUE_BORDER (30%)
+    0x2356B8FF, // ACCENT_BLUE_TEXT
+    0x15855EFF, // ACCENT_GREEN (--ui-success)
+    0x15855E1C, // ACCENT_GREEN_BG (11%)
+    0x15855E47, // ACCENT_GREEN_BORDER
+    0x116B4AFF, // ACCENT_GREEN_TEXT
+    0x9A5B08FF, // ACCENT_AMBER (--ui-warning: grounded deep amber ink on light alabaster)
+    0xB8730E1C, // ACCENT_AMBER_BG (11%)
+    0xB8730E47, // ACCENT_AMBER_BORDER
+    0xCC3B48FF, // ACCENT_RED (--ui-danger)
+    0xCC3B481A, // ACCENT_RED_BG (10%)
+    0xCC3B4847, // ACCENT_RED_BORDER
+    0xAE2B37FF, // ACCENT_RED_TEXT
+    0x6446E6FF, // ACCENT_PURPLE
+    0x6446E61A, // ACCENT_PURPLE_BG
+    0x6446E647, // ACCENT_PURPLE_BORDER
+    // 34..46 Editor Surfaces (matched to glare-free BG_CANVAS; gutter matches EDITOR_BG so rounded island corners stay clean)
+    0xF5F6F8FF, // EDITOR_BG (--ui-code-bg)
+    0xF5F6F8FF, // EDITOR_GUTTER_BG
+    0x2D68D60D, // EDITOR_ACTIVE_LINE (5%)
+    0x2B313BFF, // EDITOR_FG (--ui-code-text)
+    0x22272FFF, // EDITOR_FG_STRONG
+    0x272C35FF, // EDITOR_CARET
+    0x5E677594, // EDITOR_LINE_NUMBER (58%)
+    0x2B313BFF, // EDITOR_ACTIVE_LINE_NUMBER
+    0x1F232920, // EDITOR_INVISIBLE
+    0x2D68D629, // EDITOR_SELECTION
+    0x2D68D6FF, // EDITOR_LINK
+    0x2356B8FF, // EDITOR_LINK_HOVER
+    // 46..64 Syntax (Eye-comfort JetBrains Light tuned for #F5F6F8)
+    0x1747A6FF, // SYN_KEYWORD
+    0x157347FF, // SYN_STRING
+    0x1A499EFF, // SYN_ESCAPE
+    0x2952CCFF, // SYN_REGEXP
+    0x1D56C8FF, // SYN_NUMBER
+    0x262C36FF, // SYN_TYPE
+    0x0E6378FF, // SYN_FUNCTION
+    0x262C36FF, // SYN_FUNCTION_CALL
+    0x8A6D14FF, // SYN_ANNOTATION
+    0x80248CFF, // SYN_PROPERTY
+    0x80248CFF, // SYN_CONSTANT
+    0x5A3F96FF, // SYN_BUILTIN
+    0x783578FF, // SYN_SELF
+    0x6B7482FF, // SYN_COMMENT
+    0x4F7058FF, // SYN_DOC_COMMENT
+    0x1747A6FF, // SYN_TAG
+    0x262C36FF, // SYN_VARIABLE
+    0x4E5663FF, // SYN_PUNCT
     // 64..90 Project Tree
-    0xE8F0FE, // TREE_ROW_SELECTED_BG
-    0xF6F1E6, // TREE_ROW_EXCLUDED_BG
-    0xEEE7D8, // TREE_ROW_EXCLUDED_HOVER_BG
-    0x8C622B, // TREE_TEXT_EXCLUDED
-    0x6E7781, // TREE_TEXT_DOTFILE
-    0x0D0D0D, // TREE_TEXT_MODULE
-    0x24292F, // TREE_TEXT_NORMAL
-    0x6E7781, // TREE_DIR_NORMAL
-    0x4B5563, // TREE_DIR_MODULE
-    0x2563EB, // TREE_DIR_MODULE_BADGE
-    0x2563EB, // TREE_DIR_SOURCE_ROOT
-    0x10A37F, // TREE_DIR_TEST_ROOT
-    0x6E7781, // TREE_DIR_RESOURCES_ROOT
-    0xB45309, // TREE_DIR_RESOURCES_BADGE
-    0x9C6B28, // TREE_DIR_EXCLUDED
-    0x2563EB, // TREE_FILE_MAVEN
-    0x10A37F, // TREE_FILE_SPRING_CONFIG
-    0x2563EB, // TREE_FILE_JVM
-    0xC25E00, // TREE_FILE_MARKUP
-    0x0284C7, // TREE_FILE_GO
-    0xC2410C, // TREE_FILE_RUST
-    0x2563EB, // TREE_FILE_JS_TS
-    0x1D65A6, // TREE_FILE_PYTHON
-    0x7C3AED, // TREE_FILE_DATA
-    0x2563EB, // TREE_FILE_IMAGE
-    0x4B5563, // TREE_FILE_TEXT
-    // 90..105 IDEA Diff Light (crisp neutral tones on pure white)
-    0xE6F0FC, // DIFF_MOD_LINE_BG
-    0xBED8F8, // DIFF_MOD_INLINE_BG
-    0xDAE8FA, // DIFF_MOD_GUTTER_BG
-    0x2563EB, // DIFF_MOD_ACCENT
-    0xE6F7ED, // DIFF_ADD_LINE_BG
-    0xBCEAD0, // DIFF_ADD_INLINE_BG
-    0xD7F2E2, // DIFF_ADD_GUTTER_BG
-    0x10A37F, // DIFF_ADD_ACCENT
-    0xFCEBEC, // DIFF_DEL_LINE_BG
-    0xF7C6CA, // DIFF_DEL_INLINE_BG
-    0xF9DCE0, // DIFF_DEL_GUTTER_BG
-    0xDC2626, // DIFF_DEL_ACCENT
-    0xF6F6F8, // DIFF_EMPTY_SLOT_BG
-    0xF3F4F6, // DIFF_SPINE_BG
-    0xEFF1F5, // DIFF_FOLD_ROW_BG
+    0x2D68D61C, // TREE_ROW_SELECTED_BG
+    0xB8730E12, // TREE_ROW_EXCLUDED_BG
+    0xB8730E1C, // TREE_ROW_EXCLUDED_HOVER_BG
+    0x85602BFF, // TREE_TEXT_EXCLUDED
+    0x5E6775FF, // TREE_TEXT_DOTFILE
+    0x272C35FF, // TREE_TEXT_MODULE
+    0x333944FF, // TREE_TEXT_NORMAL
+    0x68717EFF, // TREE_DIR_NORMAL
+    0x4E5663FF, // TREE_DIR_MODULE
+    0x2D68D6FF, // TREE_DIR_MODULE_BADGE
+    0x2D68D6FF, // TREE_DIR_SOURCE_ROOT
+    0x15855EFF, // TREE_DIR_TEST_ROOT
+    0x68717EFF, // TREE_DIR_RESOURCES_ROOT
+    0xB8730EFF, // TREE_DIR_RESOURCES_BADGE
+    0x946628FF, // TREE_DIR_EXCLUDED
+    0x2D68D6FF, // TREE_FILE_MAVEN
+    0x15855EFF, // TREE_FILE_SPRING_CONFIG
+    0x2D68D6FF, // TREE_FILE_JVM
+    0xB85A08FF, // TREE_FILE_MARKUP
+    0x0E7AB5FF, // TREE_FILE_GO
+    0xB84214FF, // TREE_FILE_RUST
+    0x2D68D6FF, // TREE_FILE_JS_TS
+    0x24639EFF, // TREE_FILE_PYTHON
+    0x703FD9FF, // TREE_FILE_DATA
+    0x2D68D6FF, // TREE_FILE_IMAGE
+    0x4E5663FF, // TREE_FILE_TEXT
+    // 90..105 Diff Light (--ui-diff-*)
+    0x2D68D614, // DIFF_MOD_LINE_BG
+    0x2D68D62A, // DIFF_MOD_INLINE_BG
+    0x2D68D61A, // DIFF_MOD_GUTTER_BG
+    0x2D68D6FF, // DIFF_MOD_ACCENT
+    0x15855E15, // DIFF_ADD_LINE_BG
+    0x15855E2C, // DIFF_ADD_INLINE_BG
+    0x15855E1E, // DIFF_ADD_GUTTER_BG
+    0x15855EFF, // DIFF_ADD_ACCENT
+    0xCC3B4812, // DIFF_DEL_LINE_BG
+    0xCC3B4829, // DIFF_DEL_INLINE_BG
+    0xCC3B481A, // DIFF_DEL_GUTTER_BG
+    0xCC3B48FF, // DIFF_DEL_ACCENT
+    0xEFF1F4FF, // DIFF_EMPTY_SLOT_BG
+    0xE8EAEEFF, // DIFF_SPINE_BG
+    0xE4E7ECFF, // DIFF_FOLD_ROW_BG
+    // 105..119 Vibrancy Shell, Float, Code Header, Prose, Scrollbar & Sidebar Island
+    0xE2E4E8E8, // BG_SHELL (calm neutral stone outer trough over MicaAlt / Blurred)
+    0xFAFAFCF7, // BG_FLOAT (soft frosted popover rgba(250,250,252,0.97))
+    0x1F232924, // BORDER_FLOAT (neutral hairline border)
+    0x14171D33, // BG_SCRIM (neutral scrim rgba(20,23,29,0.20))
+    0xECEEF2FF, // BG_CODE_HEADER
+    0x1F232910, // BG_INLINE_CODE (6.3% neutral graphite tint)
+    0x2D68D6FF, // BORDER_QUOTE
+    0xE8EAEFCC, // BG_CHAT_USER (calm neutral user bubble)
+    0xDDE0E6C8, // BG_CONTROL_HOVER
+    0x1F232929, // SCROLLBAR_THUMB
+    0x1F23294D, // SCROLLBAR_THUMB_HOVER
+    0x00000000, // TREE_BG (transparent — inherits recessed BG_SIDEBAR island)
+    0x3B414CFF, // TEXT_PROSE (~9.0:1 matte editorial graphite for calm long-form reading)
+    0xECEDF0FF, // BG_SIDEBAR (recessed neutral alabaster left navigation island)
 ];
 
 #[inline]
-pub fn resolve_hex(token_or_hex: u32) -> u32 {
+pub fn resolve_rgba(token_or_hex: u32) -> u32 {
     if (token_or_hex & TOKEN_TAG_MASK) == TOKEN_TAG {
         let idx = (token_or_hex & 0x00FF_FFFF) as usize;
         let table = if is_light_theme() {
@@ -432,63 +480,80 @@ pub fn resolve_hex(token_or_hex: u32) -> u32 {
         } else {
             &DARK_PALETTE
         };
-        table.get(idx).copied().unwrap_or(0xFF00FF)
+        table.get(idx).copied().unwrap_or(0xFF00FFFF)
     } else {
-        token_or_hex
+        (token_or_hex << 8) | 0xFF
     }
 }
 
+#[cfg(test)]
+#[inline]
+pub fn resolve_hex(token_or_hex: u32) -> u32 {
+    (resolve_rgba(token_or_hex) >> 8) & 0x00FF_FFFF
+}
+
 pub fn c(token_or_hex: u32) -> Hsla {
-    rgb(resolve_hex(token_or_hex)).into()
+    rgba(resolve_rgba(token_or_hex)).into()
+}
+
+/// Translucent smoked-glass / ice-mist outer shell gradient layered over Windows 11
+/// `MicaAltBackdrop` or macOS `Blurred`. Kept strictly darker (in Dark) or cooler/deeper
+/// (in Light) than both `BG_SIDEBAR` and `BG_CANVAS` so the twin rounded islands lift cleanly
+/// out of the outer trough.
+pub fn shell_background() -> Background {
+    let base = c(BG_SHELL);
+    if is_light_theme() {
+        linear_gradient(
+            150.0,
+            linear_color_stop(rgba(0xE7E9EDE6), 0.0),
+            linear_color_stop(base, 1.0),
+        )
+    } else {
+        linear_gradient(
+            145.0,
+            linear_color_stop(rgba(0x0C0C10E6), 0.0),
+            linear_color_stop(base, 1.0),
+        )
+    }
 }
 
 pub fn apply_button_colors(theme: &mut Theme) {
     theme.shadow = false;
     let light = is_light_theme();
-    theme.button = c(BG_CARD);
-    theme.button_hover = c(BG_HOVER);
+    theme.button = c(BG_INPUT);
+    theme.button_hover = c(BG_CONTROL_HOVER);
     theme.button_active = c(BG_ACTIVE);
     theme.button_foreground = c(TEXT_PRIMARY);
 
-    // Primary CTA: Quire charcoal in Warm Paper Light, crisp cobalt in Graphite Dark.
-    if light {
-        theme.primary = c(CTA_BG);
-        theme.primary_hover = c(CTA_HOVER);
-        theme.primary_active = c(0x111110);
-        theme.primary_foreground = c(CTA_FG);
-        theme.button_primary = c(CTA_BG);
-        theme.button_primary_hover = c(CTA_HOVER);
-        theme.button_primary_active = c(0x111110);
-        theme.button_primary_foreground = c(CTA_FG);
-    } else {
-        theme.primary = c(0x3B76E1);
-        theme.primary_hover = c(0x4D86EC);
-        theme.primary_active = c(0x2F64C7);
-        theme.primary_foreground = c(TEXT_ON_PRIMARY);
-        theme.button_primary = c(0x326AD2);
-        theme.button_primary_hover = c(0x3E78E3);
-        theme.button_primary_active = c(0x295BB8);
-        theme.button_primary_foreground = c(TEXT_ON_PRIMARY);
-    }
+    // Primary CTA: Obsidian silver-white (`#ECECEF` / `#09090B`) in Dark,
+    // Neutral Alabaster cobalt (`#2D68D6` / `#FFFFFF`) in Light.
+    let primary_active = if light { c(0x1D4A9E) } else { c(0xD8D8DF) };
+    theme.primary = c(CTA_BG);
+    theme.primary_hover = c(CTA_HOVER);
+    theme.primary_active = primary_active;
+    theme.primary_foreground = c(CTA_FG);
+    theme.button_primary = c(CTA_BG);
+    theme.button_primary_hover = c(CTA_HOVER);
+    theme.button_primary_active = primary_active;
+    theme.button_primary_foreground = c(CTA_FG);
 
-    let secondary_bg = if light { c(BG_CHROME) } else { c(BG_CARD) };
-    theme.secondary = secondary_bg;
-    theme.secondary_hover = c(BG_HOVER);
+    theme.secondary = c(BG_INPUT);
+    theme.secondary_hover = c(BG_CONTROL_HOVER);
     theme.secondary_active = c(BG_ACTIVE);
     theme.secondary_foreground = c(TEXT_SECONDARY);
-    theme.button_secondary = secondary_bg;
-    theme.button_secondary_hover = c(BG_HOVER);
+    theme.button_secondary = c(BG_INPUT);
+    theme.button_secondary_hover = c(BG_CONTROL_HOVER);
     theme.button_secondary_active = c(BG_ACTIVE);
     theme.button_secondary_foreground = c(TEXT_PRIMARY);
 
     theme.danger = c(ACCENT_RED);
     theme.button_danger = c(ACCENT_RED_BG);
-    theme.button_danger_hover = if light { c(0xF6D8DB) } else { c(0x442228) };
-    theme.button_danger_active = if light { c(0xEFC5CA) } else { c(0x552B33) };
+    theme.button_danger_hover = c(ACCENT_RED).opacity(if light { 0.18 } else { 0.22 });
+    theme.button_danger_active = c(ACCENT_RED).opacity(if light { 0.26 } else { 0.30 });
     theme.button_danger_foreground = c(ACCENT_RED_TEXT);
     theme.button_success = c(ACCENT_GREEN_BG);
-    theme.button_success_hover = if light { c(0xD3ECDF) } else { c(0x1D3B2E) };
-    theme.button_success_active = if light { c(0xBFE2D0) } else { c(0x234A39) };
+    theme.button_success_hover = c(ACCENT_GREEN).opacity(if light { 0.18 } else { 0.21 });
+    theme.button_success_active = c(ACCENT_GREEN).opacity(if light { 0.25 } else { 0.29 });
     theme.button_success_foreground = c(ACCENT_GREEN_TEXT);
 
     theme.accent = c(BG_HOVER);
@@ -497,28 +562,52 @@ pub fn apply_button_colors(theme: &mut Theme) {
 
 /// Applies active theme styling to all `gpui-component` inputs, textareas, lists, and popovers globally.
 pub fn apply_input_theme(theme: &mut Theme) {
-    let light = is_light_theme();
     theme.focus_ring = false;
     theme.radius = px(RADIUS_MD);
     theme.colors.background = c(BG_CANVAS);
     theme.colors.foreground = c(TEXT_PRIMARY);
-    theme.colors.secondary = if light { c(BG_CHROME) } else { c(BG_CARD) };
+    theme.colors.secondary = c(BG_INPUT);
     theme.colors.secondary_foreground = c(TEXT_SECONDARY);
     theme.colors.muted = c(BG_ACTIVE);
     theme.colors.muted_foreground = c(TEXT_MUTED);
     theme.colors.border = c(BORDER_SUBTLE);
-    theme.colors.input = c(BORDER_STRONG);
-    theme.colors.ring = c(ACCENT_BLUE);
-    theme.colors.popover = c(BG_CARD);
+    theme.colors.input = c(BORDER_SUBTLE);
+    theme.colors.ring = if is_light_theme() {
+        c(ACCENT_BLUE).opacity(0.42)
+    } else {
+        rgba(0xFFFFFF38).into()
+    };
+    theme.colors.popover = c(BG_FLOAT);
     theme.colors.popover_foreground = c(TEXT_PRIMARY);
     theme.colors.list = c(BG_PANEL);
     theme.colors.list_hover = c(BG_HOVER);
     theme.colors.list_active = c(BG_ACTIVE);
     theme.colors.list_active_border = c(BORDER_STRONG);
-    theme.colors.link = c(ACCENT_BLUE);
-    theme.colors.link_hover = c(ACCENT_BLUE_TEXT);
-    theme.colors.scrollbar_thumb = if light { c(0xD4D4D8) } else { c(0x3A3E4A) };
-    theme.colors.scrollbar_thumb_hover = if light { c(0xA1A1AA) } else { c(0x525766) };
+    // DataTable surface & hairline tokens aligned with Vibrancy Obsidian / Light Mist.
+    // Keep `table` transparent so `DataTable` never paints unrounded 90° corners over
+    // its parent `island_frame(BG_CANVAS)` rounded border.
+    theme.colors.table = gpui::transparent_black();
+    theme.colors.table_head = c(BG_PANEL);
+    theme.colors.table_head_foreground = c(TEXT_SECONDARY);
+    theme.colors.table_even = if is_light_theme() {
+        rgba(0x0F172A06).into()
+    } else {
+        rgba(0xFFFFFF05).into()
+    };
+    theme.colors.table_hover = c(BG_HOVER);
+    theme.colors.table_active = c(BG_ACTIVE);
+    theme.colors.table_active_border = c(ACCENT_BLUE);
+    theme.colors.table_row_border = c(BORDER_SUBTLE);
+    // Restrained obsidian monochrome links in Dark (`#CBD5E1` -> `#FFFFFF`), crisp cobalt in Light Mist.
+    if is_light_theme() {
+        theme.colors.link = c(ACCENT_BLUE);
+        theme.colors.link_hover = c(ACCENT_BLUE_TEXT);
+    } else {
+        theme.colors.link = rgba(0xC8D2E3FF).into();
+        theme.colors.link_hover = rgba(0xFFFFFFFF).into();
+    }
+    theme.colors.scrollbar_thumb = c(SCROLLBAR_THUMB);
+    theme.colors.scrollbar_thumb_hover = c(SCROLLBAR_THUMB_HOVER);
 }
 
 /// Atomically switches the entire app (`theme.rs` tokens + `gpui_component::Theme` +
@@ -550,7 +639,7 @@ pub fn apply_theme_mode(mode: UiThemeMode, cx: &mut App) {
             theme.font_size = prev_font_size;
             theme.mono_font_size = prev_mono_size;
         }
-        theme.window_radius = px(10.0);
+        theme.window_radius = px(16.0);
         theme.colors.window_border = c(BORDER_SUBTLE);
         apply_button_colors(theme);
         apply_code_editor_theme(theme);
@@ -558,7 +647,26 @@ pub fn apply_theme_mode(mode: UiThemeMode, cx: &mut App) {
     });
 }
 
-/// Primary CTA button (`30px` height).
+fn primary_cta_shadow() -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: hsla(0.0, 0.0, 1.0, 0.24),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(0.0),
+            inset: true,
+        },
+        BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, if is_light_theme() { 0.14 } else { 0.24 }),
+            offset: point(px(0.0), px(2.0)),
+            blur_radius: px(6.0),
+            spread_radius: px(0.0),
+            inset: false,
+        },
+    ]
+}
+
+/// Primary CTA button (`30px` height, specular top highlight + subtle lift).
 pub fn primary_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .small()
@@ -566,6 +674,7 @@ pub fn primary_button(id: impl Into<ElementId>) -> Button {
         .h(px(30.))
         .px_3()
         .rounded(px(RADIUS_MD))
+        .shadow(primary_cta_shadow())
         .text_size(text_ui())
 }
 
@@ -581,7 +690,7 @@ pub fn compact_ghost_button(id: impl Into<ElementId>) -> Button {
         .text_color(c(TEXT_SECONDARY))
 }
 
-/// Compact toolbar secondary button (`28px` height).
+/// Compact toolbar secondary button (`28px` height, translucent control fill + top rim).
 pub fn compact_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .xsmall()
@@ -591,23 +700,31 @@ pub fn compact_button(id: impl Into<ElementId>) -> Button {
         .rounded(px(RADIUS_MD))
         .border_1()
         .border_color(c(BORDER_SUBTLE))
+        .shadow(vec![BoxShadow {
+            color: hsla(0.0, 0.0, 1.0, if is_light_theme() { 0.85 } else { 0.07 }),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(0.0),
+            inset: true,
+        }])
         .text_size(text_caption())
 }
 
-/// Compact toolbar primary button (`28px` height, restrained tint).
+/// Compact toolbar primary CTA button (`28px` height, Obsidian silver-white in Dark /
+/// Neutral Alabaster cobalt in Light, matching [`primary_button`] with top specular highlight).
 pub fn compact_primary_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .xsmall()
-        .ghost()
+        .primary()
         .h(px(28.))
-        .px_2p5()
+        .px_3()
         .rounded(px(RADIUS_MD))
-        .bg(c(ACCENT_BLUE_BG))
+        .shadow(primary_cta_shadow())
         .text_size(text_caption())
-        .text_color(c(ACCENT_BLUE_TEXT))
+        .font_weight(gpui::FontWeight::MEDIUM)
 }
 
-/// Compact inline danger button (`28px` height, restrained crimson tint).
+/// Compact inline danger button (`28px` height, restrained crimson tint + hairline border).
 pub fn compact_danger_button(id: impl Into<ElementId>) -> Button {
     Button::new(id)
         .xsmall()
@@ -615,6 +732,8 @@ pub fn compact_danger_button(id: impl Into<ElementId>) -> Button {
         .h(px(28.))
         .px_2p5()
         .rounded(px(RADIUS_MD))
+        .border_1()
+        .border_color(c(ACCENT_RED_BORDER))
         .text_size(text_caption())
 }
 
@@ -629,42 +748,15 @@ pub fn action_button(id: impl Into<ElementId>) -> Button {
         .text_size(text_ui())
 }
 
-/// Square ghost icon-only button (`28x28`, zero horizontal padding).
-pub fn icon_button(id: impl Into<ElementId>) -> Button {
-    Button::new(id)
-        .small()
-        .ghost()
-        .w(px(28.))
-        .h(px(28.))
-        .px_0()
-        .rounded(px(RADIUS_MD))
-}
-
-/// Unified recessed search input (`34px` height, subtle hairline border, clear button).
-pub fn search_input(state: &Entity<InputState>) -> Input {
-    Input::new(state)
-        .small()
-        .h(px(34.))
-        .px_3()
-        .rounded(px(RADIUS_MD))
-        .bg(c(BG_INPUT))
-        .border_color(c(BORDER_SUBTLE))
-        .text_size(text_ui())
-        .cleanable(true)
-        .prefix(icon(IconName::Search, 14.0).text_color(c(TEXT_MUTED)))
-}
-
 // Concentric Border-Radius Scale (Single Source of Truth — zero ad-hoc 2px sharp corners)
 pub const RADIUS_SM: f32 = 6.0;
 pub const RADIUS_MD: f32 = 8.0;
-pub const RADIUS_LG: f32 = 12.0;
-pub const RADIUS_XL: f32 = 20.0;
+pub const RADIUS_LG: f32 = 14.0;
 
 // Layout Metrics
-pub const TITLEBAR_HEIGHT: f32 = 40.0;
+pub const TITLEBAR_HEIGHT: f32 = 46.0;
 pub const SUBBAR_HEIGHT: f32 = 40.0;
 pub const STATUSBAR_HEIGHT: f32 = 28.0;
-pub const RAIL_WIDTH: f32 = 46.0;
 pub const STAGE_MIN_WIDTH: f32 = 360.0;
 pub const SIDEBAR_WIDTH: f32 = 284.0;
 pub const SIDEBAR_MIN_WIDTH: f32 = 208.0;
@@ -693,7 +785,7 @@ impl RightPaneSize {
     pub const fn default_width(self) -> f32 {
         match self {
             Self::Compact => 340.0,
-            Self::Conversation => 460.0,
+            Self::Conversation => 420.0,
             Self::Preview => 520.0,
         }
     }
@@ -781,6 +873,15 @@ pub fn lh_caption() -> Rems {
     fs(17.0)
 }
 
+/// Desktop explorer & navigation item scale: sidebar session rows, file lists — `13px / 18px`.
+pub fn text_nav() -> Rems {
+    fs(13.0)
+}
+
+pub fn lh_nav() -> Rems {
+    fs(18.0)
+}
+
 /// Primary interactive chrome: sidebar rows, buttons, inputs, pickers, menu rows, tabs — `14px / 20px`.
 /// Matches WinUI 3 Fluent 2 `14epx / 20px` and hits Microsoft YaHei UI's 96-DPI hinting grid.
 pub fn text_ui() -> Rems {
@@ -830,6 +931,12 @@ pub trait TypographyExt: Styled + Sized {
         self.text_size(text_caption()).line_height(lh_caption())
     }
 
+    /// `13px / 18px` — Dense navigation trees, file lists, and secondary workspace tabs.
+    #[allow(dead_code)]
+    fn typo_nav(self) -> Self {
+        self.text_size(text_nav()).line_height(lh_nav())
+    }
+
     /// `14px / 20px` — Primary UI chrome (sidebar, buttons, tabs, form fields, list items).
     fn typo_ui(self) -> Self {
         self.text_size(text_ui()).line_height(lh_ui())
@@ -853,11 +960,61 @@ pub trait TypographyExt: Styled + Sized {
 
 impl<T: Styled> TypographyExt for T {}
 
-/// Shared editorial `TextViewStyle` for Markdown surfaces (AI replies, Wiki, Inspector, Code preview).
+/// Shared editorial `TextViewStyle` for Markdown surfaces (AI replies, Wiki, Inspector, Code preview),
+/// calibrated to Vibrancy Obsidian / Light Mist `.ui-prose` code blocks, headings, and tables.
 pub fn markdown_prose_style() -> TextViewStyle {
-    let mut style = TextViewStyle::default().paragraph_gap(rems(0.875));
+    let light = is_light_theme();
+    let code_block = StyleRefinement::default()
+        .bg(c(if light { BG_PANEL } else { EDITOR_BG }))
+        .border_1()
+        .border_color(c(BORDER_SUBTLE))
+        .rounded(px(RADIUS_MD));
+    let table = StyleRefinement::default()
+        .border_color(c(BORDER_SUBTLE))
+        .rounded(px(RADIUS_MD));
+    let table_head = StyleRefinement::default()
+        .bg(c(BG_INPUT))
+        .text_color(c(TEXT_MUTED));
+    let table_cell = StyleRefinement::default().border_color(c(BORDER_SUBTLE));
+
+    let mut style = TextViewStyle::default()
+        .paragraph_gap(rems(0.875))
+        .heading_font_size(|level, base| {
+            let scale = match level {
+                1 => 1.35,
+                2 => 1.125,
+                3 => 0.95,
+                _ => 0.90,
+            };
+            base * scale
+        })
+        .code_block(code_block)
+        .inline_code(HighlightStyle {
+            background_color: Some(c(BG_INLINE_CODE)),
+            color: Some(c(TEXT_PRIMARY)),
+            ..Default::default()
+        })
+        .table(table)
+        .table_head(table_head)
+        .table_cell(table_cell);
     style.highlight_theme = islands_highlight_theme();
     style
+}
+
+/// Applies the full Vibrancy Obsidian / Light Mist `.ui-prose` styling (headings, code blocks,
+/// clean single-layer inline code highlight, blockquote left rail, and tables) to any `TextView`.
+pub fn apply_prose_text_view(tv: TextView) -> TextView {
+    let blockquote = StyleRefinement::default()
+        .bg(c(BG_INPUT))
+        .border_l(px(2.5))
+        .border_color(c(BORDER_QUOTE))
+        .rounded_tr(px(RADIUS_SM))
+        .rounded_br(px(RADIUS_SM))
+        .px_3()
+        .py_2()
+        .text_color(c(TEXT_SECONDARY));
+    tv.style(markdown_prose_style())
+        .blockquote_style(blockquote)
 }
 
 pub fn apply_ui_font_size(size: u8, cx: &mut App) {
@@ -1022,11 +1179,11 @@ pub fn agent_icon(kind: aio_agent::AgentKind, size: f32) -> gpui::Img {
     gpui::img(image.clone()).size(px(snapped)).flex_shrink_0()
 }
 
-// Terminal palette — intentionally stays deep charcoal in BOTH Dark & Light themes so standard
-// ANSI escape colors remain crisp and legible.
-pub const TERMINAL_BG: u32 = 0x131417;
-pub const TERMINAL_FG: u32 = 0xE5E7EB;
-pub const TERMINAL_MUTED: u32 = 0x707888;
+// Terminal palette — shares `--ui-code-bg` (`#0F1014`) in BOTH Dark & Light themes so standard
+// ANSI escape colors remain crisp, high-contrast, and unified with code surfaces.
+pub const TERMINAL_BG: u32 = 0x0F1014;
+pub const TERMINAL_FG: u32 = 0xE4E6EC;
+pub const TERMINAL_MUTED: u32 = 0x7A8090;
 pub const TERMINAL_ANSI: [u32; 16] = [
     0x1C1E24, 0xF47882, 0x7FD6A4, 0xE7C776, 0x66ABFF, 0xC599F6, 0x6CCED8, 0xD3DAE4, 0x707888,
     0xFF959B, 0x9DE5B6, 0xF8DFA0, 0x8CC2FF, 0xD9B4FF, 0x91E8EC, 0xF4F6FB,
@@ -1148,16 +1305,28 @@ mod tests {
     fn dual_theme_tokens_resolve_distinct_dark_and_light_palettes() {
         set_active_theme_mode_raw(UiThemeMode::Dark);
         let dark_canvas = resolve_hex(BG_CANVAS);
+        let dark_sidebar = resolve_hex(BG_SIDEBAR);
         let dark_cta = resolve_hex(CTA_BG);
+        let dark_shell_rgba = resolve_rgba(BG_SHELL);
         set_active_theme_mode_raw(UiThemeMode::Light);
         let light_canvas = resolve_hex(BG_CANVAS);
+        let light_sidebar = resolve_hex(BG_SIDEBAR);
         let light_cta = resolve_hex(CTA_BG);
+        let light_shell_rgba = resolve_rgba(BG_SHELL);
         set_active_theme_mode_raw(UiThemeMode::Dark);
 
-        assert_eq!(dark_canvas, 0x16171B);
-        assert_eq!(light_canvas, 0xFFFFFF);
+        assert_eq!(dark_canvas, 0x141418);
+        assert_eq!(dark_sidebar, 0x0E0E12);
+        assert!(dark_sidebar < dark_canvas);
+        assert_eq!(dark_cta, 0xECECEF);
+        assert_eq!(light_canvas, 0xF5F6F8);
+        assert_eq!(light_sidebar, 0xECEDF0);
+        assert!(light_sidebar < light_canvas);
+        assert_eq!(light_cta, 0x2D68D6);
         assert_ne!(dark_cta, light_cta);
-        assert_eq!(light_cta, 0x0D0D0D);
+        assert!(dark_shell_rgba & 0xFF < 0xFF);
+        assert!(light_shell_rgba & 0xFF < 0xFF);
+        assert_eq!(resolve_rgba(0x112233), 0x112233FF);
     }
 
     #[test]

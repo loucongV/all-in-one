@@ -1,11 +1,10 @@
 use aio_platform::ExecutionEnv;
 use aio_workbench::SessionStatus;
-use gpui::prelude::FluentBuilder as _;
-use gpui::{Context, InteractiveElement, IntoElement, MouseButton, Styled, Window, div, px};
+use gpui::{Context, InteractiveElement, IntoElement, MouseButton, Window};
 
 use super::preview::{is_absolute_any_os_path, join_env_path, resolve_attachment_host_path_for_env};
 use super::{AioApp, DomainTab, ResizeTarget};
-use crate::theme::{ACCENT_BLUE, BORDER_SUBTLE, RightPaneSize, c};
+use crate::theme::RightPaneSize;
 use crate::views::agent_stage::{
     QuoteSessionItem, build_quote_session_items_for_path, matching_project_id_for_path,
 };
@@ -220,16 +219,9 @@ impl AioApp {
         };
 
         let host_file = Self::resolve_session_host_file(&env, &cwd, &raw_file);
-        let opened_diff = self.code.update(cx, |view, cx| {
-            view.open_working_diff_by_host_path(host_file.clone(), target_line, cx)
+        self.code.update(cx, |view, cx| {
+            view.open_working_diff_by_host_path(host_file, target_line, window, cx);
         });
-        if !opened_diff {
-            let target_pos = target_line.map(|line| (line.saturating_sub(1), 0));
-            self.code.update(cx, |view, cx| {
-                view.open_file(host_file, EditorPane::Primary, target_pos, true, window, cx);
-            });
-            self.show_toast("该文件不在 Git 仓库中，已打开源文件", cx);
-        }
 
         if self.domain != DomainTab::Code {
             self.select_domain(DomainTab::Code, window, cx);
@@ -244,7 +236,7 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sidebars.code_open = true;
+        self.sidebars.set_open(DomainTab::Code, true);
         if let Some(first_file) = self.changed_files.first().map(|f| f.path.clone()) {
             self.open_session_diff_in_code(session_id, first_file, None, window, cx);
         } else {
@@ -326,16 +318,7 @@ impl AioApp {
 
     pub(super) fn render_code_agent_split_handle(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.resizing == Some(ResizeTarget::CodeAgentSplit);
-        div()
-            .id("code-agent-split-handle")
-            .w(px(4.0))
-            .h_full()
-            .flex_shrink_0()
-            .cursor_col_resize()
-            .when(active, |d| d.bg(c(ACCENT_BLUE)))
-            .border_l_1()
-            .border_color(c(BORDER_SUBTLE))
-            .hover(|s| s.bg(c(ACCENT_BLUE)))
+        crate::ui::vertical_trough_seam("code-agent-split-handle", "code-agent-split-seam", active)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {

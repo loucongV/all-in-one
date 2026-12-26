@@ -52,16 +52,13 @@ impl AioApp {
         let is_preview_tab = self.inspector_tab == InspectorTab::Preview;
 
         layout
-            .panel()
-            .overflow_hidden()
-            .rounded_r(px(crate::theme::RADIUS_LG - 1.0))
-            .when(!is_preview_tab, |d| d.bg(c(BG_PANEL)))
+            .panel(if is_preview_tab { BG_CANVAS } else { BG_PANEL })
             .child(
                 // Single unified subbar header row (no stacked second toolbar)
                 div()
                     .h(px(SUBBAR_HEIGHT))
                     .px_4()
-                    .rounded_tr(px(crate::theme::RADIUS_LG - 1.0))
+                    .rounded_t(px(crate::theme::RADIUS_LG - 1.0))
                     .bg(c(BG_PANEL))
                     .border_b_1()
                     .border_color(c(BORDER_SUBTLE))
@@ -481,8 +478,7 @@ impl AioApp {
                             .line_height(crate::theme::lh_body())
                             .text_color(c(TEXT_PRIMARY))
                             .child(
-                                TextView::new(&tv_state)
-                                    .style(crate::theme::markdown_prose_style())
+                                crate::theme::apply_prose_text_view(TextView::new(&tv_state))
                                     .selectable(true)
                                     .on_link_click(move |href, _ev, window, cx| {
                                         let target = href.to_string();

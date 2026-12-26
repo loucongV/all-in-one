@@ -11,7 +11,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable, Sizable,
+    ActiveTheme as _, Sizable,
     button::{Button, ButtonVariants},
     menu::PopupMenuItem,
     switch::Switch,
@@ -20,6 +20,9 @@ use gpui_component::{
 use super::{path_tooltip, row_divider, setting_row};
 use crate::app_view::AioApp;
 use crate::theme::*;
+use crate::ui::{
+    BadgeTone, badge, control_inset_shadow, surface_card, surface_shadow, tactile_shadow,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Choice {
@@ -302,12 +305,13 @@ impl AioApp {
             opts
         };
 
-        // Compact horizontal Provider switcher (Cursor / Cherry Studio pattern)
+        let light = is_light_theme();
+        // Compact horizontal Provider switcher (Vibrancy Obsidian / Light Mist tactile cards)
         let provider_cards = div()
             .w_full()
             .flex()
             .flex_wrap()
-            .gap_2p5()
+            .gap_3()
             .children(AgentKind::ALL.into_iter().map(|agent| {
                 let enabled = settings.agents[&agent].enabled;
                 let selected = kind == agent;
@@ -337,36 +341,77 @@ impl AioApp {
                 };
                 div()
                     .id(SharedString::from(format!("provider-card-{}", agent.id())))
+                    .relative()
                     .flex_1()
                     .min_w(px(200.))
                     .px_3p5()
                     .py_3()
-                    .rounded_lg()
+                    .rounded(px(RADIUS_LG))
                     .cursor_pointer()
-                    .bg(if selected { c(BG_CARD) } else { c(BG_PANEL) })
+                    .bg(if selected {
+                        c(if light { BG_CARD } else { BG_ACTIVE })
+                    } else {
+                        c(BG_PANEL)
+                    })
                     .border_1()
                     .border_color(if selected {
-                        c(ACCENT_BLUE)
+                        c(BORDER_STRONG)
                     } else {
                         c(BORDER_SUBTLE)
                     })
-                    .when(!selected, |d| d.hover(|s| s.bg(c(BG_HOVER))))
+                    .shadow(if selected {
+                        if light {
+                            tactile_shadow()
+                        } else {
+                            control_inset_shadow()
+                        }
+                    } else {
+                        surface_shadow()
+                    })
+                    .when(!selected, |d| {
+                        d.hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
+                    })
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_2()
+                    .gap_2p5()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.editor.kind != agent {
                             this.edit_agent(agent, window, cx);
                         }
                     }))
+                    .when(selected, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left(px(0.0))
+                                .top(px(12.0))
+                                .bottom(px(12.0))
+                                .w(px(2.5))
+                                .rounded_full()
+                                .bg(c(if light { ACCENT_BLUE } else { CTA_BG })),
+                        )
+                    })
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2p5()
                             .min_w_0()
-                            .child(agent_icon(agent, 22.))
+                            .child(
+                                div()
+                                    .size(px(32.))
+                                    .flex_shrink_0()
+                                    .rounded(px(RADIUS_MD))
+                                    .bg(c(BG_INPUT))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .shadow(control_inset_shadow())
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(agent_icon(agent, 18.)),
+                            )
                             .child(
                                 div()
                                     .flex()
@@ -388,7 +433,7 @@ impl AioApp {
                                             .child(div().size(px(6.)).rounded_full().bg(c(dot_col)))
                                             .child(
                                                 div()
-                                                    .text_size(crate::theme::text_caption())
+                                                    .text_size(crate::theme::text_micro())
                                                     .text_color(c(TEXT_MUTED))
                                                     .truncate()
                                                     .child(status),
@@ -397,17 +442,7 @@ impl AioApp {
                             ),
                     )
                     .when(settings.default == agent, |d| {
-                        d.child(
-                            div()
-                                .flex_shrink_0()
-                                .px_1p5()
-                                .py(px(1.5))
-                                .rounded_sm()
-                                .bg(c(ACCENT_BLUE_BG))
-                                .text_size(crate::theme::text_caption())
-                                .text_color(c(ACCENT_BLUE))
-                                .child("默认"),
-                        )
+                        d.child(badge("默认", BadgeTone::Blue))
                     })
             }));
 
@@ -415,21 +450,10 @@ impl AioApp {
             .then(|| self.render_agent_status_strip(kind, &env, &report, cx))
             .flatten();
 
-        let refresh = (config.enabled && status_strip.is_none()).then(|| {
-            Button::new("refresh-cli-status")
-                .xsmall()
-                .ghost()
-                .icon(IconName::RefreshCw)
-                .accessibility_label("重新检测 CLI 状态")
-                .tooltip("重新检测 CLI 状态")
-                .loading(report.probing)
-                .disabled(report.probing)
-                .on_click(cx.listener(|this, _, _, cx| this.refresh_settings_agent(cx)))
-        });
-
         let provider_header = div()
             .px_4()
             .py_3()
+            .rounded_t(px(RADIUS_LG - 1.0))
             .border_b_1()
             .border_color(c(BORDER_SUBTLE))
             .flex()
@@ -442,7 +466,20 @@ impl AioApp {
                     .items_center()
                     .gap_2p5()
                     .min_w_0()
-                    .child(agent_icon(kind, 24.))
+                    .child(
+                        div()
+                            .size(px(32.))
+                            .flex_shrink_0()
+                            .rounded(px(RADIUS_MD))
+                            .bg(c(BG_INPUT))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .shadow(control_inset_shadow())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(agent_icon(kind, 18.)),
+                    )
                     .child(
                         div()
                             .flex()
@@ -458,7 +495,7 @@ impl AioApp {
                             )
                             .child(
                                 div()
-                                    .text_size(crate::theme::text_caption())
+                                    .text_size(crate::theme::text_micro())
                                     .text_color(c(TEXT_MUTED))
                                     .truncate()
                                     .child(format!("{protocol}{version} · {}", env.label())),
@@ -471,23 +508,13 @@ impl AioApp {
                     .flex()
                     .items_center()
                     .gap_2p5()
-                    .when_some(refresh, |d, button| d.child(button))
                     .when(is_default, |d| {
-                        d.child(
-                            div()
-                                .px_2()
-                                .py(px(2.))
-                                .rounded_sm()
-                                .bg(c(ACCENT_BLUE_BG))
-                                .text_size(crate::theme::text_caption())
-                                .text_color(c(ACCENT_BLUE))
-                                .child("默认智能体"),
-                        )
+                        d.child(badge("默认智能体", BadgeTone::Blue))
                     })
                     .when(!is_default && config.enabled, |d| {
                         d.child(
-                            action_button(SharedString::from(format!("default-{}", kind.id())))
-                                .secondary()
+                            compact_button(SharedString::from(format!("default-{}", kind.id())))
+                                .px_3()
                                 .label("设为默认")
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let mut settings = this.service.agent_settings();
@@ -587,15 +614,7 @@ impl AioApp {
                 },
             )
             .child(
-                div()
-                    .w_full()
-                    .rounded_xl()
-                    .bg(c(BG_PANEL))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
+                surface_card()
                     .child(provider_header)
                     .when_some(status_strip, |card, strip| card.child(strip))
                     .child(self.general_settings(config, &report, path_changed, cx)),
@@ -631,12 +650,13 @@ impl AioApp {
             .then(|| report.health.error.clone())
             .flatten();
 
-        let (card_bg, card_border, badge_bg, icon_name, icon_color, text_color, message) =
+        let (card_bg, card_border, badge_bg, badge_border, icon_name, icon_color, text_color, message) =
             if is_installing_here {
                 (
                     ACCENT_BLUE_BG,
-                    BORDER_SUBTLE,
+                    ACCENT_BLUE_BORDER,
                     BG_CARD,
+                    BORDER_SUBTLE,
                     IconName::Download,
                     ACCENT_BLUE,
                     ACCENT_BLUE_TEXT,
@@ -644,9 +664,10 @@ impl AioApp {
                 )
             } else if is_missing {
                 (
-                    BG_CARD,
+                    BG_INPUT,
                     BORDER_SUBTLE,
                     ACCENT_BLUE_BG,
+                    ACCENT_BLUE_BORDER,
                     IconName::Download,
                     ACCENT_BLUE,
                     TEXT_PRIMARY,
@@ -655,8 +676,9 @@ impl AioApp {
             } else if needs_login {
                 (
                     ACCENT_AMBER_BG,
-                    BORDER_SUBTLE,
+                    ACCENT_AMBER_BORDER,
                     BG_CARD,
+                    BORDER_SUBTLE,
                     IconName::KeyRound,
                     ACCENT_AMBER,
                     TEXT_PRIMARY,
@@ -668,6 +690,7 @@ impl AioApp {
                     ACCENT_RED_BG,
                     ACCENT_RED_BORDER,
                     BG_CARD,
+                    BORDER_SUBTLE,
                     IconName::TriangleAlert,
                     ACCENT_RED,
                     ACCENT_RED_TEXT,
@@ -689,6 +712,7 @@ impl AioApp {
                 .bg(c(card_bg))
                 .border_1()
                 .border_color(c(card_border))
+                .shadow(control_inset_shadow())
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -712,6 +736,8 @@ impl AioApp {
                                         .h(px(28.))
                                         .rounded(px(RADIUS_MD))
                                         .bg(c(badge_bg))
+                                        .border_1()
+                                        .border_color(c(badge_border))
                                         .flex()
                                         .items_center()
                                         .justify_center()
@@ -721,7 +747,7 @@ impl AioApp {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_size(text_ui())
+                                        .text_size(text_caption())
                                         .text_color(c(text_color))
                                         .child(message),
                                 ),
@@ -731,7 +757,31 @@ impl AioApp {
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()
-                                .gap_1p5()
+                                .gap_2()
+                                .when(!is_installing_here, |row| {
+                                    row.child(
+                                        compact_button("retry-agent")
+                                            .px_2p5()
+                                            .label(if report.probing {
+                                                "检测中…"
+                                            } else {
+                                                "重新检测"
+                                            })
+                                            .loading(report.probing)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if !this
+                                                    .service
+                                                    .agent_report_for_env(
+                                                        this.editor.kind,
+                                                        &this.editor.env(),
+                                                    )
+                                                    .probing
+                                                {
+                                                    this.refresh_settings_agent(cx);
+                                                }
+                                            })),
+                                    )
+                                })
                                 .when(is_missing && !is_installing_here, |row| {
                                     row.child(
                                         compact_primary_button("settings-one-click-install")
@@ -748,7 +798,7 @@ impl AioApp {
                                 })
                                 .when(is_installing_here, |row| {
                                     row.child(
-                                        compact_ghost_button("settings-cancel-install")
+                                        compact_button("settings-cancel-install")
                                             .px_3()
                                             .label("取消安装")
                                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -769,18 +819,6 @@ impl AioApp {
                                                     window,
                                                     cx,
                                                 );
-                                            })),
-                                    )
-                                })
-                                .when(!is_installing_here, |row| {
-                                    row.child(
-                                        icon_button("retry-agent")
-                                            .icon(IconName::RefreshCw)
-                                            .tooltip("重新检测")
-                                            .loading(report.probing)
-                                            .disabled(report.probing)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.refresh_settings_agent(cx)
                                             })),
                                     )
                                 }),
@@ -844,29 +882,39 @@ impl AioApp {
             },
         ));
 
+        let can_dec = turns > AUTO_SUMMARIZE_TURN_THRESHOLD_MIN;
+        let can_inc = turns < AUTO_SUMMARIZE_TURN_THRESHOLD_MAX;
         let threshold_stepper = crate::ui::segmented_track()
             .child(
-                Button::new("handoff-turns-dec")
-                    .xsmall()
-                    .ghost()
+                div()
+                    .id("handoff-turns-dec")
+                    .w(px(24.))
                     .h(px(24.))
-                    .w(px(26.))
-                    .disabled(turns <= AUTO_SUMMARIZE_TURN_THRESHOLD_MIN)
-                    .icon(IconName::Minus)
-                    .tooltip("减少触发轮数")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Err(err) =
-                            this.service.set_handoff_auto_turns(turns.saturating_sub(1))
-                        {
-                            this.show_toast(format!("保存轮数阈值失败：{err}"), cx);
-                        } else {
-                            cx.notify();
-                        }
-                    })),
+                    .rounded(px(RADIUS_SM))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(c(TEXT_SECONDARY))
+                    .tooltip(tip("减少触发轮数"))
+                    .when(!can_dec, |d| d.opacity(0.35).cursor_default())
+                    .when(can_dec, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Err(err) =
+                                    this.service.set_handoff_auto_turns(turns.saturating_sub(1))
+                                {
+                                    this.show_toast(format!("保存轮数阈值失败：{err}"), cx);
+                                } else {
+                                    cx.notify();
+                                }
+                            }))
+                    })
+                    .child(icon(IconName::Minus, 13.)),
             )
             .child(
                 div()
-                    .min_w(px(56.))
+                    .min_w(px(52.))
                     .px_1p5()
                     .text_center()
                     .text_size(text_caption())
@@ -875,34 +923,34 @@ impl AioApp {
                     .child(format!("{turns} 轮")),
             )
             .child(
-                Button::new("handoff-turns-inc")
-                    .xsmall()
-                    .ghost()
+                div()
+                    .id("handoff-turns-inc")
+                    .w(px(24.))
                     .h(px(24.))
-                    .w(px(26.))
-                    .disabled(turns >= AUTO_SUMMARIZE_TURN_THRESHOLD_MAX)
-                    .icon(IconName::Plus)
-                    .tooltip("增加触发轮数")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Err(err) =
-                            this.service.set_handoff_auto_turns(turns.saturating_add(1))
-                        {
-                            this.show_toast(format!("保存轮数阈值失败：{err}"), cx);
-                        } else {
-                            cx.notify();
-                        }
-                    })),
+                    .rounded(px(RADIUS_SM))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(c(TEXT_SECONDARY))
+                    .tooltip(tip("增加触发轮数"))
+                    .when(!can_inc, |d| d.opacity(0.35).cursor_default())
+                    .when(can_inc, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Err(err) =
+                                    this.service.set_handoff_auto_turns(turns.saturating_add(1))
+                                {
+                                    this.show_toast(format!("保存轮数阈值失败：{err}"), cx);
+                                } else {
+                                    cx.notify();
+                                }
+                            }))
+                    })
+                    .child(icon(IconName::Plus, 13.)),
             );
 
-        div()
-            .w_full()
-            .rounded_xl()
-            .bg(c(BG_PANEL))
-            .border_1()
-            .border_color(c(BORDER_SUBTLE))
-            .overflow_hidden()
-            .flex()
-            .flex_col()
+        surface_card()
             .child(setting_row("跨 Agent 上下文交接", None, switcher))
             .when(current == HandoffMode::Auto, |card| {
                 card.child(row_divider()).child(setting_row(
@@ -1004,6 +1052,7 @@ impl AioApp {
             .border_1()
             .border_color(c(BORDER_SUBTLE))
             .bg(c(BG_INPUT))
+            .shadow(control_inset_shadow())
             .cursor_pointer()
             .hover(|s| s.border_color(c(BORDER_STRONG)))
             .flex()
@@ -1130,7 +1179,8 @@ impl AioApp {
                     div()
                         .px_4()
                         .py_2p5()
-                        .bg(c(BG_CHROME))
+                        .rounded_b(px(RADIUS_LG - 1.0))
+                        .bg(c(BG_INPUT))
                         .border_t_1()
                         .border_color(c(BORDER_SUBTLE))
                         .flex()
@@ -1160,16 +1210,16 @@ impl AioApp {
                                 .gap_2()
                                 .when(dirty, |d| {
                                     d.child(
-                                        action_button("cancel-settings")
-                                            .secondary()
+                                        compact_button("cancel-settings")
+                                            .px_3()
                                             .label("撤销")
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.edit_agent(kind, window, cx)
                                             })),
                                     )
                                     .child(
-                                        action_button("save-agent")
-                                            .primary()
+                                        compact_primary_button("save-agent")
+                                            .px_3()
                                             .label("保存更改")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.save_parameters(cx)

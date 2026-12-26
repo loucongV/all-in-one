@@ -690,7 +690,6 @@ impl CodeWorkbenchView {
             .min_w_0()
             .min_h_0()
             .h_full()
-            .bg(c(EDITOR_BG))
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -700,7 +699,7 @@ impl CodeWorkbenchView {
                 let rollback_entry_menu = rollback_entry.clone();
                 let rollback_repo_menu = rollback_repo.clone();
                 div()
-                    .h(px(36.0))
+                    .h(px(crate::theme::SUBBAR_HEIGHT))
                     .w_full()
                     .flex_shrink_0()
                     .border_b_1()
@@ -806,7 +805,8 @@ impl CodeWorkbenchView {
                                                 this.open_file(
                                                     open_path.clone(),
                                                     EditorPane::Primary,
-                                                    jump_source_line.map(|ln| (ln, 1)),
+                                                    jump_source_line
+                                                        .map(|ln| (ln.saturating_sub(1), 0)),
                                                     true,
                                                     window,
                                                     cx,
@@ -1099,6 +1099,9 @@ impl CodeWorkbenchView {
         right_label: &str,
         display_path: &str,
     ) -> AnyElement {
+        let left_tip = format!("{left_label} · {display_path}");
+        let right_tip = format!("{right_label} · {display_path}");
+        let uni_tip = display_path.to_owned();
         match mode {
             DiffViewMode::SideBySide => div()
                 .h(px(26.0))
@@ -1111,12 +1114,18 @@ impl CodeWorkbenchView {
                 .items_center()
                 .child(
                     div()
+                        .id("code-diff-rev-left")
                         .flex_1()
                         .min_w_0()
+                        .h_full()
                         .px_3()
                         .flex()
                         .items_center()
                         .gap_2()
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(left_tip.clone())
+                                .build(window, cx)
+                        })
                         .child(icon(IconName::GitCommitHorizontal, 12.0).text_color(c(TEXT_MUTED)))
                         .child(
                             div()
@@ -1147,12 +1156,18 @@ impl CodeWorkbenchView {
                 )
                 .child(
                     div()
+                        .id("code-diff-rev-right")
                         .flex_1()
                         .min_w_0()
+                        .h_full()
                         .px_3()
                         .flex()
                         .items_center()
                         .gap_2()
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(right_tip.clone())
+                                .build(window, cx)
+                        })
                         .child(icon(IconName::FileDiff, 12.0).text_color(c(ACCENT_BLUE)))
                         .child(
                             div()
@@ -1175,6 +1190,7 @@ impl CodeWorkbenchView {
                 .child(div().w(px(10.0)).flex_shrink_0())
                 .into_any_element(),
             DiffViewMode::Unified => div()
+                .id("code-diff-rev-unified")
                 .h(px(26.0))
                 .w_full()
                 .flex_shrink_0()
@@ -1185,6 +1201,9 @@ impl CodeWorkbenchView {
                 .flex()
                 .items_center()
                 .gap_2()
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(uni_tip.clone()).build(window, cx)
+                })
                 .child(icon(IconName::FileDiff, 12.0).text_color(c(ACCENT_BLUE)))
                 .child(
                     div()
@@ -1476,14 +1495,21 @@ fn render_idea_sbs_row(
     is_active_hunk: bool,
     cx: &mut Context<CodeWorkbenchView>,
 ) -> AnyElement {
-    let (left_bg, left_gutter_bg, left_line_no, left_el) = match &row.left {
+    let (left_bg, left_gutter_bg, left_rail, left_line_no, left_el) = match &row.left {
         Some(cell) => {
             let (bg, gbg) = line_bg_and_gutter(cell.kind);
+            let rail = match cell.kind {
+                DiffLineKind::Added => Some(DIFF_ADD_ACCENT),
+                DiffLineKind::Deleted => Some(DIFF_DEL_ACCENT),
+                DiffLineKind::Modified => Some(DIFF_MOD_ACCENT),
+                DiffLineKind::Context | DiffLineKind::Header => None,
+            };
             let styled = StyledText::new(cell.code.text.clone())
                 .with_highlights(cell.code.highlights.clone());
             (
                 bg,
                 gbg,
+                rail,
                 cell.line_no.map(|n| n.to_string()).unwrap_or_default(),
                 styled.into_any_element(),
             )
@@ -1491,19 +1517,27 @@ fn render_idea_sbs_row(
         None => (
             DIFF_EMPTY_SLOT_BG,
             DIFF_SPINE_BG,
+            None,
             String::new(),
             div().into_any_element(),
         ),
     };
 
-    let (right_bg, right_gutter_bg, right_line_no, right_el) = match &row.right {
+    let (right_bg, right_gutter_bg, right_rail, right_line_no, right_el) = match &row.right {
         Some(cell) => {
             let (bg, gbg) = line_bg_and_gutter(cell.kind);
+            let rail = match cell.kind {
+                DiffLineKind::Added => Some(DIFF_ADD_ACCENT),
+                DiffLineKind::Deleted => Some(DIFF_DEL_ACCENT),
+                DiffLineKind::Modified => Some(DIFF_MOD_ACCENT),
+                DiffLineKind::Context | DiffLineKind::Header => None,
+            };
             let styled = StyledText::new(cell.code.text.clone())
                 .with_highlights(cell.code.highlights.clone());
             (
                 bg,
                 gbg,
+                rail,
                 cell.line_no.map(|n| n.to_string()).unwrap_or_default(),
                 styled.into_any_element(),
             )
@@ -1511,6 +1545,7 @@ fn render_idea_sbs_row(
         None => (
             DIFF_EMPTY_SLOT_BG,
             DIFF_SPINE_BG,
+            None,
             String::new(),
             div().into_any_element(),
         ),
@@ -1528,7 +1563,7 @@ fn render_idea_sbs_row(
         .text_size(crate::theme::text_caption())
         .flex()
         .items_center()
-        // Left code pane
+        // Left code pane (with 3px left semantic diff rail)
         .child(
             div()
                 .flex_1()
@@ -1536,6 +1571,9 @@ fn render_idea_sbs_row(
                 .h_full()
                 .bg(c(left_bg))
                 .px_3()
+                .when_some(left_rail, |d, rail_col| {
+                    d.border_l(px(3.0)).border_color(c(rail_col)).pl(px(9.0))
+                })
                 .flex()
                 .items_center()
                 .text_color(c(TEXT_PRIMARY))
@@ -1635,7 +1673,7 @@ fn render_idea_sbs_row(
                         .child(right_line_no),
                 ),
         )
-        // Right code pane
+        // Right code pane (with 3px left semantic diff rail)
         .child(
             div()
                 .flex_1()
@@ -1643,6 +1681,9 @@ fn render_idea_sbs_row(
                 .h_full()
                 .bg(c(right_bg))
                 .px_3()
+                .when_some(right_rail, |d, rail_col| {
+                    d.border_l(px(3.0)).border_color(c(rail_col)).pl(px(9.0))
+                })
                 .flex()
                 .items_center()
                 .text_color(c(TEXT_PRIMARY))
@@ -1661,11 +1702,11 @@ fn render_idea_uni_row(
     cx: &mut Context<CodeWorkbenchView>,
 ) -> AnyElement {
     let (bg, gutter_bg) = line_bg_and_gutter(row.kind);
-    let (sign, sign_color) = match row.kind {
-        DiffLineKind::Added => ("+", DIFF_ADD_ACCENT),
-        DiffLineKind::Deleted => ("-", DIFF_DEL_ACCENT),
-        DiffLineKind::Modified => ("~", DIFF_MOD_ACCENT),
-        DiffLineKind::Context | DiffLineKind::Header => (" ", TEXT_MUTED),
+    let (sign, sign_color, rail_color) = match row.kind {
+        DiffLineKind::Added => ("+", DIFF_ADD_ACCENT, Some(DIFF_ADD_ACCENT)),
+        DiffLineKind::Deleted => ("-", DIFF_DEL_ACCENT, Some(DIFF_DEL_ACCENT)),
+        DiffLineKind::Modified => ("~", DIFF_MOD_ACCENT, Some(DIFF_MOD_ACCENT)),
+        DiffLineKind::Context | DiffLineKind::Header => (" ", TEXT_MUTED, None),
     };
     let show_revert = can_revert_hunk && row.is_hunk_start && row.hunk_id.is_some();
     let styled = StyledText::new(row.code.text.clone()).with_highlights(row.code.highlights.clone());
@@ -1675,6 +1716,10 @@ fn render_idea_uni_row(
         .w_full()
         .h(px(DIFF_ROW_HEIGHT))
         .bg(c(bg))
+        .when_some(rail_color, |d, rc| {
+            d.border_l(px(3.0)).border_color(c(rc))
+        })
+        .when(rail_color.is_none(), |d| d.pl(px(3.0)))
         .font_family("JetBrains Mono")
         .text_size(crate::theme::text_caption())
         .flex()

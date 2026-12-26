@@ -20,8 +20,8 @@ use aio_workbench::{
 use crate::views::markdown_editor::{MarkdownEditorMode, new_markdown_editor_state};
 use crate::views::modals::vault_picker::VaultPickerContext;
 use gpui::{
-    AppContext as _, ClipboardItem, Context, Entity, EventEmitter, PathPromptOptions, Subscription,
-    Window,
+    AppContext as _, ClipboardItem, Context, Entity, EventEmitter, PathPromptOptions, ScrollHandle,
+    Subscription, Window,
 };
 use gpui_base::input::InputHighlighterFactory;
 use gpui_component::input::{EditorState, InputEvent, InputState, TextareaState};
@@ -80,6 +80,7 @@ pub struct VaultView {
     pub(super) env_filter: Option<VaultEnv>,
     pub(super) search_input: Entity<InputState>,
     pub(super) selected_id: Option<String>,
+    pub(super) secrets_scroll: ScrollHandle,
 
     pub(super) revealed_id: Option<String>,
     pub(super) revealed_payload: Option<VaultSecretPayload>,
@@ -124,18 +125,18 @@ impl VaultView {
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索文档、标签…"));
         let doc_editor_input = cx.new(|cx| {
             new_markdown_editor_state(
-                "输入 Markdown 正文，支持 [[双向链接]] 与 secret://<凭据名>（Ctrl+F 可页内搜索）...",
+                "输入 Markdown 正文，支持 [[双链]] 与 secret://…",
                 highlighter_factory.clone(),
                 window,
                 cx,
             )
         });
         let capture_title_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("标题（可选，留空自动按时间命名）...")
+            InputState::new(window, cx).placeholder("输入标题（留空按时间命名）")
         });
         let capture_body_input = cx.new(|cx| {
             new_markdown_editor_state(
-                "随手粘贴文档、报错日志、排查记录、会议纪要或任何零散想法...\n支持 Markdown 语法高亮、折叠与 Ctrl+F 搜索；按 Ctrl+S 或点击「保存」存入收件箱",
+                "输入或粘贴 Markdown 内容… (Ctrl+S 保存)",
                 highlighter_factory,
                 window,
                 cx,
@@ -250,6 +251,7 @@ impl VaultView {
             env_filter: None,
             search_input,
             selected_id,
+            secrets_scroll: ScrollHandle::new(),
             revealed_id: None,
             revealed_payload: None,
             confirm_delete_id: None,
@@ -290,6 +292,10 @@ impl VaultView {
             .iter()
             .filter(|d| d.section == WikiSection::Raw)
             .count()
+    }
+
+    pub fn wiki_docs(&self) -> &[WikiDocumentSummary] {
+        &self.wiki_docs
     }
 
     pub fn open_wiki_doc_by_path(&mut self, rel_path: String, cx: &mut Context<Self>) {
@@ -474,17 +480,29 @@ impl VaultView {
             return;
         };
         let body = self.doc_editor_input.read(cx).value().to_string();
-        match write_wiki_document(&self.wiki_root, &path, &body, false) {
-            Ok(_) => {
-                self.doc_editing = false;
-                self.doc_dirty = false;
-                self.reload_wiki(cx);
-                cx.emit(VaultEvent::Toast(format!("已保存 {path}")));
-            }
-            Err(err) => {
-                cx.emit(VaultEvent::Toast(format!("{err}")));
-            }
-        }
+        let wiki_root = self.wiki_root.clone();
+        let runtime = self.service.runtime().clone();
+        let path_bg = path.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime
+                .spawn_blocking(move || write_wiki_document(&wiki_root, &path_bg, &body, false))
+                .await;
+            let _ = this.update(cx, |view, cx| match res {
+                Ok(Ok(_)) => {
+                    view.doc_editing = false;
+                    view.doc_dirty = false;
+                    view.reload_wiki(cx);
+                    cx.emit(VaultEvent::Toast(format!("已保存 {path}")));
+                }
+                Ok(Err(err)) => {
+                    cx.emit(VaultEvent::Toast(format!("{err}")));
+                }
+                Err(err) => {
+                    cx.emit(VaultEvent::Toast(format!("保存文档失败：{err}")));
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn open_raw_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -509,19 +527,33 @@ impl VaultView {
             cx.notify();
             return;
         }
-        match create_raw_capture(&self.wiki_root, &title, &body) {
-            Ok(rel_path) => {
-                self.capture_open = false;
-                self.capture_error = None;
-                self.reload_wiki(cx);
-                self.open_wiki_doc(rel_path, cx);
-                cx.emit(VaultEvent::Toast("已保存到收件箱 (raw/)".to_owned()));
-            }
-            Err(err) => {
-                self.capture_error = Some(format!("{err}"));
-                cx.notify();
-            }
-        }
+        let wiki_root = self.wiki_root.clone();
+        let runtime = self.service.runtime().clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime
+                .spawn_blocking(move || create_raw_capture(&wiki_root, &title, &body))
+                .await;
+            let _ = this.update(cx, |view, cx| match res {
+                Ok(Ok(rel_path)) => {
+                    view.capture_open = false;
+                    view.capture_error = None;
+                    // Select the new file before reload so `reload_wiki` loads it with updated index
+                    // instead of racing `reload_wiki` against a separate `open_wiki_doc`.
+                    view.selected_doc_path = Some(rel_path);
+                    view.reload_wiki(cx);
+                    cx.emit(VaultEvent::Toast("已保存到收件箱 (raw/)".to_owned()));
+                }
+                Ok(Err(err)) => {
+                    view.capture_error = Some(format!("{err}"));
+                    cx.notify();
+                }
+                Err(err) => {
+                    view.capture_error = Some(format!("保存失败：{err}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn wiki_root_is_custom(&self) -> bool {
@@ -588,17 +620,30 @@ impl VaultView {
     }
 
     pub(super) fn delete_selected_wiki_doc(&mut self, rel_path: &str, cx: &mut Context<Self>) {
-        match delete_wiki_document(&self.wiki_root, rel_path) {
-            Ok(()) => {
-                self.confirm_delete_doc = None;
-                self.doc_editing = false;
-                self.reload_wiki(cx);
-                cx.emit(VaultEvent::Toast(format!("已删除 {rel_path}")));
-            }
-            Err(err) => {
-                cx.emit(VaultEvent::Toast(format!("{err}")));
-            }
-        }
+        let wiki_root = self.wiki_root.clone();
+        let rel = rel_path.to_owned();
+        let rel_bg = rel.clone();
+        let runtime = self.service.runtime().clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime
+                .spawn_blocking(move || delete_wiki_document(&wiki_root, &rel_bg))
+                .await;
+            let _ = this.update(cx, |view, cx| match res {
+                Ok(Ok(())) => {
+                    view.confirm_delete_doc = None;
+                    view.doc_editing = false;
+                    view.reload_wiki(cx);
+                    cx.emit(VaultEvent::Toast(format!("已删除 {rel}")));
+                }
+                Ok(Err(err)) => {
+                    cx.emit(VaultEvent::Toast(format!("{err}")));
+                }
+                Err(err) => {
+                    cx.emit(VaultEvent::Toast(format!("删除文档失败：{err}")));
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn clear_revealed(&mut self) {
@@ -670,6 +715,7 @@ impl VaultView {
         let len = list.len() as isize;
         let next_idx = (current_idx as isize + delta).rem_euclid(len) as usize;
         self.select_secret(list[next_idx].id.clone(), cx);
+        self.secrets_scroll.scroll_to_item(next_idx);
         true
     }
 

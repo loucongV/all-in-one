@@ -117,6 +117,7 @@ impl SqlWorkbenchView {
             source_id: Some(source_id.clone()),
             database: Some(format!("db{initial_db}")),
             running: false,
+            request_seq: 0,
             cancel: None,
             kind: SqlTabKind::RedisBrowser(Box::new(RedisBrowserState {
                 source_id,

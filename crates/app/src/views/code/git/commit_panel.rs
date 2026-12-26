@@ -8,7 +8,7 @@ use gpui::{
     Anchor, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
-use gpui_component::Sizable as _;
+use gpui_component::{Disableable as _, Sizable as _};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Textarea;
 use gpui_component::popover::Popover;
@@ -18,8 +18,8 @@ use super::{CommitPanelTab, DiffSource, git_kind_color};
 use crate::theme::{
     ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_RED, ACCENT_RED_BG,
     BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BORDER_STRONG, BORDER_SUBTLE, IconName,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, TREE_BG, TREE_ROW_HOVER_BG, TREE_ROW_SELECTED_BG, c,
-    icon, tip,
+    TEXT_MUTED, TEXT_ON_PRIMARY, TEXT_PRIMARY, TEXT_SECONDARY, TREE_BG, TREE_ROW_HOVER_BG,
+    TREE_ROW_SELECTED_BG, c, compact_button, icon, primary_button, tip,
 };
 use crate::views::code::{CodePanelResizeTarget, CodeWorkbenchView, EditorPane};
 use crate::views::workspace_sidebar::SidebarLayout;
@@ -28,6 +28,8 @@ impl CodeWorkbenchView {
     pub(crate) fn render_commit_tool_window(
         &self,
         layout: SidebarLayout,
+        agent_split_open: bool,
+        agent_running: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active_tab = self.git.commit_tab;
@@ -52,11 +54,13 @@ impl CodeWorkbenchView {
             .panel()
             .overflow_hidden()
             .child(
-                // Left sidebar header aligned to 40px SUBBAR_HEIGHT baseline (y=20px)
+                // Single 40px sidebar header pixel-aligned with right Code island's 40px file tab bar
                 div()
                     .h(px(crate::theme::SUBBAR_HEIGHT))
                     .px_2p5()
                     .flex_shrink_0()
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -110,16 +114,6 @@ impl CodeWorkbenchView {
                                 let grp = self.git.group_commit_by_repo;
                                 let collapse_keys = collapse_repo_keys.clone();
                                 d.child(self.render_commit_toolbar_btn(
-                                    "code-git-tb-refresh",
-                                    IconName::RefreshCw,
-                                    "刷新 Git 状态",
-                                    true,
-                                    self.git.loading,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.refresh_git(cx);
-                                    }),
-                                ))
-                                .child(self.render_commit_toolbar_btn(
                                     "code-git-tb-rollback",
                                     IconName::Undo2,
                                     "回滚已勾选的文件改动",
@@ -148,11 +142,13 @@ impl CodeWorkbenchView {
                                         )
                                         .content(move |_, _window, cx| {
                                             let pop = cx.entity();
+                                            let pop_refresh = pop.clone();
                                             let pop_stash = pop.clone();
                                             let pop_grp = pop.clone();
                                             let pop_unv = pop.clone();
                                             let pop_exp = pop.clone();
                                             let pop_col = pop;
+                                            let v_refresh = view.clone();
                                             let v_stash = view.clone();
                                             let v_grp = view.clone();
                                             let v_unv = view.clone();
@@ -165,6 +161,25 @@ impl CodeWorkbenchView {
                                                 .mt_1()
                                                 .child(
                                                     crate::ui::menu_item_row(
+                                                        "code-git-opt-refresh",
+                                                        false,
+                                                    )
+                                                    .on_click(move |_, window, cx| {
+                                                        pop_refresh.update(cx, |st, cx| {
+                                                            st.dismiss(window, cx);
+                                                        });
+                                                        let _ = v_refresh.update(cx, |this, cx| {
+                                                            this.refresh_git(cx);
+                                                        });
+                                                    })
+                                                    .child(crate::ui::menu_label(
+                                                        IconName::RefreshCw,
+                                                        TEXT_SECONDARY,
+                                                        "刷新 Git 状态",
+                                                    )),
+                                                )
+                                                .child(
+                                                    crate::ui::menu_item_row(
                                                         "code-git-opt-stash",
                                                         false,
                                                     )
@@ -173,7 +188,9 @@ impl CodeWorkbenchView {
                                                             st.dismiss(window, cx);
                                                         });
                                                         let _ = v_stash.update(cx, |this, cx| {
-                                                            this.open_create_stash_in_tab(cx);
+                                                            this.open_create_stash_modal(
+                                                                window, cx,
+                                                            );
                                                         });
                                                     })
                                                     .child(crate::ui::menu_label(
@@ -294,67 +311,26 @@ impl CodeWorkbenchView {
                                 )
                             })
                             .when(active_tab == CommitPanelTab::Stash, |d| {
-                                let form_open = self.git.show_create_stash_form;
+                                let modal_open =
+                                    matches!(self.overlay, Some(crate::views::code::CodeOverlay::CreateStash));
                                 d.child(
-                                    div()
-                                        .id("code-git-toggle-create-stash")
-                                        .w(px(24.0))
-                                        .h(px(24.0))
-                                        .rounded_md()
-                                        .cursor_pointer()
-                                        .bg(if form_open {
-                                            c(ACCENT_BLUE_BG)
+                                    crate::ui::icon_action_trigger(
+                                        "code-git-toggle-create-stash",
+                                        modal_open,
+                                    )
+                                    .w(px(24.0))
+                                    .h(px(24.0))
+                                    .tooltip(tip("暂存当前更改 (新建 Stash)"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_create_stash_modal(window, cx);
+                                    }))
+                                    .child(icon(IconName::Plus, 13.5).text_color(
+                                        if modal_open {
+                                            c(ACCENT_BLUE)
                                         } else {
-                                            c(TREE_BG)
-                                        })
-                                        .hover(|s| {
-                                            s.bg(if form_open {
-                                                c(ACCENT_BLUE_BG)
-                                            } else {
-                                                c(TREE_ROW_HOVER_BG)
-                                            })
-                                        })
-                                        .tooltip(tip("暂存当前更改 (新建 Stash)"))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.git.show_create_stash_form =
-                                                !this.git.show_create_stash_form;
-                                            cx.notify();
-                                        }))
-                                        .child(icon(IconName::Plus, 13.5).text_color(
-                                            if form_open {
-                                                c(ACCENT_BLUE)
-                                            } else {
-                                                c(TEXT_SECONDARY)
-                                            },
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .id("code-git-refresh-stash")
-                                        .w(px(24.0))
-                                        .h(px(24.0))
-                                        .rounded_md()
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
-                                        .tooltip(tip("刷新 Git 状态"))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.refresh_git(cx);
-                                        }))
-                                        .child(
-                                            icon(IconName::RefreshCw, 13.5).text_color(
-                                                if self.git.loading {
-                                                    c(ACCENT_BLUE)
-                                                } else {
-                                                    c(TEXT_SECONDARY)
-                                                },
-                                            ),
-                                        ),
+                                            c(TEXT_SECONDARY)
+                                        },
+                                    )),
                                 )
                             }),
                     ),
@@ -369,10 +345,11 @@ impl CodeWorkbenchView {
                 match active_tab {
                     CommitPanelTab::Commit => self.render_commit_tab_body(cx).into_any_element(),
                     CommitPanelTab::Stash => {
-                        self.render_stash_tab_body(layout.width, cx).into_any_element()
+                        self.render_stash_tab_body(cx).into_any_element()
                     }
                 }
             })
+            .child(self.render_sidebar_tool_footer(agent_split_open, agent_running, cx))
     }
 
     fn render_commit_header_tab(
@@ -386,28 +363,30 @@ impl CodeWorkbenchView {
     ) -> impl IntoElement {
         div()
             .id(id)
-            .h(px(23.0))
-            .px_2()
-            .rounded_md()
+            .h(px(24.0))
+            .px_2p5()
+            .rounded(px(crate::theme::RADIUS_SM))
             .cursor_pointer()
-            .bg(if active { c(ACCENT_BLUE_BG) } else { c(TREE_BG) })
-            .border_1()
-            .border_color(if active {
-                c(ACCENT_BLUE)
-            } else {
-                c(TREE_BG)
+            .when(active, |d| {
+                d.bg(c(BG_ACTIVE))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .shadow(crate::ui::control_inset_shadow())
             })
-            .hover(|s| {
-                if active {
-                    s
-                } else {
-                    s.bg(c(TREE_ROW_HOVER_BG))
-                }
+            .when(!active, |d| {
+                d.border_1()
+                    .border_color(c(TREE_BG))
+                    .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)).text_color(c(TEXT_PRIMARY)))
             })
             .flex()
             .items_center()
-            .gap_1()
+            .gap_1p5()
             .text_size(crate::theme::text_caption())
+            .font_weight(if active {
+                gpui::FontWeight::MEDIUM
+            } else {
+                gpui::FontWeight::NORMAL
+            })
             .text_color(if active {
                 c(TEXT_PRIMARY)
             } else {
@@ -420,8 +399,9 @@ impl CodeWorkbenchView {
             .when(count > 0, |d| {
                 d.child(
                     div()
+                        .font_family("JetBrains Mono")
                         .text_size(crate::theme::text_micro())
-                        .text_color(if active { c(ACCENT_BLUE) } else { c(TEXT_MUTED) })
+                        .text_color(if active { c(TEXT_PRIMARY) } else { c(TEXT_MUTED) })
                         .child(count.to_string()),
                 )
             })
@@ -524,75 +504,121 @@ impl CodeWorkbenchView {
                     .child({
                         let tracked_keys = all_tracked_keys.clone();
                         let changes_collapsed = self.git.changes_collapsed;
+                        let (mut add_n, mut mod_n, mut del_n) = (0usize, 0usize, 0usize);
+                        for (_, _, entries) in &tracked_by_repo {
+                            for e in entries {
+                                match e.unstaged.or(e.staged) {
+                                    Some(aio_code::GitFileKind::Added | aio_code::GitFileKind::Untracked) => {
+                                        add_n += 1
+                                    }
+                                    Some(aio_code::GitFileKind::Deleted) => del_n += 1,
+                                    _ => mod_n += 1,
+                                }
+                            }
+                        }
+                        let diff_blocks = {
+                            let total = add_n + mod_n + del_n;
+                            let mut blocks: Vec<u32> = Vec::with_capacity(5);
+                            if total > 0 {
+                                let g = ((add_n as f32 / total as f32) * 5.0).round() as usize;
+                                let r = ((del_n as f32 / total as f32) * 5.0).round() as usize;
+                                let g = g.min(5);
+                                let r = r.min(5 - g);
+                                let y = 5usize.saturating_sub(g + r);
+                                blocks.extend(std::iter::repeat_n(crate::theme::ACCENT_GREEN, g));
+                                blocks.extend(std::iter::repeat_n(crate::theme::ACCENT_AMBER, y));
+                                blocks.extend(std::iter::repeat_n(crate::theme::ACCENT_RED, r));
+                            }
+                            blocks
+                        };
                         div()
-                            .w_full()
+                            .mx_2()
+                            .my_1()
+                            .rounded(px(crate::theme::RADIUS_LG))
+                            .bg(c(crate::theme::BG_PANEL))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .shadow(crate::ui::surface_shadow())
+                            .overflow_hidden()
                             .flex()
                             .flex_col()
-                            // Top-level `Changes` changelist row (always shown, matching IDEA)
+                            // DiffSummaryBar header row with 5-block proportion strip
                             .child(
                                 div()
                                     .id("code-git-changelist-changes")
-                                    .mx_1()
-                                    .h(px(26.0))
-                                    .px_1p5()
-                                    .rounded_md()
+                                    .h(px(30.0))
+                                    .px_2p5()
                                     .cursor_pointer()
-                                    .bg(if total_tracked == 0 && !changes_collapsed {
-                                        c(ACCENT_BLUE_BG)
-                                    } else {
-                                        c(TREE_BG)
-                                    })
-                                    .hover(|s| {
-                                        s.bg(if total_tracked == 0 && !changes_collapsed {
-                                            c(ACCENT_BLUE_BG)
-                                        } else {
-                                            c(TREE_ROW_HOVER_BG)
-                                        })
-                                    })
+                                    .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
                                     .flex()
                                     .items_center()
+                                    .justify_between()
                                     .gap_1p5()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.git.changes_collapsed = !this.git.changes_collapsed;
                                         cx.notify();
                                     }))
-                                    .when(total_tracked > 0, |row| {
-                                        row.child(
-                                            icon(
-                                                if changes_collapsed {
-                                                    IconName::ChevronRight
-                                                } else {
-                                                    IconName::ChevronDown
-                                                },
-                                                11.0,
-                                            )
-                                            .text_color(c(TEXT_MUTED)),
-                                        )
-                                        .child(self.render_git_checkbox(
-                                            SharedString::from("code-git-changes-all-chk"),
-                                            tracked_all_checked,
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.toggle_git_group_checked(
-                                                    tracked_keys.clone(),
-                                                    !tracked_all_checked,
-                                                    cx,
-                                                );
-                                            }),
-                                        ))
-                                    })
                                     .child(
                                         div()
-                                            .text_size(crate::theme::text_caption())
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(c(TEXT_PRIMARY))
-                                            .child("Changes"),
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .when(total_tracked > 0, |row| {
+                                                row.child(
+                                                    icon(
+                                                        if changes_collapsed {
+                                                            IconName::ChevronRight
+                                                        } else {
+                                                            IconName::ChevronDown
+                                                        },
+                                                        11.0,
+                                                    )
+                                                    .text_color(c(TEXT_MUTED)),
+                                                )
+                                                .child(self.render_git_checkbox(
+                                                    SharedString::from("code-git-changes-all-chk"),
+                                                    tracked_all_checked,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        this.toggle_git_group_checked(
+                                                            tracked_keys.clone(),
+                                                            !tracked_all_checked,
+                                                            cx,
+                                                        );
+                                                    }),
+                                                ))
+                                            })
+                                            .child(
+                                                div()
+                                                    .text_size(crate::theme::text_caption())
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(c(TEXT_PRIMARY))
+                                                    .child("已修改"),
+                                            )
+                                            .when(total_tracked > 0, |row| {
+                                                row.child(
+                                                    div()
+                                                        .font_family("JetBrains Mono")
+                                                        .text_size(crate::theme::text_micro())
+                                                        .text_color(c(TEXT_MUTED))
+                                                        .child(format_file_count(total_tracked)),
+                                                )
+                                            }),
                                     )
-                                    .when(total_tracked > 0, |row| {
+                                    .when(!diff_blocks.is_empty(), |row| {
                                         row.child(
                                             div()
-                                                .text_size(crate::theme::text_caption())
-                                                .text_color(c(TEXT_MUTED))
-                                                .child(format_file_count(total_tracked)),
+                                                .flex_shrink_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(2.0))
+                                                .children(diff_blocks.into_iter().map(|col| {
+                                                    div()
+                                                        .size(px(6.0))
+                                                        .rounded(px(2.0))
+                                                        .bg(c(col))
+                                                })),
                                         )
                                     }),
                             )
@@ -840,7 +866,7 @@ impl CodeWorkbenchView {
                                     .bordered(false),
                             ),
                     )
-                    // IDEA bottom Commit / Commit and Push action bar
+                    // Bottom Commit / Commit and Push action bar (unified system button primitives)
                     .child(
                         div()
                             .px_2p5()
@@ -851,61 +877,24 @@ impl CodeWorkbenchView {
                             .items_center()
                             .gap_2()
                             .child(
-                                div()
-                                    .id("code-git-commit-btn")
+                                primary_button("code-git-commit-btn")
                                     .flex_1()
-                                    .h(px(30.0))
-                                    .rounded_md()
-                                    .bg(if can_commit {
-                                        c(ACCENT_BLUE)
-                                    } else {
-                                        c(BG_ACTIVE)
-                                    })
-                                    .when(can_commit, |d| {
-                                        d.cursor_pointer()
-                                            .hover(|s| s.opacity(0.9))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.git_commit(false, window, cx);
-                                            }))
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(crate::theme::text_ui())
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(if can_commit {
-                                        c(0xFFFFFF)
-                                    } else {
-                                        c(TEXT_MUTED)
-                                    })
-                                    .child("提交"),
+                                    .disabled(!can_commit)
+                                    .label("提交")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.git_commit(false, window, cx);
+                                    })),
                             )
                             .child(
-                                div()
-                                    .id("code-git-commit-push-btn")
-                                    .flex_1()
+                                compact_button("code-git-commit-push-btn")
                                     .h(px(30.0))
-                                    .rounded_md()
-                                    .bg(c(BG_CARD))
-                                    .border_1()
-                                    .border_color(c(BORDER_STRONG))
-                                    .when(can_commit, |d| {
-                                        d.cursor_pointer()
-                                            .hover(|s| s.bg(c(BG_HOVER)))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.git_commit(true, window, cx);
-                                            }))
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
+                                    .flex_1()
                                     .text_size(crate::theme::text_ui())
-                                    .text_color(if can_commit {
-                                        c(TEXT_PRIMARY)
-                                    } else {
-                                        c(TEXT_MUTED)
-                                    })
-                                    .child("提交并推送..."),
+                                    .disabled(!can_commit)
+                                    .label("提交并推送...")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.git_commit(true, window, cx);
+                                    })),
                             ),
                     ),
             )
@@ -927,27 +916,13 @@ impl CodeWorkbenchView {
         } else {
             c(TEXT_SECONDARY)
         };
-        div()
-            .id(id)
+        crate::ui::icon_action_trigger(id, active)
             .w(px(24.0))
             .h(px(24.0))
-            .rounded_md()
-            .bg(if active { c(ACCENT_BLUE_BG) } else { c(TREE_BG) })
-            .when(enabled, |d| {
-                d.cursor_pointer()
-                    .hover(|s| {
-                        s.bg(if active {
-                            c(ACCENT_BLUE_BG)
-                        } else {
-                            c(TREE_ROW_HOVER_BG)
-                        })
-                    })
-                    .on_click(on_click)
-            })
+            .when(active, |d| d.bg(c(ACCENT_BLUE_BG)))
+            .when(!enabled, |d| d.cursor_default().opacity(0.5))
+            .when(enabled, |d| d.on_click(on_click))
             .tooltip(tip(tooltip_text))
-            .flex()
-            .items_center()
-            .justify_center()
             .child(icon(icon_name, 13.5).text_color(icon_color))
     }
 
@@ -1335,7 +1310,7 @@ impl CodeWorkbenchView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(on_click)
             .when(checked, |d| {
-                d.child(icon(IconName::Check, 10.0).text_color(c(0xFFFFFF)))
+                d.child(icon(IconName::Check, 10.0).text_color(c(TEXT_ON_PRIMARY)))
             })
     }
 }

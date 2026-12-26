@@ -1,7 +1,7 @@
 //! Search Everywhere (`Double Shift` / `Ctrl+Shift+F`), Recent Files (`Ctrl+E`),
 //! Go to Line (`Ctrl+G`), overlay dismissal, and keyboard shortcut routing for `CodeWorkbenchView`.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -423,6 +423,8 @@ impl CodeWorkbenchView {
     pub fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay = None;
         self.overlay_error = None;
+        self.build.open_settings_dropdown = None;
+        self.build.path_picker = None;
         if let Some(path) = self.active_file().cloned()
             && let Some(buf) = self.buffers.get(&path)
         {
@@ -448,21 +450,6 @@ impl CodeWorkbenchView {
             root: detect_subproject_root(&ws.root(), path, lang),
             language: lang,
         })
-    }
-
-    pub(super) fn subproject_label_for(&self, path: &Path) -> Option<(CodeLanguage, String)> {
-        let ws = self.active_workspace()?;
-        let lang = self
-            .buffers
-            .get(path)
-            .map(|b| CodeLanguage::from_language_id(&b.language))
-            .unwrap_or(CodeLanguage::Other);
-        let root = detect_subproject_root(&ws.root(), path, lang);
-        let name = root
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| ws.name.clone());
-        Some((lang, name))
     }
 
     /// IDEA-aligned keystroke dispatcher for `DomainTab::Code`.
@@ -495,6 +482,17 @@ impl CodeWorkbenchView {
         // Overlay navigation takes priority when a popup is open.
         if let Some(overlay) = &self.overlay {
             if key == "escape" {
+                if matches!(overlay, CodeOverlay::BuildSettings) {
+                    if self.build.open_settings_dropdown.is_some() {
+                        self.build.open_settings_dropdown = None;
+                        cx.notify();
+                        return CodeKeyOutcome::Handled;
+                    }
+                    if self.build.path_picker.is_some() {
+                        self.close_build_path_picker(cx);
+                        return CodeKeyOutcome::Handled;
+                    }
+                }
                 self.close_overlay(window, cx);
                 return CodeKeyOutcome::Handled;
             }
@@ -513,6 +511,13 @@ impl CodeWorkbenchView {
                 CodeOverlay::RecentFiles => {
                     let len = self.filtered_recent_files(cx).len();
                     if self.recent_selection.handle_arrow_key(key, len) {
+                        cx.notify();
+                        return CodeKeyOutcome::Handled;
+                    }
+                }
+                CodeOverlay::RunMavenGoal => {
+                    let len = self.filtered_maven_goal_items(cx).len();
+                    if self.build.run_goal_selection.handle_arrow_key(key, len) {
                         cx.notify();
                         return CodeKeyOutcome::Handled;
                     }

@@ -27,6 +27,7 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_machine_load_popover(cx);
         let prev_domain = self.domain;
         if prev_domain == DomainTab::Code && domain != DomainTab::Code {
             self.code.update(cx, |view, cx| view.persist_state(cx));
@@ -34,9 +35,22 @@ impl AioApp {
         if prev_domain == DomainTab::Vault && domain != DomainTab::Vault {
             self.leave_wiki_domain(cx);
         }
+        if prev_domain == DomainTab::Ssh && domain != DomainTab::Ssh {
+            self.hosts.update(cx, |view, _| view.on_leave_domain());
+            self.invalidate_at_mentions();
+        }
+        if prev_domain == DomainTab::Sql && domain != DomainTab::Sql {
+            self.invalidate_at_mentions();
+        }
         self.domain = domain;
         if domain == DomainTab::Vault && prev_domain != DomainTab::Vault {
             self.enter_wiki_domain(cx);
+        }
+        if domain == DomainTab::Ssh && prev_domain != DomainTab::Ssh {
+            self.hosts.update(cx, |view, cx| view.on_enter_domain(cx));
+        }
+        if domain == DomainTab::Code && prev_domain != DomainTab::Code {
+            self.code.update(cx, |view, cx| view.refresh_git(cx));
         }
         if domain == DomainTab::Agent {
             self.scroll_timeline_to_bottom(cx);
@@ -59,9 +73,61 @@ impl AioApp {
         cx.notify();
     }
 
+    pub fn set_terminal_dock_maximized(&mut self, maximized: bool, cx: &mut Context<Self>) {
+        if self.dock_maximized == maximized {
+            return;
+        }
+        self.dock_maximized = maximized;
+        self.terminal.update(cx, |view, cx| {
+            view.dock_maximized = maximized;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn toggle_terminal_dock_maximized(&mut self, cx: &mut Context<Self>) {
+        if !self.dock_open {
+            return;
+        }
+        self.set_terminal_dock_maximized(!self.dock_maximized, cx);
+    }
+
+    pub fn close_terminal_dock(&mut self, cx: &mut Context<Self>) {
+        self.dock_open = false;
+        if self.dock_maximized {
+            self.dock_maximized = false;
+            self.terminal.update(cx, |view, cx| {
+                view.dock_maximized = false;
+                cx.notify();
+            });
+        }
+    }
+
+    pub fn toggle_terminal_dock_side(&mut self, cx: &mut Context<Self>) {
+        self.dock_side = match self.dock_side {
+            aio_workbench::TerminalDockSide::Bottom => aio_workbench::TerminalDockSide::Right,
+            aio_workbench::TerminalDockSide::Right => aio_workbench::TerminalDockSide::Bottom,
+        };
+        let side = self.dock_side;
+        self.dock_maximized = false;
+        self.terminal.update(cx, |view, cx| {
+            view.dock_side = side;
+            view.dock_maximized = false;
+            cx.notify();
+        });
+        self.save_ui_prefs();
+        cx.notify();
+    }
+
+    pub(crate) fn terminal_dock_width_bounds(stage_width: f32) -> (f32, f32) {
+        let min_w = 280.0_f32;
+        let max_by_stage = (stage_width - 340.0).min(stage_width * 0.65);
+        (min_w, max_by_stage.max(min_w))
+    }
+
     pub fn toggle_terminal_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dock_open {
-            self.dock_open = false;
+            self.close_terminal_dock(cx);
             self.main_slot.input.update(cx, |st, cx| st.focus(window, cx));
             cx.notify();
         } else {
@@ -88,6 +154,34 @@ impl AioApp {
             return;
         };
         self.dock_open = true;
+        let viewport = window.viewport_size();
+        let win_w = f32::from(viewport.width);
+        let win_h = f32::from(viewport.height);
+        let sidebar_w = if self.sidebars.agent_open {
+            self.sidebars.width
+        } else {
+            0.0
+        };
+        let bot_w = if self.bot_dock_open {
+            self.right_panes.conversation + 12.0
+        } else {
+            0.0
+        };
+        let stage_w = (win_w - sidebar_w - bot_w - 20.0).max(320.0);
+        let stage_h = (win_h - crate::theme::TITLEBAR_HEIGHT - 20.0).max(200.0);
+        let (pane_w, pane_h) = match self.dock_side {
+            aio_workbench::TerminalDockSide::Bottom => {
+                let h = self.dock_height.min((win_h - 290.0).max(162.0));
+                (stage_w, (h - 36.0).max(80.0))
+            }
+            aio_workbench::TerminalDockSide::Right => {
+                let (min_w, max_w) = Self::terminal_dock_width_bounds(stage_w);
+                let w = self.dock_width.clamp(min_w, max_w);
+                (w, (stage_h - 36.0).max(80.0))
+            }
+        };
+        let fallback_size =
+            grid::estimate_size_for_pixels(pane_w, pane_h, f32::from(self.terminal_prefs.font_size));
         self.terminal.update(cx, |view, cx| {
             let project = Launch {
                 target: Target::Shell(shell),
@@ -95,6 +189,7 @@ impl AioApp {
                 agent_session: sid.clone(),
             };
             view.dock_launch = Some(project.clone());
+            view.set_active_session_id(sid.clone());
             if sid
                 .as_deref()
                 .is_some_and(|sid| view.workspace.focus_agent(sid))
@@ -106,7 +201,7 @@ impl AioApp {
             {
                 view.focus_grid(window, cx);
             } else {
-                view.open(project, None, window, cx);
+                view.open_with_fallback_size(project, None, Some(fallback_size), window, cx);
             }
         });
         cx.notify();
@@ -119,6 +214,10 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) {
         let host = &request.host;
+        if self.domain == DomainTab::Ssh {
+            self.hosts.update(cx, |view, _| view.on_leave_domain());
+        }
+        self.close_machine_load_popover(cx);
         self.domain = DomainTab::Terminal;
         self.terminal.update(cx, |view, cx| {
             view.dock_launch = None;
@@ -152,8 +251,9 @@ impl AioApp {
             TerminalEvent::Connections(active) => self
                 .hosts
                 .update(cx, |view, cx| view.connections(active, cx)),
-            TerminalEvent::Expand => self.select_domain(DomainTab::Terminal, window, cx),
+            TerminalEvent::ToggleDockMaximize => self.toggle_terminal_dock_maximized(cx),
             TerminalEvent::Hide => self.toggle_terminal_dock(window, cx),
+            TerminalEvent::ToggleDockSide => self.toggle_terminal_dock_side(cx),
             TerminalEvent::Preferences => {
                 self.terminal_prefs = self.terminal.read(cx).settings.clone();
                 self.save_ui_prefs();
@@ -248,17 +348,26 @@ impl AioApp {
                 self.main_slot.pending_context_refs.push(ctx_ref);
             }
         }
-        let formatted = format_terminal_selection_prompt(payload);
-        let existing = self.main_slot.input.read(cx).value().to_string();
-        let merged = if existing.trim().is_empty() {
-            format!("{formatted}\n")
-        } else {
-            format!("{}\n\n{formatted}\n", existing.trim_end())
-        };
+        let term_ref = crate::views::agent_stage::PendingContextRef::Terminal(payload.clone());
+        if !self
+            .main_slot
+            .pending_context_refs
+            .iter()
+            .any(|existing| existing.same_target(&term_ref))
+        {
+            self.main_slot.pending_context_refs.push(term_ref);
+        }
         self.main_slot.input.update(cx, |st, cx| {
-            st.set_value(merged, window, cx);
             st.focus(window, cx);
         });
+    }
+
+    fn reveal_quote_target_composer(&mut self, cx: &mut Context<Self>) {
+        if self.domain == DomainTab::Terminal {
+            self.set_terminal_ai_open(true, cx);
+        } else if self.domain == DomainTab::Agent && self.dock_maximized {
+            self.set_terminal_dock_maximized(false, cx);
+        }
     }
 
     pub fn quote_terminal_selection_to_ai(
@@ -267,7 +376,7 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_terminal_ai_open(true, cx);
+        self.reveal_quote_target_composer(cx);
         let Some(payload) = payload else {
             if self.current_snapshot().is_some() {
                 self.scroll_timeline_to_bottom(cx);
@@ -301,7 +410,7 @@ impl AioApp {
             .map(|s| s.record.title)
             .unwrap_or_else(|| "目标会话".to_string());
         self.select_session(session_id, cx);
-        self.set_terminal_ai_open(true, cx);
+        self.reveal_quote_target_composer(cx);
         if let Some(payload) = payload {
             self.apply_terminal_quote_payload(&payload, window, cx);
             self.scroll_timeline_to_bottom(cx);
@@ -319,7 +428,7 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_terminal_ai_open(true, cx);
+        self.reveal_quote_target_composer(cx);
         if let Some(payload) = payload {
             self.apply_terminal_quote_payload(&payload, window, cx);
         }
@@ -342,47 +451,104 @@ impl AioApp {
             .into_any_element()
     }
 
-    pub fn agent_with_terminal(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn agent_with_terminal(
+        &self,
+        inspector: Option<AnyElement>,
+        has_left_sidebar: bool,
+        stage_width: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self.dock_open && self.dock_maximized {
+            return crate::ui::stage_island_row(has_left_sidebar)
+                .flex_col()
+                .child(
+                    crate::ui::island_frame(crate::theme::TERMINAL_BG)
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.terminal.clone()),
+                )
+                .into_any_element();
+        }
+
         let height = self
             .dock_height
             .min((f32::from(window.viewport_size().height) - 290.).max(162.));
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
+        let (min_w, max_w) = Self::terminal_dock_width_bounds(stage_width);
+        let width = self.dock_width.clamp(min_w, max_w);
+        let is_right = self.dock_side == aio_workbench::TerminalDockSide::Right;
+        let resizing_terminal = self.resizing == Some(ResizeTarget::Terminal);
+
+        let container = crate::ui::stage_island_row(has_left_sidebar)
+            .when(is_right, |d| d.flex_row())
+            .when(!is_right, |d| d.flex_col())
             .child(
+                // Primary Conversation island + peer right File Inspector island (Bento grid)
                 div()
-                    .min_h_0()
+                    .relative()
                     .flex_1()
+                    .min_w_0()
+                    .min_h_0()
                     .flex()
-                    .overflow_hidden()
-                    .child(self.render_agent_stage(cx)),
-            )
-            .when(self.dock_open, |d| {
+                    .flex_row()
+                    .child(
+                        crate::ui::island_frame(BG_CANVAS)
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .child(self.render_agent_stage(cx)),
+                    )
+                    .when_some(inspector, |d, el| d.child(el)),
+            );
+
+        container
+            .when(self.dock_open && !is_right, |d| {
                 d.child(
-                    div()
-                        .id("resize-dock")
-                        .h(px(4.))
-                        .w_full()
-                        .flex_shrink_0()
-                        .cursor_row_resize()
-                        .bg(c(BORDER_SUBTLE))
-                        .hover(|d| d.bg(c(ACCENT_BLUE)))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.resizing = Some(ResizeTarget::Terminal);
-                                cx.stop_propagation();
-                            }),
-                        ),
+                    crate::ui::horizontal_trough_seam(
+                        "resize-dock",
+                        "resize-dock-seam",
+                        resizing_terminal,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.resizing = Some(ResizeTarget::Terminal);
+                            cx.stop_propagation();
+                        }),
+                    ),
                 )
                 .child(
-                    div()
+                    // Independent bottom rounded Terminal island (Bento multi-island grid)
+                    crate::ui::island_frame(crate::theme::TERMINAL_BG)
                         .h(px(height))
+                        .w_full()
                         .flex_shrink_0()
-                        .overflow_hidden()
+                        .child(self.terminal.clone()),
+                )
+            })
+            .when(self.dock_open && is_right, |d| {
+                d.child(
+                    crate::ui::vertical_trough_seam(
+                        "resize-dock",
+                        "resize-dock-seam",
+                        resizing_terminal,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.resizing = Some(ResizeTarget::Terminal);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(
+                    // Independent right rounded Terminal island (side-by-side Bento split)
+                    crate::ui::island_frame(crate::theme::TERMINAL_BG)
+                        .w(px(width))
+                        .min_h_0()
+                        .flex_shrink_0()
                         .child(self.terminal.clone()),
                 )
             })

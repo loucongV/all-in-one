@@ -26,10 +26,7 @@ use gpui_component::input::{InputState, TextareaState};
 
 use self::diff_view::RenderedDiffData;
 
-use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, CODE_BOTTOM_PANEL_HEIGHT, RightPaneSize,
-    TEXT_SECONDARY,
-};
+use crate::theme::{ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, CODE_BOTTOM_PANEL_HEIGHT};
 
 /// Left sidebar tool window active inside the Code workbench (IDEA left rail).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -73,10 +70,16 @@ impl GitStashOp {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GitLogDockSide {
+    #[default]
+    Bottom,
+    Right,
+}
+
 /// Closed-domain Git remote synchronization operations (replacing bare string discriminators).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GitRemoteOp {
-    Fetch,
     Pull,
     Push,
 }
@@ -84,7 +87,6 @@ pub enum GitRemoteOp {
 impl GitRemoteOp {
     pub fn in_flight_label(self) -> &'static str {
         match self {
-            Self::Fetch => "正在 Fetch...",
             Self::Pull => "正在拉取更新 (Pull)...",
             Self::Push => "正在推送 (Push)...",
         }
@@ -92,7 +94,6 @@ impl GitRemoteOp {
 
     pub fn done_label(self) -> &'static str {
         match self {
-            Self::Fetch => "Fetch 完成",
             Self::Pull => "拉取更新完成",
             Self::Push => "推送成功",
         }
@@ -221,10 +222,10 @@ pub struct GitState {
     pub expanded_stash: Option<(PathBuf, String)>,
     pub stash_files_cache: HashMap<(PathBuf, String), Vec<GitCommitFile>>,
     pub stash_files_loading: bool,
-    pub collapsed_stash_repos: HashSet<PathBuf>,
+    pub stash_files_seq: u64,
+    pub expanded_stash_repos: HashSet<PathBuf>,
     pub stash_files_collapsed: bool,
     pub stash_files_height: f32,
-    pub show_create_stash_form: bool,
 
     pub active_diff: Option<ActiveDiffView>,
     pub diff_seq: u64,
@@ -233,10 +234,17 @@ pub struct GitState {
     pub branch_filter_input: Entity<InputState>,
     pub new_branch_input: Entity<InputState>,
     pub checkout_rev_input: Entity<InputState>,
-    pub show_new_branch_form: bool,
     pub show_checkout_rev_form: bool,
     pub new_branch_from: Option<String>,
+    pub new_branch_repo: Option<PathBuf>,
+    pub new_branch_checkout: bool,
+    pub new_branch_overwrite: bool,
+    /// Multi-repo cascade: which repository currently has the Level-2 branches popover open.
+    pub branch_cascade_repo: Option<PathBuf>,
+    /// Branch full_ref whose Level-3 contextual actions popover is open.
     pub expanded_branch_menu: Option<String>,
+    /// Whether the Level-4 Tracked Remote Branch submenu is open beside Level-3.
+    pub tracked_branch_submenu_open: bool,
     pub collapsed_branch_dirs: HashSet<String>,
     pub collapsed_branch_sections: HashSet<&'static str>,
     pub favorite_branches: HashSet<String>,
@@ -244,15 +252,15 @@ pub struct GitState {
     pub branches_loading: bool,
     pub branches_seq: u64,
 
-    /// Bottom Git Log panel state (IDEA 3-column layout).
+    /// Bottom / Right Git Log panel state.
     pub log_open: bool,
+    pub log_dock_side: GitLogDockSide,
     pub log_height: f32,
-    pub log_branches_width: f32,
+    pub log_right_width: f32,
     pub log_details_width: f32,
-    pub log_meta_height: f32,
+    pub log_right_details_height: f32,
     pub log_all_branches: bool,
     pub log_branch_filter: Option<String>,
-    pub log_show_branches_pane: bool,
     pub log_branch_filter_input: Entity<InputState>,
     pub log_search_input: Entity<InputState>,
     pub log_commits: Vec<GitCommitEntry>,
@@ -294,7 +302,7 @@ impl GitState {
             InputState::new(window, cx).placeholder("搜索分支或标签...")
         });
         let log_search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("按提交信息或哈希筛选 (Enter)...")
+            InputState::new(window, cx).placeholder("搜索提交信息或哈希...")
         });
 
         Self {
@@ -322,19 +330,23 @@ impl GitState {
             expanded_stash: None,
             stash_files_cache: HashMap::new(),
             stash_files_loading: false,
-            collapsed_stash_repos: HashSet::new(),
+            stash_files_seq: 0,
+            expanded_stash_repos: HashSet::new(),
             stash_files_collapsed: false,
             stash_files_height: 260.0,
-            show_create_stash_form: false,
             active_diff: None,
             diff_seq: 0,
             branch_filter_input,
             new_branch_input,
             checkout_rev_input,
-            show_new_branch_form: false,
             show_checkout_rev_form: false,
             new_branch_from: None,
+            new_branch_repo: None,
+            new_branch_checkout: true,
+            new_branch_overwrite: false,
+            branch_cascade_repo: None,
             expanded_branch_menu: None,
+            tracked_branch_submenu_open: false,
             collapsed_branch_dirs: HashSet::new(),
             collapsed_branch_sections: HashSet::from(["remote"]),
             favorite_branches: HashSet::from(["main".to_owned(), "master".to_owned()]),
@@ -342,13 +354,13 @@ impl GitState {
             branches_loading: false,
             branches_seq: 0,
             log_open: false,
+            log_dock_side: GitLogDockSide::Bottom,
             log_height: CODE_BOTTOM_PANEL_HEIGHT,
-            log_branches_width: RightPaneSize::Compact.default_width(),
-            log_details_width: RightPaneSize::Compact.default_width(),
-            log_meta_height: 96.0,
+            log_right_width: 420.0,
+            log_details_width: 340.0,
+            log_right_details_height: 240.0,
             log_all_branches: false,
             log_branch_filter: None,
-            log_show_branches_pane: true,
             log_branch_filter_input,
             log_search_input,
             log_commits: Vec::new(),
@@ -376,9 +388,8 @@ impl GitState {
         self.changes_collapsed = false;
         self.expanded_stash = None;
         self.stash_files_cache.clear();
-        self.collapsed_stash_repos.clear();
+        self.expanded_stash_repos.clear();
         self.stash_files_collapsed = false;
-        self.show_create_stash_form = false;
         self.active_diff = None;
         self.branches.clear();
         self.log_commits.clear();
@@ -462,18 +473,5 @@ pub fn git_kind_color(kind: GitFileKind) -> u32 {
         GitFileKind::Renamed | GitFileKind::Copied => ACCENT_BLUE,
         GitFileKind::Untracked => ACCENT_AMBER,
         GitFileKind::Conflicted => ACCENT_RED,
-    }
-}
-
-pub fn ref_badge_color(ref_label: &str) -> u32 {
-    if ref_label.starts_with("HEAD ->") || ref_label == "HEAD" {
-        ACCENT_GREEN
-    } else if ref_label.starts_with("tag:") {
-        ACCENT_AMBER
-    } else if ref_label.contains('/') {
-        // Remote branch like `origin/main`
-        ACCENT_BLUE
-    } else {
-        TEXT_SECONDARY
     }
 }

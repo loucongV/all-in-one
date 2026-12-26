@@ -5,8 +5,9 @@ mod popups;
 use aio_agent::{AgentKind, ConfigKey, SelectOption, SlashCommandInfo};
 use aio_workbench::{SessionStatus, SessionViewSnapshot, WikiAiTaskKind};
 use gpui::{
-    Anchor, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px, relative,
+    Anchor, Animation, AnimationExt as _, Context, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
+    relative,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Textarea;
@@ -15,12 +16,14 @@ use gpui_component::{Disableable as _, Sizable as _};
 use super::timeline::TimelineSlot;
 use crate::app_view::AioApp;
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, BG_CARD, BG_HOVER, BORDER_STRONG,
-    BORDER_SUBTLE, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, format_pct_int,
-    format_tokens, icon, status_color, tip,
+    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_AMBER_BORDER, ACCENT_BLUE, ACCENT_BLUE_BG,
+    ACCENT_BLUE_BORDER, ACCENT_BLUE_TEXT, ACCENT_GREEN, ACCENT_RED, BG_ACTIVE, BG_HOVER, BG_INPUT,
+    BORDER_STRONG, BORDER_SUBTLE, IconName, RADIUS_MD, RADIUS_SM, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, c, format_pct_int, format_tokens, icon, status_color, text_micro, tip,
 };
+use crate::ui::{control_inset_shadow, count_pill, toolbar_group_divider};
 use controls::{
-    ConfigPopoverSpec, composer_card_shell, render_agent_switcher_popover,
+    OptionPickerSpec, composer_card_shell, render_agent_switcher_popover,
     render_config_option_popover, render_plus_actions_popover,
 };
 
@@ -126,11 +129,11 @@ impl AioApp {
         div()
             .w_full()
             .when(compact, |d| d.px_3().pt_1p5().pb_3())
-            .when(!compact, |d| d.px_6().pt_2().pb_4())
+            .when(!compact, |d| d.px_6().pt_1p5().pb_4())
             .flex()
             .flex_col()
             .items_center()
-            .gap_2()
+            .gap_1p5()
             .when(!slash_suggestions.is_empty(), |d| {
                 d.child(self.render_slash_suggestions_popup(
                     slot,
@@ -145,34 +148,79 @@ impl AioApp {
             })
             .when_some(running_status_text, |d, status_text| {
                 let is_waiting = snap.record.status == SessionStatus::WaitingPermission;
+                let dot_color = status_color(snap.record.status);
+                let (pill_bg, pill_border, label_color) = if is_waiting {
+                    (ACCENT_AMBER_BG, ACCENT_AMBER_BORDER, ACCENT_AMBER)
+                } else {
+                    (ACCENT_BLUE_BG, ACCENT_BLUE_BORDER, ACCENT_BLUE_TEXT)
+                };
                 d.child(
                     div()
                         .w_full()
                         .min_w_0()
                         .max_w(gpui::rems(crate::theme::PROSE_MAX_WIDTH_REMS))
-                        .px_1p5()
+                        .px_0p5()
                         .flex()
                         .items_center()
-                        .gap_2()
                         .child(
                             div()
-                                .flex_shrink_0()
-                                .w(px(6.0))
-                                .h(px(6.0))
-                                .rounded_full()
-                                .bg(status_color(snap.record.status)),
-                        )
-                        .child(
-                            div()
+                                .max_w_full()
                                 .min_w_0()
-                                .truncate()
-                                .text_size(crate::theme::text_caption())
-                                .text_color(c(if is_waiting {
-                                    ACCENT_AMBER
-                                } else {
-                                    TEXT_SECONDARY
-                                }))
-                                .child(status_text),
+                                .h(px(24.0))
+                                .px_2p5()
+                                .rounded(px(RADIUS_MD))
+                                .bg(c(pill_bg))
+                                .border_1()
+                                .border_color(c(pill_border))
+                                .shadow(control_inset_shadow())
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .relative()
+                                        .flex_shrink_0()
+                                        .size(px(10.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .inset_0()
+                                                .rounded_full()
+                                                .bg(dot_color)
+                                                .with_animation(
+                                                    SharedString::from(format!(
+                                                        "{prefix}-running-halo"
+                                                    )),
+                                                    Animation::new(
+                                                        std::time::Duration::from_millis(1400),
+                                                    )
+                                                    .repeat()
+                                                    .with_easing(|t| {
+                                                        0.5 - 0.5
+                                                            * (t * std::f32::consts::TAU).cos()
+                                                    }),
+                                                    |el, delta| el.opacity(0.14 + 0.28 * delta),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .size(px(5.5))
+                                                .rounded_full()
+                                                .bg(dot_color),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(text_micro())
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(c(label_color))
+                                        .child(status_text),
+                                ),
                         ),
                 )
             })
@@ -242,7 +290,8 @@ impl AioApp {
                                             ))
                                             .child(render_config_option_popover(
                                                 slot,
-                                                ConfigPopoverSpec {
+                                                ConfigKey::Mode,
+                                                OptionPickerSpec {
                                                     popover_id: SharedString::from(format!(
                                                         "{prefix}-composer-mode-popover"
                                                     )),
@@ -255,7 +304,6 @@ impl AioApp {
                                                     anchor: Anchor::BottomLeft,
                                                     tooltip: "选择执行权限模式",
                                                     header: "执行权限模式",
-                                                    config_key: ConfigKey::Mode,
                                                     current_value: mode_raw,
                                                     trigger_label: mode_label,
                                                     trigger_color: if mode_is_full_access {
@@ -284,7 +332,8 @@ impl AioApp {
                                             .gap_1()
                                             .child(render_config_option_popover(
                                                 slot,
-                                                ConfigPopoverSpec {
+                                                ConfigKey::Model,
+                                                OptionPickerSpec {
                                                     popover_id: SharedString::from(format!(
                                                         "{prefix}-composer-model-popover"
                                                     )),
@@ -297,7 +346,6 @@ impl AioApp {
                                                     anchor: Anchor::BottomRight,
                                                     tooltip: "选择模型",
                                                     header: "选择模型",
-                                                    config_key: ConfigKey::Model,
                                                     current_value: cur_model_val,
                                                     trigger_label: model_label,
                                                     trigger_color: TEXT_PRIMARY,
@@ -321,7 +369,8 @@ impl AioApp {
                                             ))
                                             .child(render_config_option_popover(
                                                 slot,
-                                                ConfigPopoverSpec {
+                                                ConfigKey::ThoughtLevel,
+                                                OptionPickerSpec {
                                                     popover_id: SharedString::from(format!(
                                                         "{prefix}-composer-thought-popover"
                                                     )),
@@ -334,7 +383,6 @@ impl AioApp {
                                                     anchor: Anchor::BottomRight,
                                                     tooltip: "选择思考深度",
                                                     header: "思考深度",
-                                                    config_key: ConfigKey::ThoughtLevel,
                                                     current_value: thought_raw,
                                                     trigger_label: thought_label,
                                                     trigger_color: TEXT_SECONDARY,
@@ -367,7 +415,7 @@ impl AioApp {
                                             .small()
                                             .h(px(if compact { 28.0 } else { 30.0 }))
                                             .px_2p5()
-                                            .rounded(px(14.0))
+                                            .rounded(px(crate::theme::RADIUS_MD))
                                             .tooltip(
                                                 "立即插话到当前执行轮次 (Alt+M · Enter 加入队列)",
                                             )
@@ -385,21 +433,20 @@ impl AioApp {
                                         .danger()
                                         .small()
                                         .size(px(btn_sz))
-                                        .rounded(px(btn_sz / 2.0))
+                                        .rounded(px(crate::theme::RADIUS_MD))
                                         .tooltip("中断当前生成")
                                         .icon(IconName::Square)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.cancel_turn_for(slot, cx);
                                         }))
                                     } else {
-                                        let btn_sz = if compact { 28.0 } else { 30.0 };
-                                        Button::new(SharedString::from(format!(
+                                        let btn = Button::new(SharedString::from(format!(
                                             "{prefix}-send-prompt-btn"
                                         )))
                                         .small()
                                         .primary()
-                                        .size(px(btn_sz))
-                                        .rounded(px(btn_sz / 2.0))
+                                        .h(px(if compact { 28.0 } else { 30.0 }))
+                                        .rounded(px(crate::theme::RADIUS_MD))
                                         .disabled(!has_draft)
                                         .tooltip("发送消息 (Enter · Shift+Enter 换行)")
                                         .icon(IconName::ArrowUp)
@@ -410,7 +457,12 @@ impl AioApp {
                                                 window,
                                                 cx,
                                             );
-                                        }))
+                                        }));
+                                        if compact {
+                                            btn.w(px(28.0)).px_0()
+                                        } else {
+                                            btn.px_3().label("发送")
+                                        }
                                     }),
                             ),
                     ),
@@ -425,46 +477,65 @@ impl AioApp {
     ) -> impl IntoElement {
         let ingest_active = wiki_mode == Some(WikiAiTaskKind::Ingest);
         let lint_active = wiki_mode == Some(WikiAiTaskKind::Lint);
-        let ingest_label = if wiki_raw_count > 0 {
-            format!("整理收件箱 ({wiki_raw_count})")
-        } else {
-            "整理收件箱".to_owned()
-        };
         let pill_chip = |id: &'static str,
                          ic: IconName,
-                         label: String,
+                         label: &'static str,
+                         badge_count: usize,
                          active: bool,
                          tooltip_text: &'static str,
                          kind: WikiAiTaskKind,
                          cx: &mut Context<Self>| {
+            let icon_color = if active {
+                ACCENT_BLUE
+            } else if badge_count > 0 {
+                ACCENT_AMBER
+            } else {
+                TEXT_MUTED
+            };
             div()
                 .id(id)
                 .h(px(26.0))
                 .px_2p5()
-                .rounded_full()
+                .rounded(px(RADIUS_MD))
                 .cursor_pointer()
                 .border_1()
-                .bg(if active { c(ACCENT_BLUE_BG) } else { c(BG_CARD) })
-                .border_color(if active { c(crate::theme::ACCENT_BLUE_BORDER) } else { c(BORDER_SUBTLE) })
+                .bg(if active { c(ACCENT_BLUE_BG) } else { c(BG_INPUT) })
+                .border_color(if active {
+                    c(ACCENT_BLUE_BORDER)
+                } else {
+                    c(BORDER_SUBTLE)
+                })
+                .shadow(control_inset_shadow())
                 .when(!active, |d| {
-                    d.hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
+                    d.hover(|s| {
+                        s.bg(c(BG_HOVER))
+                            .border_color(c(BORDER_STRONG))
+                            .text_color(c(TEXT_PRIMARY))
+                    })
                 })
                 .tooltip(tip(tooltip_text))
                 .flex()
                 .items_center()
                 .gap_1p5()
-                .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
+                .text_size(crate::theme::text_caption())
                 .font_weight(if active {
                     gpui::FontWeight::MEDIUM
                 } else {
                     gpui::FontWeight::NORMAL
                 })
-                .text_color(if active { c(crate::theme::ACCENT_BLUE_TEXT) } else { c(TEXT_SECONDARY) })
+                .text_color(if active {
+                    c(ACCENT_BLUE_TEXT)
+                } else {
+                    c(TEXT_SECONDARY)
+                })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.toggle_wiki_composer_mode(kind, window, cx);
                 }))
-                .child(icon(ic, 12.0).text_color(c(if active { ACCENT_BLUE } else { TEXT_MUTED })))
+                .child(icon(ic, 12.5).flex_shrink_0().text_color(c(icon_color)))
                 .child(label)
+                .when(badge_count > 0, |d| {
+                    d.child(count_pill(badge_count, active))
+                })
         };
         div()
             .w_full()
@@ -475,7 +546,8 @@ impl AioApp {
             .child(pill_chip(
                 "wiki-mode-pill-ingest",
                 IconName::Sparkles,
-                ingest_label,
+                "整理收件箱",
+                wiki_raw_count,
                 ingest_active,
                 "选中后按 Enter 或发送按钮，整理 raw/ 中的未归档素材到 wiki/ 专题页",
                 WikiAiTaskKind::Ingest,
@@ -484,7 +556,8 @@ impl AioApp {
             .child(pill_chip(
                 "wiki-mode-pill-lint",
                 IconName::ShieldCheck,
-                "知识库体检".to_owned(),
+                "知识库体检",
+                0,
                 lint_active,
                 "选中后按 Enter 或发送按钮，检查矛盾、过期、重复、孤儿页与断链",
                 WikiAiTaskKind::Lint,
@@ -514,7 +587,7 @@ impl AioApp {
         } else {
             0.0
         };
-        let ctx_color = if ctx_ratio > 0.85 {
+        let ctx_bar_color = if ctx_ratio > 0.85 {
             ACCENT_RED
         } else if ctx_ratio > 0.7 {
             ACCENT_AMBER
@@ -552,7 +625,7 @@ impl AioApp {
                 parts.push(tok);
             }
             if parts.is_empty() {
-                SharedString::from("当前会话上下文占用")
+                SharedString::from("当前会话上下文占用（点击查看用量详情）")
             } else {
                 SharedString::from(parts.join("\n"))
             }
@@ -562,138 +635,174 @@ impl AioApp {
         let quota_state = self
             .service
             .quota_state_for_scope(cur_kind, cur_project.as_deref());
+        let has_speed = snap.generation_speed.tokens_per_sec.is_some();
         let has_right_quota = quota_state
             .snapshot
             .as_ref()
-            .is_some_and(|q| !q.groups.is_empty());
+            .is_some_and(|q| !q.groups.is_empty())
+            || quota_state.probing;
 
         div()
             .w_full()
             .min_w_0()
             .max_w(gpui::rems(crate::theme::PROSE_MAX_WIDTH_REMS))
-            .px_2()
+            .px_0p5()
             .flex()
             .items_center()
             .justify_between()
             .gap_2()
-            .text_size(crate::theme::text_caption())
+            .text_size(text_micro())
             .child(
-                // Left pill: borderless Flat-to-Surface context telemetry strip
-                crate::ui::ghost_pill_trigger(
-                    SharedString::from(format!("{prefix}-telemetry-ctx")),
-                    false,
-                )
-                .min_w_0()
-                .h(px(24.0))
-                .px_2()
-                .tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(ctx_tooltip.clone()).build(window, cx)
-                })
-                .child(
-                    div()
-                        .w(px(36.0))
-                        .h(px(4.0))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .bg(c(crate::theme::BG_ACTIVE))
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .h_full()
-                                .w(relative(ctx_ratio as f32))
-                                .rounded_full()
-                                .bg(c(ctx_color)),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_color(c(TEXT_SECONDARY))
-                        .whitespace_nowrap()
-                        .child("上下文"),
-                )
-                .child(
-                    div()
-                        .font_family("JetBrains Mono")
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(if ctx_ratio > 0.7 {
-                            c(ctx_color)
-                        } else {
-                            c(TEXT_PRIMARY)
-                        })
-                        .whitespace_nowrap()
-                        .child(ctx_pct_text),
-                )
-                .when_some(ctx_detail_text, |d, detail| {
-                    d.child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_family("JetBrains Mono")
-                            .text_color(c(TEXT_MUTED))
-                            .child(detail),
-                    )
-                }),
-            )
-            .child(
+                // Left recessed capsule: context window usage & token meter
                 div()
-                    .flex_shrink_0()
+                    .id(SharedString::from(format!("{prefix}-telemetry-ctx")))
+                    .min_w_0()
+                    .h(px(24.0))
+                    .px_2p5()
+                    .rounded(px(RADIUS_MD))
+                    .bg(c(BG_INPUT))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .shadow(control_inset_shadow())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
                     .flex()
                     .items_center()
-                    .gap_0p5()
-                    .when_some(snap.generation_speed.tokens_per_sec, |row, tps| {
-                        let is_live = matches!(
-                            snap.record.status,
-                            SessionStatus::Running | SessionStatus::WaitingPermission
-                        );
-                        let speed_tip = if snap.generation_speed.exact {
-                            "本轮实际 Token 生成速度（含思考与输出，不含工具执行耗时）"
-                        } else {
-                            "实时流式估算速度（本轮结束后按实际 Token 校准）"
-                        };
-                        row.child(
-                            crate::ui::ghost_pill_trigger(
-                                SharedString::from(format!("{prefix}-telemetry-speed")),
-                                false,
-                            )
-                            .h(px(24.0))
-                            .px_1p5()
-                            .gap_1()
-                            .tooltip(tip(speed_tip))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_usage_modal_for(slot, cx);
-                            }))
-                            .child(icon(IconName::Zap, 12.0).text_color(c(if is_live {
-                                ACCENT_BLUE
-                            } else {
-                                TEXT_MUTED
-                            })))
+                    .gap_2()
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(ctx_tooltip.clone()).build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_usage_modal_for(slot, cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(32.0))
+                            .h(px(4.0))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(c(BG_ACTIVE))
+                            .overflow_hidden()
                             .child(
                                 div()
-                                    .font_family("JetBrains Mono")
-                                    .text_color(c(if is_live {
-                                        TEXT_PRIMARY
-                                    } else {
-                                        TEXT_SECONDARY
-                                    }))
-                                    .whitespace_nowrap()
-                                    .child(crate::theme::format_tok_per_sec(tps)),
+                                    .h_full()
+                                    .w(relative(ctx_ratio as f32))
+                                    .rounded_full()
+                                    .bg(c(ctx_bar_color)),
                             ),
-                        )
-                        .when(has_right_quota, |r| {
-                            r.child(div().text_color(c(TEXT_MUTED)).child("·"))
-                        })
-                    })
-                    .child(self.render_quota_pill_group(
-                        slot,
-                        &quota_state,
-                        active_model,
-                        prefix,
-                        cx,
-                    )),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_color(c(TEXT_MUTED))
+                                    .whitespace_nowrap()
+                                    .child("上下文"),
+                            )
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(if ctx_ratio > 0.7 {
+                                        c(ctx_bar_color)
+                                    } else {
+                                        c(TEXT_PRIMARY)
+                                    })
+                                    .whitespace_nowrap()
+                                    .child(ctx_pct_text),
+                            ),
+                    )
+                    .when_some(ctx_detail_text, |d, detail| {
+                        d.child(div().w_px().h(px(10.0)).flex_shrink_0().bg(c(BORDER_SUBTLE)))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(detail),
+                            )
+                    }),
             )
+            .when(has_speed || has_right_quota, |bar| {
+                bar.child(
+                    // Right recessed instrument capsule: generation speed | account quota
+                    div()
+                        .flex_shrink_0()
+                        .h(px(24.0))
+                        .p(px(2.0))
+                        .rounded(px(RADIUS_MD))
+                        .bg(c(BG_INPUT))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .shadow(control_inset_shadow())
+                        .flex()
+                        .items_center()
+                        .gap(px(2.0))
+                        .when_some(snap.generation_speed.tokens_per_sec, |row, tps| {
+                            let is_live = matches!(
+                                snap.record.status,
+                                SessionStatus::Running | SessionStatus::WaitingPermission
+                            );
+                            let speed_tip = if snap.generation_speed.exact {
+                                "本轮实际 Token 生成速度（含思考与输出，不含工具执行耗时）"
+                            } else {
+                                "实时流式估算速度（本轮结束后按实际 Token 校准）"
+                            };
+                            row.child(
+                                div()
+                                    .id(SharedString::from(format!("{prefix}-telemetry-speed")))
+                                    .h(px(18.0))
+                                    .px_1p5()
+                                    .rounded(px(RADIUS_SM - 1.0))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .tooltip(tip(speed_tip))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_usage_modal_for(slot, cx);
+                                    }))
+                                    .child(icon(IconName::Zap, 11.5).text_color(c(if is_live {
+                                        ACCENT_BLUE
+                                    } else {
+                                        TEXT_MUTED
+                                    })))
+                                    .child(
+                                        div()
+                                            .font_weight(if is_live {
+                                                gpui::FontWeight::MEDIUM
+                                            } else {
+                                                gpui::FontWeight::NORMAL
+                                            })
+                                            .text_color(c(if is_live {
+                                                TEXT_PRIMARY
+                                            } else {
+                                                TEXT_SECONDARY
+                                            }))
+                                            .whitespace_nowrap()
+                                            .child(crate::theme::format_tok_per_sec(tps)),
+                                    ),
+                            )
+                            .when(has_right_quota, |r| r.child(toolbar_group_divider()))
+                        })
+                        .when(has_right_quota, |row| {
+                            row.child(self.render_quota_pill_group(
+                                slot,
+                                &quota_state,
+                                active_model,
+                                prefix,
+                                cx,
+                            ))
+                        }),
+                )
+            })
     }
 
-    /// Reusable concise account-quota pill backed by the unified `(AgentKind, ExecutionEnv)`
+    /// Reusable concise account-quota segment backed by the unified `(AgentKind, ExecutionEnv)`
     /// Quota store shared by Main Agent, Bot, and Usage modal.
     pub(crate) fn render_quota_pill_group(
         &self,
@@ -709,31 +818,53 @@ impl AioApp {
             quota_state.poll_interval_secs,
         );
         let has_quota = !quota_buckets.is_empty();
+        let worst_rem = quota_buckets
+            .iter()
+            .map(|(_, rem)| *rem)
+            .fold(1.0_f64, f64::min);
+        let health_dot_col = if worst_rem < 0.15 {
+            ACCENT_RED
+        } else if worst_rem < 0.35 {
+            ACCENT_AMBER
+        } else {
+            ACCENT_GREEN
+        };
 
         div()
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap_1()
-            .text_size(crate::theme::text_caption())
+            .text_size(text_micro())
             .when(has_quota, |row| {
                 let tip_str = quota_tooltip.clone();
                 row.child(
-                    crate::ui::ghost_pill_trigger(
-                        SharedString::from(format!("{id_prefix}-telemetry-quota")),
-                        false,
-                    )
-                    .h(px(24.0))
-                    .px_1p5()
-                    .tooltip(move |window, cx| {
-                        gpui_component::tooltip::Tooltip::new(tip_str.clone()).build(window, cx)
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_usage_modal_for(slot, cx);
-                    }))
+                    div()
+                        .id(SharedString::from(format!("{id_prefix}-telemetry-quota")))
+                        .h(px(18.0))
+                        .px_1p5()
+                        .rounded(px(RADIUS_SM - 1.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c(BG_HOVER)))
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(tip_str.clone()).build(window, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_usage_modal_for(slot, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .size(px(5.0))
+                                .rounded_full()
+                                .bg(c(health_dot_col)),
+                        )
                         .when_some(quota_group_label, |d, grp| {
                             d.child(
                                 div()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(c(TEXT_SECONDARY))
                                     .whitespace_nowrap()
                                     .child(grp),
@@ -755,15 +886,17 @@ impl AioApp {
                                     .gap_1()
                                     .whitespace_nowrap()
                                     .when(i > 0, |d| {
-                                        d.child(div().text_color(c(TEXT_MUTED)).child("·"))
+                                        d.child(
+                                            div()
+                                                .w_px()
+                                                .h(px(9.0))
+                                                .mx_0p5()
+                                                .bg(c(BORDER_SUBTLE)),
+                                        )
                                     })
-                                    .when_some(alert_col, |d, col| {
-                                        d.child(div().size(px(5.0)).rounded_full().bg(c(col)))
-                                    })
-                                    .child(div().text_color(c(TEXT_SECONDARY)).child(window_lbl))
+                                    .child(div().text_color(c(TEXT_MUTED)).child(window_lbl))
                                     .child(
                                         div()
-                                            .font_family("JetBrains Mono")
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(c(alert_col.unwrap_or(TEXT_PRIMARY)))
                                             .child(format_pct_int(rem)),
@@ -775,8 +908,8 @@ impl AioApp {
             .when(!has_quota && quota_state.probing, |row| {
                 row.child(
                     div()
-                        .h(px(24.0))
-                        .px_2()
+                        .h(px(18.0))
+                        .px_1p5()
                         .flex()
                         .items_center()
                         .text_color(c(TEXT_MUTED))

@@ -59,7 +59,11 @@ impl AioApp {
                 clean.clone()
             };
             if is_image_path_ext(&resolved_str) {
-                self.open_image_preview(resolved_str, cx);
+                self.open_image_preview_for(
+                    crate::views::agent_stage::TimelineSlot::Main,
+                    resolved_str,
+                    cx,
+                );
                 return;
             }
             let host_path = resolve_attachment_host_path_for_env(&env, &resolved_str);
