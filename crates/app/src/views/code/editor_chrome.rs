@@ -3,15 +3,136 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{Context, Entity, ParentElement, Styled, WeakEntity, Window, div, px};
+use gpui::{
+    App, Context, Entity, ExternalDragPayload, FileDragPaths, IntoElement, ParentElement, Render,
+    Styled, WeakEntity, Window, div, px,
+};
 use gpui_base::input::RopeExt;
 use gpui_component::input::EditorState;
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use ropey::Rope;
 
-use crate::theme::{IconName, TEXT_MUTED, c};
+use crate::theme::{
+    ACCENT_BLUE, BG_FLOAT, IconName, RADIUS_MD, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon,
+};
+use crate::ui::popover_shadow;
 
+use super::icons::render_file_icon;
 use super::{CodeWorkbenchView, CopyPathOption, EditorPane, SplitDirection};
+
+/// OS-native label for revealing a file or folder in the system file manager.
+pub(super) fn reveal_in_file_manager_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "在 Finder 中显示"
+    } else if cfg!(target_os = "windows") {
+        "在文件资源管理器中显示"
+    } else {
+        "在文件管理器中显示"
+    }
+}
+
+/// Normalizes a real on-disk host path for OS file-manager reveal and outbound file drag-and-drop.
+///
+/// Returns `None` for empty, relative, or virtual LSP URI paths (`jdt://...`, `jar://...`, etc.),
+/// and strips Windows verbatim extended-length prefixes (`\\?\`, `\\?\UNC\`) so Win32 Shell APIs
+/// (`IShellFolder::ParseDisplayName`) and Explorer reveal succeed cleanly.
+pub(super) fn normalize_host_fs_path(path: &Path) -> Option<PathBuf> {
+    if path.as_os_str().is_empty() {
+        return None;
+    }
+    let Some(raw) = path.to_str() else {
+        return path.is_absolute().then(|| path.to_path_buf());
+    };
+    if let Some(scheme_end) = raw.find("://")
+        && !raw[..scheme_end].contains(['/', '\\'])
+    {
+        return None;
+    }
+    if let Some(unc) = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
+    {
+        return (!unc.is_empty()).then(|| PathBuf::from(format!(r"\\{unc}")));
+    }
+    let cleaned = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+    let is_windows_drive = cleaned.len() >= 3
+        && cleaned.as_bytes()[0].is_ascii_alphabetic()
+        && cleaned.as_bytes()[1] == b':'
+        && matches!(cleaned.as_bytes()[2], b'\\' | b'/');
+    let is_unc = cleaned.starts_with(r"\\") && cleaned.len() > 2;
+    let is_posix = cleaned.starts_with('/');
+    if is_posix || is_windows_drive || is_unc {
+        Some(PathBuf::from(cleaned))
+    } else {
+        None
+    }
+}
+
+/// Builds an OS outbound file-drag payload (`NSDraggingSession` on macOS, `text/uri-list` on
+/// Wayland) for a real on-disk path.
+pub(super) fn external_drag_payload_for_path(
+    path: &Path,
+    is_dir: bool,
+) -> Option<ExternalDragPayload> {
+    let clean = normalize_host_fs_path(path)?;
+    Some(ExternalDragPayload::Files(FileDragPaths::new([(
+        clean, is_dir,
+    )])))
+}
+
+/// Opens the system file manager (Finder / Explorer / File Manager) and highlights `path`.
+pub(super) fn reveal_path_in_file_manager(path: &Path, cx: &mut App) -> bool {
+    let Some(clean) = normalize_host_fs_path(path) else {
+        return false;
+    };
+    cx.reveal_path(&clean);
+    true
+}
+
+/// Drag state & in-window preview chip for dragging workspace files/folders out to external apps
+/// (e.g. DingTalk, WeChat, Finder, Desktop) via GPUI's `external_drag_payload`.
+#[derive(Clone)]
+pub(super) struct DraggedCodePath {
+    pub path: PathBuf,
+    pub is_dir: bool,
+    pub display_name: String,
+}
+
+impl Render for DraggedCodePath {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let preview_icon = if self.is_dir {
+            icon(IconName::Folder, 13.0)
+                .flex_shrink_0()
+                .text_color(c(TEXT_SECONDARY))
+                .into_any_element()
+        } else {
+            render_file_icon(&self.display_name, self.display_name.starts_with('.'))
+        };
+
+        div()
+            .max_w(px(260.0))
+            .px_2p5()
+            .py_1()
+            .rounded(px(RADIUS_MD))
+            .bg(c(BG_FLOAT))
+            .border_1()
+            .border_color(c(ACCENT_BLUE))
+            .shadow(popover_shadow())
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .child(preview_icon)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(crate::theme::text_caption())
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(c(TEXT_PRIMARY))
+                    .child(self.display_name.clone()),
+            )
+    }
+}
 
 /// Shared IDEA-style `"复制路径 / 引用"` submenu attached to project tree rows (files and
 /// directories), open tabs, source editors, and Markdown previews, displaying a muted live preview
@@ -90,7 +211,9 @@ pub(super) fn build_tree_row_context_menu(
     let p_primary = path.clone();
     let p_split = path.clone();
     let p_quote = path.clone();
+    let p_reveal = path.clone();
     let p_copy = path;
+    let can_reveal = normalize_host_fs_path(&p_reveal).is_some();
 
     let v_primary = view.clone();
     let v_split = view.clone();
@@ -143,6 +266,15 @@ pub(super) fn build_tree_row_context_menu(
         .separator()
     };
 
+    let menu = menu.item(
+        PopupMenuItem::new(reveal_in_file_manager_label())
+            .icon(IconName::FolderOpen)
+            .disabled(!can_reveal)
+            .on_click(move |_, _, cx| {
+                reveal_path_in_file_manager(&p_reveal, cx);
+            }),
+    );
+
     append_copy_path_submenu(menu, p_copy, is_dir, v_copy, window, cx)
         .separator()
         .item(
@@ -174,8 +306,10 @@ pub(super) fn build_tab_context_menu(
     let p_other = path.clone();
     let p_left = path.clone();
     let p_right = path.clone();
+    let p_reveal = path.clone();
     let p_copy = path.clone();
     let p_quote = path.clone();
+    let can_reveal = normalize_host_fs_path(&p_reveal).is_some();
     let p_split_right = path.clone();
     let p_move_right = path.clone();
     let p_split_down = path.clone();
@@ -248,7 +382,15 @@ pub(super) fn build_tab_context_menu(
                     });
                 }),
         )
-        .separator();
+        .separator()
+        .item(
+            PopupMenuItem::new(reveal_in_file_manager_label())
+                .icon(IconName::FolderOpen)
+                .disabled(!can_reveal)
+                .on_click(move |_, _, cx| {
+                    reveal_path_in_file_manager(&p_reveal, cx);
+                }),
+        );
 
     append_copy_path_submenu(menu, p_copy, false, v_copy, window, cx)
         .item(
@@ -334,6 +476,8 @@ pub(super) fn build_code_area_context_menu(
 ) -> PopupMenu {
     let p_quote = path.clone();
     let p_reload = path.clone();
+    let p_reveal = path.clone();
+    let can_reveal = normalize_host_fs_path(&p_reveal).is_some();
     let v_quote = view.clone();
     let v_reload = view.clone();
 
@@ -345,6 +489,14 @@ pub(super) fn build_code_area_context_menu(
                     let _ = v_quote.update(cx, |this, cx| {
                         this.quote_file_to_agent(Some(p_quote.clone()), cx);
                     });
+                }),
+        )
+        .item(
+            PopupMenuItem::new(reveal_in_file_manager_label())
+                .icon(IconName::FolderOpen)
+                .disabled(!can_reveal)
+                .on_click(move |_, _, cx| {
+                    reveal_path_in_file_manager(&p_reveal, cx);
                 }),
         )
         .item(
@@ -626,5 +778,57 @@ mod tests {
         assert!(!selection_has_non_whitespace(&rope, 0, rope.len()));
         assert!(!selection_has_non_whitespace(&rope, 3, 3));
         assert!(selection_chip_label_for_rope(&rope, 3, 3, Path::new("a.txt")).is_none());
+    }
+
+    #[test]
+    fn normalize_host_fs_path_strips_windows_verbatim_and_rejects_virtual_uris() {
+        assert_eq!(
+            normalize_host_fs_path(Path::new("/Users/me/docs/34-text-aigc-novel-check.md")),
+            Some(PathBuf::from("/Users/me/docs/34-text-aigc-novel-check.md"))
+        );
+        assert_eq!(
+            normalize_host_fs_path(Path::new(r"\\?\C:\Users\dev\report.md")),
+            Some(PathBuf::from(r"C:\Users\dev\report.md"))
+        );
+        assert_eq!(
+            normalize_host_fs_path(Path::new(
+                r"\\?\UNC\wsl.localhost\Ubuntu-24.04\home\dev\report.md"
+            )),
+            Some(PathBuf::from(
+                r"\\wsl.localhost\Ubuntu-24.04\home\dev\report.md"
+            ))
+        );
+        assert_eq!(
+            normalize_host_fs_path(Path::new(r"\\wsl.localhost\Ubuntu-24.04\home\dev\a.md")),
+            Some(PathBuf::from(r"\\wsl.localhost\Ubuntu-24.04\home\dev\a.md"))
+        );
+
+        assert!(normalize_host_fs_path(Path::new("")).is_none());
+        assert!(normalize_host_fs_path(Path::new("relative/file.md")).is_none());
+        assert!(
+            normalize_host_fs_path(Path::new("jdt://contents/rt.jar/java/lang/String.class"))
+                .is_none()
+        );
+        assert!(
+            normalize_host_fs_path(Path::new("jar:///Users/me/.m2/a.jar!/Foo.class")).is_none()
+        );
+    }
+
+    #[test]
+    fn external_drag_payload_wraps_normalized_host_path_with_dir_flag() {
+        let payload = external_drag_payload_for_path(
+            Path::new(r"\\?\C:\Users\dev\demo.md"),
+            false,
+        );
+        assert_eq!(
+            payload,
+            Some(ExternalDragPayload::Files(FileDragPaths::new([(
+                PathBuf::from(r"C:\Users\dev\demo.md"),
+                false,
+            )])))
+        );
+        assert!(
+            external_drag_payload_for_path(Path::new("jdt://contents/a.class"), false).is_none()
+        );
     }
 }

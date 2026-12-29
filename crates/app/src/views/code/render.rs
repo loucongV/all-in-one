@@ -5,9 +5,9 @@ use std::path::Path;
 use aio_code::TreeDirRole;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    point, px, uniform_list,
+    AppContext as _, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, point, px, uniform_list,
 };
 use gpui_base::input::{GutterColumn, InputHitArea};
 use gpui_component::button::ButtonVariants as _;
@@ -15,8 +15,9 @@ use gpui_component::input::Editor;
 use gpui_component::menu::ContextMenuExt as _;
 
 use super::editor_chrome::{
-    build_code_area_context_menu, build_tab_context_menu, build_tree_row_context_menu,
-    byte_offset_to_utf16_line_col, selection_chip_label_fast, selection_toolbar_position,
+    DraggedCodePath, build_code_area_context_menu, build_tab_context_menu,
+    build_tree_row_context_menu, byte_offset_to_utf16_line_col, external_drag_payload_for_path,
+    normalize_host_fs_path, selection_chip_label_fast, selection_toolbar_position,
 };
 use super::git::{CodeSideTool, GitLogDockSide};
 use super::icons::{
@@ -977,6 +978,9 @@ impl CodeWorkbenchView {
                             .filter_map(|ix| this.tree_rows.get(ix).map(|row| (ix, row.clone())))
                             .map(|(ix, row)| {
                                 let row_path = row.path.clone();
+                                let drag_path = row.path.clone();
+                                let drag_label = row.display_name.clone();
+                                let can_drag_host = normalize_host_fs_path(&drag_path).is_some();
                                 let menu_path = row.path.clone();
                                 let menu_view = tree_view.clone();
                                 let is_dir = row.is_dir;
@@ -1060,6 +1064,24 @@ impl CodeWorkbenchView {
                                             );
                                         }
                                     }))
+                                    .when(can_drag_host, |d| {
+                                        d.on_drag(
+                                            DraggedCodePath {
+                                                path: drag_path,
+                                                is_dir,
+                                                display_name: drag_label,
+                                            },
+                                            |drag, _, _, cx| cx.new(|_| drag.clone()),
+                                        )
+                                        .external_drag_payload(
+                                            |drag: &DraggedCodePath, _, _| {
+                                                external_drag_payload_for_path(
+                                                    &drag.path,
+                                                    drag.is_dir,
+                                                )
+                                            },
+                                        )
+                                    })
                                     .child(if row.is_dir {
                                         icon(
                                             if row.expanded {
@@ -1206,9 +1228,13 @@ impl CodeWorkbenchView {
                                 .or_else(|| tab_labels.get(path).cloned())
                                 .unwrap_or_else(|| file_name_of(path));
                             let open_path = path.clone();
+                            let drag_path = path.clone();
                             let close_path = path.clone();
                             let middle_close_path = path.clone();
                             let menu_path = path.clone();
+                            let is_virtual = buf.is_some_and(|b| b.virtual_uri.is_some());
+                            let can_drag_host =
+                                !is_virtual && normalize_host_fs_path(&drag_path).is_some();
                             let tab_view = cx.entity().downgrade();
                             let has_left = ix > 0;
                             let has_right = ix + 1 < tab_count;
@@ -1278,6 +1304,19 @@ impl CodeWorkbenchView {
                                         cx,
                                     );
                                 }))
+                                .when(can_drag_host, |d| {
+                                    d.on_drag(
+                                        DraggedCodePath {
+                                            path: drag_path,
+                                            is_dir: false,
+                                            display_name: raw_name.clone(),
+                                        },
+                                        |drag, _, _, cx| cx.new(|_| drag.clone()),
+                                    )
+                                    .external_drag_payload(|drag: &DraggedCodePath, _, _| {
+                                        external_drag_payload_for_path(&drag.path, drag.is_dir)
+                                    })
+                                })
                                 .when(readonly, |d| {
                                     d.child(icon(IconName::Lock, 11.0).text_color(c(TEXT_MUTED)))
                                 })

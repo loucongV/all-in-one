@@ -2,15 +2,16 @@
 
 use std::path::PathBuf;
 
-use aio_code::{GitChangeEntry, GitRepoSnapshot};
+use aio_code::{GitChangeEntry, GitFileKind, GitRepoSnapshot};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    AppContext as _, Anchor, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use gpui_component::{Disableable as _, Sizable as _};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Textarea;
+use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::popover::Popover;
 
 use super::branches_modal::repo_swatch_color;
@@ -20,6 +21,10 @@ use crate::theme::{
     BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BORDER_STRONG, BORDER_SUBTLE, IconName,
     TEXT_MUTED, TEXT_ON_PRIMARY, TEXT_PRIMARY, TEXT_SECONDARY, TREE_BG, TREE_ROW_HOVER_BG,
     TREE_ROW_SELECTED_BG, c, compact_button, icon, primary_button, tip,
+};
+use crate::views::code::editor_chrome::{
+    DraggedCodePath, external_drag_payload_for_path, normalize_host_fs_path,
+    reveal_in_file_manager_label, reveal_path_in_file_manager,
 };
 use crate::views::code::{CodePanelResizeTarget, CodeWorkbenchView, EditorPane};
 use crate::views::workspace_sidebar::SidebarLayout;
@@ -1089,6 +1094,11 @@ impl CodeWorkbenchView {
             .repo_by_root(&entry.repo_root)
             .map(|r| r.host_file_path(&entry.rel_path))
             .unwrap_or_else(|| entry.repo_root.join(&entry.rel_path));
+        let drag_path = open_path.clone();
+        let drag_label = entry.file_name().to_owned();
+        let reveal_path = open_path.clone();
+        let can_drag_or_reveal =
+            kind != GitFileKind::Deleted && normalize_host_fs_path(&open_path).is_some();
         let rollback_repo = entry.repo_root.clone();
         let rollback_entry = entry.clone();
 
@@ -1119,6 +1129,30 @@ impl CodeWorkbenchView {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.open_working_diff(diff_repo.clone(), diff_rel.clone(), kind, cx);
             }))
+            .when(can_drag_or_reveal, |d| {
+                d.on_drag(
+                    DraggedCodePath {
+                        path: drag_path,
+                        is_dir: false,
+                        display_name: drag_label,
+                    },
+                    |drag, _, _, cx| cx.new(|_| drag.clone()),
+                )
+                .external_drag_payload(|drag: &DraggedCodePath, _, _| {
+                    external_drag_payload_for_path(&drag.path, drag.is_dir)
+                })
+            })
+            .context_menu(move |menu, _, _| {
+                let p_reveal = reveal_path.clone();
+                menu.item(
+                    PopupMenuItem::new(reveal_in_file_manager_label())
+                        .icon(IconName::FolderOpen)
+                        .disabled(!can_drag_or_reveal)
+                        .on_click(move |_, _, cx| {
+                            reveal_path_in_file_manager(&p_reveal, cx);
+                        }),
+                )
+            })
             .child(self.render_git_checkbox(
                 SharedString::from(format!("code-git-chk-{repo_idx}-{group}-{ix}")),
                 checked,
