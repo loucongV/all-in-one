@@ -1494,8 +1494,10 @@ impl CodeWorkbenchView {
                         .items_center()
                         .justify_between()
                         .gap_2()
-                        .child(
+                        .child({
+                            let full_notice = SharedString::from(msg.clone());
                             div()
+                                .id("code-notice-text")
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
@@ -1505,8 +1507,12 @@ impl CodeWorkbenchView {
                                 } else {
                                     c(TEXT_SECONDARY)
                                 })
-                                .child(msg.clone()),
-                        )
+                                .tooltip(move |window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(full_notice.clone())
+                                        .build(window, cx)
+                                })
+                                .child(msg.clone())
+                        })
                         .child(
                             div()
                                 .flex_shrink_0()

@@ -1524,22 +1524,35 @@ pub fn resolve_wsl_symlinks_batch(
             _ => Vec::new(),
         };
 
-        let mut cache_guard = wsl_symlink_cache().lock().ok();
-        if let Some(ref mut cache) = cache_guard
-            && cache.len() > 4_096
-        {
-            cache.clear();
-        }
+        // Probe existence outside the cache mutex so only verified live symlink targets are
+        // cached; broken symlinks or transient `wsl.exe` failures stay retriable.
+        let mut cacheable: Vec<(PathBuf, PathBuf)> = Vec::new();
         for (idx, (orig, _)) in items.into_iter().enumerate() {
-            let mapped = resolved_lines
+            let resolved = resolved_lines
                 .get(idx)
                 .filter(|s| !s.is_empty())
-                .map(|s| map_wsl_to_host_path(&distro, s, cfg!(windows)))
-                .unwrap_or_else(|| orig.clone());
-            if let Some(ref mut cache) = cache_guard {
-                cache.insert(orig.clone(), mapped.clone());
-            }
+                .map(|s| map_wsl_to_host_path(&distro, s, cfg!(windows)));
+            let mapped = match resolved {
+                Some(target) => {
+                    if std::fs::metadata(&target).is_ok() {
+                        cacheable.push((orig.clone(), target.clone()));
+                    }
+                    target
+                }
+                None => orig.clone(),
+            };
             out.insert(orig, mapped);
+        }
+
+        if !cacheable.is_empty()
+            && let Ok(mut cache) = wsl_symlink_cache().lock()
+        {
+            if cache.len() > 4_096 {
+                cache.clear();
+            }
+            for (orig, target) in cacheable {
+                cache.insert(orig, target);
+            }
         }
     }
 

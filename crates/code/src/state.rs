@@ -136,7 +136,11 @@ impl CodeWorkbenchStoreState {
     }
 }
 
-use crate::paths::normalize_comparable_path;
+use crate::paths::{format_clean_host_path, normalize_comparable_path, strip_workspace_prefix};
+
+fn format_file_display_label(workspace_root: &Path, path: &Path) -> String {
+    strip_workspace_prefix(path, workspace_root).unwrap_or_else(|| format_clean_host_path(path))
+}
 
 /// Returns `true` for external library/dependency sources that should automatically open read-only.
 ///
@@ -195,10 +199,31 @@ pub struct LoadedFile {
 /// Loads a text file safely (bounded size, rejects obvious binary files, normalizes `\r\n` to `\n`).
 pub fn load_file_text(workspace_root: &Path, path: &Path) -> Result<LoadedFile> {
     let effective = resolve_wsl_symlink_host_path(path);
-    let meta =
-        fs::metadata(&effective).with_context(|| format!("无法访问文件: {}", path.display()))?;
+    let display = format_file_display_label(workspace_root, path);
+    let meta = match fs::metadata(&effective) {
+        Ok(meta) => meta,
+        Err(err) => {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                let target_display = if effective != path {
+                    Some(format_clean_host_path(&effective))
+                } else {
+                    fs::read_link(path)
+                        .ok()
+                        .map(|t| format_clean_host_path(&t))
+                };
+                if let Some(target) = target_display {
+                    bail!("软链接目标不存在: {display} → {target}");
+                }
+                if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+                    bail!("软链接目标不存在: {display}");
+                }
+                bail!("文件不存在: {display}");
+            }
+            return Err(err).with_context(|| format!("无法访问文件: {display}"));
+        }
+    };
     if !meta.is_file() {
-        bail!("不是普通文件: {}", path.display());
+        bail!("不是普通文件: {display}");
     }
     if meta.len() > MAX_OPEN_FILE_BYTES {
         bail!(
@@ -207,10 +232,10 @@ pub fn load_file_text(workspace_root: &Path, path: &Path) -> Result<LoadedFile> 
         );
     }
     let bytes =
-        fs::read(&effective).with_context(|| format!("读取文件失败: {}", path.display()))?;
+        fs::read(&effective).with_context(|| format!("读取文件失败: {display}"))?;
     let sample_len = bytes.len().min(8192);
     if bytes[..sample_len].contains(&0) {
-        bail!("二进制文件不支持文本编辑: {}", path.display());
+        bail!("二进制文件不支持文本编辑: {display}");
     }
     let raw = String::from_utf8_lossy(&bytes);
     let text = if raw.contains("\r\n") {
@@ -262,8 +287,9 @@ pub fn save_file_text(path: &Path, text: &str, loaded_mtime_ms: Option<f64>, for
     }
     ide_vfs::write_atomic(&effective, text.as_bytes())
         .map_err(|e| anyhow::anyhow!("保存文件失败: {e}"))?;
+    let clean_display = format_clean_host_path(path);
     let meta = fs::metadata(&effective)
-        .with_context(|| format!("保存后读取元信息失败: {}", path.display()))?;
+        .with_context(|| format!("保存后读取元信息失败: {clean_display}"))?;
     Ok(ide_vfs::mtime_ms(&meta))
 }
 
@@ -337,5 +363,31 @@ mod tests {
             .expect("externally modified file must reload");
         assert!(updated.text.contains("updated by agent"));
         assert_ne!(updated.disk_len, initial.disk_len);
+    }
+
+    #[test]
+    fn load_file_text_reports_broken_symlink_and_missing_file_cleanly() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path();
+        let missing = ws.join("missing.md");
+        let err = load_file_text(ws, &missing).unwrap_err().to_string();
+        assert!(err.contains("文件不存在"), "unexpected error: {err}");
+        assert!(err.contains("missing.md"), "unexpected error: {err}");
+
+        #[cfg(unix)]
+        {
+            let target = ws.join("deleted_upstream.md");
+            let broken = ws.join("ROADMAP.md");
+            std::os::unix::fs::symlink(&target, &broken).unwrap();
+            let sym_err = load_file_text(ws, &broken).unwrap_err().to_string();
+            assert!(
+                sym_err.contains("软链接目标不存在"),
+                "expected broken symlink message, got: {sym_err}"
+            );
+            assert!(
+                sym_err.contains("ROADMAP.md") && sym_err.contains("deleted_upstream.md"),
+                "expected link + target in error, got: {sym_err}"
+            );
+        }
     }
 }

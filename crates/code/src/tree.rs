@@ -237,6 +237,9 @@ fn read_dir_filtered(dir: &Path, depth: usize, show_hidden: bool) -> Vec<RawEntr
 
     let mut out = Vec::with_capacity(pending.len());
     for (name, path, ft) in pending {
+        if !show_hidden && name.ends_with(":Zone.Identifier") {
+            continue;
+        }
         let is_symlink = ft.as_ref().is_some_and(|t| t.is_symlink());
         let resolved_path = if is_symlink {
             resolved_symlinks
@@ -247,9 +250,17 @@ fn read_dir_filtered(dir: &Path, depth: usize, show_hidden: bool) -> Vec<RawEntr
             path.as_path()
         };
         let is_dir = if is_symlink {
-            fs::metadata(resolved_path)
-                .map(|m| m.is_dir())
-                .unwrap_or(false)
+            match fs::metadata(resolved_path) {
+                Ok(meta) => meta.is_dir(),
+                Err(err)
+                    if !show_hidden && err.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    // Hide dangling/broken symlinks (e.g. stale multi-repo worktree links whose
+                    // target was removed) in the default tree so they don't appear as fake files.
+                    continue;
+                }
+                Err(_) => false,
+            }
         } else {
             ft.as_ref().is_some_and(|t| t.is_dir())
         };
@@ -368,5 +379,36 @@ mod tests {
                 .any(|r| r.display_name == "OrderService.java" && !r.is_dir),
             "expected revealed Java file row"
         );
+    }
+
+    #[test]
+    fn hides_broken_symlinks_and_zone_identifier_unless_show_hidden() {
+        let ws = tempdir().unwrap();
+        let real_file = ws.path().join("README.md");
+        fs::write(&real_file, "# ok").unwrap();
+        fs::write(ws.path().join("deck.pptx:Zone.Identifier"), "[ZoneTransfer]").unwrap();
+
+        #[cfg(unix)]
+        {
+            let valid_link = ws.path().join("VALID.md");
+            let broken_link = ws.path().join("ROADMAP.md");
+            std::os::unix::fs::symlink(&real_file, &valid_link).unwrap();
+            std::os::unix::fs::symlink(ws.path().join("deleted-target.md"), &broken_link).unwrap();
+        }
+
+        let expanded = HashSet::new();
+        let default_rows = flatten_tree(ws.path(), &expanded, false, true);
+        assert!(default_rows.iter().any(|r| r.display_name == "README.md"));
+        assert!(!default_rows.iter().any(|r| r.display_name.ends_with(":Zone.Identifier")));
+        #[cfg(unix)]
+        {
+            assert!(default_rows.iter().any(|r| r.display_name == "VALID.md"));
+            assert!(!default_rows.iter().any(|r| r.display_name == "ROADMAP.md"));
+        }
+
+        let hidden_rows = flatten_tree(ws.path(), &expanded, true, true);
+        assert!(hidden_rows.iter().any(|r| r.display_name.ends_with(":Zone.Identifier")));
+        #[cfg(unix)]
+        assert!(hidden_rows.iter().any(|r| r.display_name == "ROADMAP.md"));
     }
 }
