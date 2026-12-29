@@ -1202,33 +1202,35 @@ impl CodeWorkbenchView {
                     .flex_shrink_0()
                     .invisible()
                     .group_hover("git-chg-row", |s| s.visible())
-                    .child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "code-git-open-{repo_idx}-{group}-{ix}"
-                            )))
-                            .w(px(20.0))
-                            .h(px(20.0))
-                            .rounded_sm()
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .tooltip(tip("打开源文件"))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.git.active_diff = None;
-                                this.open_file(
-                                    open_path.clone(),
-                                    EditorPane::Primary,
-                                    None,
-                                    true,
-                                    window,
-                                    cx,
-                                );
-                            }))
-                            .child(icon(IconName::FileCode, 11.5).text_color(c(TEXT_SECONDARY))),
-                    )
+                    .when(kind != GitFileKind::Deleted, |actions| {
+                        actions.child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "code-git-open-{repo_idx}-{group}-{ix}"
+                                )))
+                                .w(px(20.0))
+                                .h(px(20.0))
+                                .rounded_sm()
+                                .hover(|s| s.bg(c(BG_HOVER)))
+                                .tooltip(tip("打开源文件"))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_file(
+                                        open_path.clone(),
+                                        EditorPane::Primary,
+                                        None,
+                                        true,
+                                        window,
+                                        cx,
+                                    );
+                                }))
+                                .child(icon(IconName::FileCode, 11.5).text_color(c(TEXT_SECONDARY))),
+                        )
+                    })
                     .child(
                         div()
                             .id(SharedString::from(format!(
@@ -1244,6 +1246,7 @@ impl CodeWorkbenchView {
                             .justify_center()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
                                 this.git_rollback_entries(
                                     rollback_repo.clone(),
                                     vec![rollback_entry.clone()],

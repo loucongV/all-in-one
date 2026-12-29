@@ -8,11 +8,11 @@ use aio_code::{
     DiffOptions, GitChangeEntry, GitFileKind, GitRepoInfo, GitRepoSnapshot, ParsedDiff,
     discover_git_repos,
 };
-use gpui::{Context, ListOffset, ScrollStrategy, Window, px};
-use gpui_component::Theme;
+use gpui::{App, Context, ListOffset, ScrollStrategy, Window, px};
+use gpui_component::{ActiveTheme as _, Theme};
 
 use super::diff_view::{
-    DIFF_ROW_HEIGHT, build_rendered_diff, compute_max_h_scroll_px, diff_display_row_count,
+    build_rendered_diff, compute_max_h_scroll_px, diff_display_row_count, diff_row_height_px,
     display_row_index_for_hunk, find_active_hunk,
 };
 use super::{
@@ -107,7 +107,7 @@ impl CodeWorkbenchView {
             active.selection = None;
             active.hovered_ctrl_symbol = None;
         }
-        self.sync_diff_wrap_list_counts(false);
+        self.sync_diff_wrap_list_counts(false, cx);
         if let Some(hunk_idx) = self.git.active_diff.as_ref().and_then(|d| d.active_hunk) {
             self.diff_scroll_to_hunk(hunk_idx, cx);
         } else {
@@ -122,7 +122,7 @@ impl CodeWorkbenchView {
             active.h_scrollbar_drag = None;
             active.hovered_ctrl_symbol = None;
         }
-        self.sync_diff_wrap_list_counts(false);
+        self.sync_diff_wrap_list_counts(false, cx);
         if let Some(hunk_idx) = self.git.active_diff.as_ref().and_then(|d| d.active_hunk) {
             self.diff_scroll_to_hunk(hunk_idx, cx);
         } else {
@@ -130,9 +130,16 @@ impl CodeWorkbenchView {
         }
     }
 
+    /// Closes any active Git Diff view and bumps `diff_seq` so an in-flight async diff
+    /// request can never reopen over a freshly opened code file.
+    pub(crate) fn dismiss_active_diff(&mut self) -> bool {
+        self.git.diff_seq = self.git.diff_seq.wrapping_add(1);
+        self.git.diff_mode_override = None;
+        self.git.active_diff.take().is_some()
+    }
+
     pub fn close_diff_view(&mut self, cx: &mut Context<Self>) {
-        if self.git.active_diff.take().is_some() {
-            self.git.diff_mode_override = None;
+        if self.dismiss_active_diff() {
             cx.notify();
         }
     }
@@ -142,7 +149,7 @@ impl CodeWorkbenchView {
         if let Some(ref mut active) = self.git.active_diff {
             active.expanded_folds.clear();
         }
-        self.sync_diff_wrap_list_counts(false);
+        self.sync_diff_wrap_list_counts(false, cx);
         if let Some(hunk_idx) = self.git.active_diff.as_ref().and_then(|d| d.active_hunk) {
             self.diff_scroll_to_hunk(hunk_idx, cx);
         } else {
@@ -159,14 +166,16 @@ impl CodeWorkbenchView {
         if let Some(ref mut active) = self.git.active_diff {
             active.expanded_folds.insert(fold_id);
         }
-        self.sync_diff_wrap_list_counts(true);
+        self.sync_diff_wrap_list_counts(true, cx);
         cx.notify();
     }
 
     /// Synchronizes both variable-height `ListState` handles (`sbs_wrap_list` and `uni_wrap_list`)
-    /// with the exact visible display row count so automatic mode switches and hunk jumps stay valid.
-    pub(crate) fn sync_diff_wrap_list_counts(&mut self, preserve_scroll: bool) {
+    /// with the exact visible display row count and current editor font row height so automatic
+    /// mode switches, font-size changes, and hunk jumps stay aligned.
+    pub(crate) fn sync_diff_wrap_list_counts(&mut self, preserve_scroll: bool, cx: &App) {
         let collapse = self.git.diff_collapse_unchanged;
+        let row_height = diff_row_height_px(f32::from(cx.theme().mono_font_size));
         let Some(ref active) = self.git.active_diff else {
             return;
         };
@@ -189,7 +198,7 @@ impl CodeWorkbenchView {
         );
         let sync_one = |list: &gpui::ListState, count: usize| {
             let prev_top = preserve_scroll.then(|| list.logical_scroll_top().item_ix);
-            list.reset_with_uniform_height(count, px(DIFF_ROW_HEIGHT));
+            list.reset_with_uniform_height(count, px(row_height));
             if let Some(top) = prev_top
                 && count > 0
             {
@@ -203,7 +212,7 @@ impl CodeWorkbenchView {
         sync_one(&active.uni_wrap_list, uni_count);
     }
 
-    pub(crate) fn diff_max_h_scroll(&self, active: &ActiveDiffView) -> f32 {
+    pub(crate) fn diff_max_h_scroll(&self, active: &ActiveDiffView, cx: &App) -> f32 {
         let Some(ref rendered) = active.rendered else {
             return 0.0;
         };
@@ -212,12 +221,12 @@ impl CodeWorkbenchView {
             DiffViewMode::SideBySide => rendered.max_sbs_line_cols,
             DiffViewMode::Unified => rendered.max_uni_line_cols,
         };
-        let caption_px = f32::from(crate::theme::text_caption().to_pixels(px(16.0)));
+        let mono_px = f32::from(cx.theme().mono_font_size);
         compute_max_h_scroll_px(
             active.viewport_bounds_x.get().1,
             mode,
             max_cols,
-            caption_px,
+            mono_px,
         )
     }
 
@@ -229,7 +238,7 @@ impl CodeWorkbenchView {
             .git
             .active_diff
             .as_ref()
-            .map(|a| self.diff_max_h_scroll(a))
+            .map(|a| self.diff_max_h_scroll(a, cx))
             .unwrap_or(0.0);
         if let Some(ref mut active) = self.git.active_diff {
             let next = (active.h_scroll_px + delta_px).clamp(0.0, max_h);
@@ -248,7 +257,7 @@ impl CodeWorkbenchView {
             .git
             .active_diff
             .as_ref()
-            .map(|a| self.diff_max_h_scroll(a))
+            .map(|a| self.diff_max_h_scroll(a, cx))
             .unwrap_or(0.0);
         if let Some(ref mut active) = self.git.active_diff {
             let next = target_px.clamp(0.0, max_h);
@@ -840,7 +849,7 @@ impl CodeWorkbenchView {
                         Err(err) => view.error = Some(err.to_string()),
                     }
                 }
-                this.sync_diff_wrap_list_counts(false);
+                this.sync_diff_wrap_list_counts(false, cx);
                 if let Some(hunk_idx) = target_hunk {
                     this.diff_scroll_to_hunk(hunk_idx, cx);
                 } else {
@@ -931,7 +940,7 @@ impl CodeWorkbenchView {
                         Err(err) => view.error = Some(err.to_string()),
                     }
                 }
-                this.sync_diff_wrap_list_counts(false);
+                this.sync_diff_wrap_list_counts(false, cx);
                 if let Some(hunk_idx) = target_hunk {
                     this.diff_scroll_to_hunk(hunk_idx, cx);
                 } else {
@@ -1026,7 +1035,7 @@ impl CodeWorkbenchView {
                         Err(err) => view.error = Some(err.to_string()),
                     }
                 }
-                this.sync_diff_wrap_list_counts(false);
+                this.sync_diff_wrap_list_counts(false, cx);
                 if let Some(hunk_idx) = target_hunk {
                     this.diff_scroll_to_hunk(hunk_idx, cx);
                 } else {
@@ -1124,7 +1133,7 @@ impl CodeWorkbenchView {
                             st.set_value("", window, cx);
                         });
                         this.git.amend = false;
-                        this.git.active_diff = None;
+                        this.dismiss_active_diff();
                         this.git.feedback = None;
                         this.set_transient_notice(summary, 4, cx);
                         this.refresh_git(cx);
@@ -1214,7 +1223,7 @@ impl CodeWorkbenchView {
                         if let Some(ref active) = this.git.active_diff
                             && active.repo_root == repo_root
                         {
-                            this.git.active_diff = None;
+                            this.dismiss_active_diff();
                         }
                         let msg = format!("已回滚 {count} 个文件");
                         this.git.feedback = None;

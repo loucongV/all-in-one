@@ -432,6 +432,7 @@ impl CodeWorkbenchView {
             self.overlay = None;
             return;
         };
+        self.dismiss_active_diff();
         self.push_current_to_history(cx);
         self.overlay = None;
         self.overlay_error = None;

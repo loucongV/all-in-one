@@ -23,12 +23,13 @@ use aio_code::{
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, Context, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
+    Anchor, AnyElement, App, Context, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, StyledText,
-    TextLayout, WeakEntity, div, list, px, relative, uniform_list,
+    ParentElement, Pixels, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
+    StyledText, TextLayout, WeakEntity, div, list, px, relative, uniform_list,
 };
 use gpui_base::input::HighlightStyleResolver;
+use gpui_component::ActiveTheme as _;
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::highlighter::HighlightTheme;
@@ -52,15 +53,40 @@ use crate::views::code::editor_chrome::CodeContextMenuTarget;
 use crate::views::code::lsp::CodeNavMode;
 use crate::views::code::{CodeWorkbenchView, editing};
 
-// IDEA Diff layout constants (colors are dynamically resolved via theme::DIFF_* semantic tokens)
-pub(crate) const DIFF_ROW_HEIGHT: f32 = 22.0;
-const DIFF_WRAP_PAD_Y: f32 = 3.0;
-const DIFF_SBS_SPINE_WIDTH: f32 = 88.0;
+// IDEA Diff layout constants (colors are dynamically resolved via theme::DIFF_* semantic tokens).
+/// Matches `gpui_component::input::editor::EDITOR_LINE_HEIGHT` (`1.5`) so Diff lines have the
+/// exact same font family, font size, and line pitch as the Code Editor.
+pub(crate) const DIFF_EDITOR_LINE_HEIGHT: f32 = 1.5;
+const DIFF_SBS_SPINE_WIDTH: f32 = 104.0; // 44 + 16 + 44
 const DIFF_UNI_GUTTER_WIDTH: f32 = 112.0; // 44 + 44 + 24
 const DIFF_MINIMAP_WIDTH: f32 = 10.0;
 const DIFF_CODE_PAD_X: f32 = 24.0;
 const DIFF_H_SCROLLBAR_HEIGHT: f32 = 12.0;
 const DIFF_FOLD_CONTEXT_LINES: usize = 3;
+
+#[derive(Debug, Clone)]
+struct DiffTypography {
+    mono_family: SharedString,
+    mono_size: Pixels,
+    row_height: f32,
+}
+
+/// Computes the single-line row height (px) matching `Editor`'s `mono_font_size * 1.5`.
+pub(crate) fn diff_row_height_px(mono_font_size_px: f32) -> f32 {
+    (mono_font_size_px * DIFF_EDITOR_LINE_HEIGHT)
+        .ceil()
+        .max(18.0)
+}
+
+fn resolve_diff_typography(cx: &App) -> DiffTypography {
+    let theme = cx.theme();
+    let mono_size = theme.mono_font_size;
+    DiffTypography {
+        mono_family: theme.mono_font_family.clone(),
+        mono_size,
+        row_height: diff_row_height_px(f32::from(mono_size)),
+    }
+}
 
 /// Precomputed syntax + inline word-diff highlighted line ready for zero-cost `StyledText`.
 #[derive(Debug, Clone)]
@@ -181,15 +207,15 @@ pub(crate) fn compute_max_h_scroll_px(
     viewport_w: f32,
     mode: DiffViewMode,
     max_cols: usize,
-    caption_px: f32,
+    mono_px: f32,
 ) -> f32 {
     let pane_w = diff_pane_code_width_px(viewport_w, mode);
     if pane_w <= 0.0 || max_cols == 0 {
         return 0.0;
     }
-    // JetBrains Mono advance is ~0.62 * font_size per ASCII column; add small breathing margin
-    // so the final character of wide CJK/ASCII lines is never clipped at max scroll.
-    let char_px = (caption_px * 0.64).max(7.2);
+    // Typical monospace advance is ~0.60–0.62 * font_size per ASCII column; add small breathing
+    // margin so the final character of wide CJK/ASCII lines is never clipped at max scroll.
+    let char_px = (mono_px * 0.64).max(7.2);
     let content_w = max_cols as f32 * char_px + 28.0;
     (content_w - pane_w).max(0.0)
 }
@@ -954,7 +980,7 @@ impl CodeWorkbenchView {
                                 row.child(
                                     div()
                                         .px_1p5()
-                                        .font_family("JetBrains Mono")
+                                        .font_family(cx.theme().mono_font_family.clone())
                                         .text_size(text_caption())
                                         .text_color(c(TEXT_SECONDARY))
                                         .whitespace_nowrap()
@@ -975,7 +1001,7 @@ impl CodeWorkbenchView {
                                         .flex()
                                         .items_center()
                                         .gap_1p5()
-                                        .font_family("JetBrains Mono")
+                                        .font_family(cx.theme().mono_font_family.clone())
                                         .text_size(text_caption())
                                         .child(
                                             div()
@@ -1247,6 +1273,64 @@ impl CodeWorkbenchView {
                             ),
                     )
             })
+            // Notice banner (mirrors Code Editor pane so Diff copy / nav / revert notices stay visible)
+            .when_some(self.notice.as_ref(), |d, (msg, is_err)| {
+                let err = *is_err;
+                let full_notice = SharedString::from(msg.clone());
+                d.child(
+                    div()
+                        .w_full()
+                        .flex_shrink_0()
+                        .px_3()
+                        .py_1()
+                        .bg(c(if err {
+                            crate::theme::ACCENT_RED_BG
+                        } else {
+                            crate::theme::BG_CARD
+                        }))
+                        .border_b_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("code-diff-notice-text")
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(text_caption())
+                                .text_color(if err {
+                                    c(ACCENT_RED)
+                                } else {
+                                    c(TEXT_SECONDARY)
+                                })
+                                .tooltip(move |window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(full_notice.clone())
+                                        .build(window, cx)
+                                })
+                                .child(msg.clone()),
+                        )
+                        .child(
+                            div()
+                                .id("code-diff-notice-dismiss")
+                                .w(px(18.0))
+                                .h(px(18.0))
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c(BG_HOVER)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.notice = None;
+                                    cx.notify();
+                                }))
+                                .child(icon(IconName::X, 11.0).text_color(c(TEXT_MUTED))),
+                        ),
+                )
+            })
             // Row 2: IDEA Revision / File Sub-header bar
             .child(self.render_revision_subbar(
                 mode,
@@ -1468,6 +1552,7 @@ impl CodeWorkbenchView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let soft_wrap = self.git.diff_soft_wrap;
+        let typo = resolve_diff_typography(cx);
         let display_rows = collapse_unchanged.then(|| {
             let hunk_ranges: Vec<Range<usize>> =
                 rendered.hunks.iter().map(|h| h.sbs_range.clone()).collect();
@@ -1504,9 +1589,10 @@ impl CodeWorkbenchView {
         if soft_wrap {
             let wrap_list = active.sbs_wrap_list.clone();
             if wrap_list.item_count() != row_count {
-                wrap_list.reset_with_uniform_height(row_count, px(DIFF_ROW_HEIGHT));
+                wrap_list.reset_with_uniform_height(row_count, px(typo.row_height));
             }
             let wrap_list_sb = wrap_list.clone();
+            let typo_wrap = typo.clone();
             return div()
                 .flex_1()
                 .min_h_0()
@@ -1535,6 +1621,7 @@ impl CodeWorkbenchView {
                                                 *hidden_count,
                                                 *first_line,
                                                 *last_line,
+                                                typo_wrap.row_height,
                                                 weak_view.clone(),
                                             );
                                         }
@@ -1552,6 +1639,7 @@ impl CodeWorkbenchView {
                                     content_ix,
                                     row,
                                     &rendered_for_list,
+                                    &typo_wrap,
                                     selection,
                                     hovered_symbol.as_ref(),
                                     can_revert_hunk,
@@ -1569,8 +1657,9 @@ impl CodeWorkbenchView {
                 .into_any_element();
         }
 
-        let max_h = self.diff_max_h_scroll(active);
+        let max_h = self.diff_max_h_scroll(active, cx);
         let h_scroll_px = active.h_scroll_px.clamp(0.0, max_h);
+        let typo_uni = typo;
         let list_el = uniform_list(
             "code-git-diff-sbs-list",
             row_count,
@@ -1597,6 +1686,7 @@ impl CodeWorkbenchView {
                                         *hidden_count,
                                         *first_line,
                                         *last_line,
+                                        typo_uni.row_height,
                                         weak_view.clone(),
                                     );
                                 }
@@ -1610,6 +1700,7 @@ impl CodeWorkbenchView {
                             content_ix,
                             row,
                             &rendered_for_list,
+                            &typo_uni,
                             live_sel,
                             live_hov.as_ref(),
                             can_revert_hunk,
@@ -1649,6 +1740,7 @@ impl CodeWorkbenchView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let soft_wrap = self.git.diff_soft_wrap;
+        let typo = resolve_diff_typography(cx);
         let display_rows = collapse_unchanged.then(|| {
             let hunk_ranges: Vec<Range<usize>> =
                 rendered.hunks.iter().map(|h| h.uni_range.clone()).collect();
@@ -1683,9 +1775,10 @@ impl CodeWorkbenchView {
         if soft_wrap {
             let wrap_list = active.uni_wrap_list.clone();
             if wrap_list.item_count() != row_count {
-                wrap_list.reset_with_uniform_height(row_count, px(DIFF_ROW_HEIGHT));
+                wrap_list.reset_with_uniform_height(row_count, px(typo.row_height));
             }
             let wrap_list_sb = wrap_list.clone();
+            let typo_wrap = typo.clone();
             return div()
                 .flex_1()
                 .min_h_0()
@@ -1714,6 +1807,7 @@ impl CodeWorkbenchView {
                                                 *hidden_count,
                                                 *first_line,
                                                 *last_line,
+                                                typo_wrap.row_height,
                                                 weak_view.clone(),
                                             );
                                         }
@@ -1731,6 +1825,7 @@ impl CodeWorkbenchView {
                                     content_ix,
                                     row,
                                     &rendered_for_list,
+                                    &typo_wrap,
                                     selection,
                                     hovered_symbol.as_ref(),
                                     can_revert_hunk,
@@ -1748,8 +1843,9 @@ impl CodeWorkbenchView {
                 .into_any_element();
         }
 
-        let max_h = self.diff_max_h_scroll(active);
+        let max_h = self.diff_max_h_scroll(active, cx);
         let h_scroll_px = active.h_scroll_px.clamp(0.0, max_h);
+        let typo_uni = typo;
         let list_el = uniform_list(
             "code-git-diff-uni-list",
             row_count,
@@ -1776,6 +1872,7 @@ impl CodeWorkbenchView {
                                         *hidden_count,
                                         *first_line,
                                         *last_line,
+                                        typo_uni.row_height,
                                         weak_view.clone(),
                                     );
                                 }
@@ -1789,6 +1886,7 @@ impl CodeWorkbenchView {
                             content_ix,
                             row,
                             &rendered_for_list,
+                            &typo_uni,
                             live_sel,
                             live_hov.as_ref(),
                             can_revert_hunk,
@@ -1852,7 +1950,9 @@ impl CodeWorkbenchView {
             0.0
         };
         let weak_for_probe = cx.entity().downgrade();
-        let caption_px = f32::from(crate::theme::text_caption().to_pixels(px(16.0)));
+        let typo = resolve_diff_typography(cx);
+        let mono_px = f32::from(typo.mono_size);
+        let row_height = typo.row_height;
 
         div()
             .flex_1()
@@ -1862,8 +1962,8 @@ impl CodeWorkbenchView {
             .flex_col()
             .overflow_hidden()
             .relative()
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _window, cx| {
-                let delta = ev.delta.pixel_delta(px(DIFF_ROW_HEIGHT));
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _window, cx| {
+                let delta = ev.delta.pixel_delta(px(row_height));
                 let dx = f32::from(delta.x);
                 let dy = f32::from(delta.y);
                 let horiz = if ev.modifiers.shift && dy.abs() > 0.01 {
@@ -1924,9 +2024,9 @@ impl CodeWorkbenchView {
                             // Trigger one refresh after first layout measurement so the bottom
                             // horizontal scrollbar appears immediately when lines overflow.
                             let prev_need =
-                                compute_max_h_scroll_px(prev_w, mode, max_cols, caption_px) > 0.5;
+                                compute_max_h_scroll_px(prev_w, mode, max_cols, mono_px) > 0.5;
                             let next_need =
-                                compute_max_h_scroll_px(next_w, mode, max_cols, caption_px) > 0.5;
+                                compute_max_h_scroll_px(next_w, mode, max_cols, mono_px) > 0.5;
                             if prev_w <= 0.0 || prev_need != next_need {
                                 let _ = weak_for_probe.update(cx, |_this, cx| cx.notify());
                             }
@@ -2295,6 +2395,7 @@ fn render_idea_sbs_row(
     ix: usize,
     row: &RenderedSbsRow,
     rendered: &Arc<RenderedDiffData>,
+    typo: &DiffTypography,
     selection: Option<DiffTextSelection>,
     hovered_symbol: Option<&DiffHoveredSymbol>,
     can_revert_hunk: bool,
@@ -2382,11 +2483,10 @@ fn render_idea_sbs_row(
                 .min_w_0()
                 .bg(c(bg))
                 .px_3()
-                .py(px(DIFF_WRAP_PAD_Y))
                 .when_some(rail, |d, rail_col| {
                     d.border_l(px(3.0)).border_color(c(rail_col)).pl(px(9.0))
                 })
-                .line_height(crate::theme::lh_caption())
+                .line_height(relative(DIFF_EDITOR_LINE_HEIGHT))
                 .text_color(c(TEXT_PRIMARY))
                 .overflow_x_hidden()
         } else {
@@ -2472,13 +2572,15 @@ fn render_idea_sbs_row(
     };
 
     let weak_spine = weak_view.clone();
+    let revert_top_pad = ((typo.row_height - 18.0) * 0.5).max(1.0);
     div()
         .id(SharedString::from(format!("diff-sbs-row-{ix}")))
         .w_full()
-        .when(soft_wrap, |d| d.min_h(px(DIFF_ROW_HEIGHT)).items_stretch())
-        .when(!soft_wrap, |d| d.h(px(DIFF_ROW_HEIGHT)).items_center())
-        .font_family("JetBrains Mono")
-        .text_size(crate::theme::text_caption())
+        .when(soft_wrap, |d| d.min_h(px(typo.row_height)).items_stretch())
+        .when(!soft_wrap, |d| d.h(px(typo.row_height)).items_center())
+        .font_family(typo.mono_family.clone())
+        .text_size(typo.mono_size)
+        .line_height(relative(DIFF_EDITOR_LINE_HEIGHT))
         .flex()
         // Left code pane (with 3px left semantic diff rail)
         .child(build_code_pane(
@@ -2487,7 +2589,7 @@ fn render_idea_sbs_row(
             left_rail,
             left_cell_el,
         ))
-        // Center spine: [Left Line# (36px)] [Action/Connector (16px)] [Right Line# (36px)]
+        // Center spine: [Left Line# (44px)] [Action/Connector (16px)] [Right Line# (44px)]
         .child(
             div()
                 .w(px(DIFF_SBS_SPINE_WIDTH))
@@ -2529,18 +2631,16 @@ fn render_idea_sbs_row(
                 })
                 .child(
                     div()
-                        .w(px(36.0))
+                        .w(px(44.0))
                         .bg(c(left_gutter_bg))
-                        .px_1()
+                        .px_1p5()
                         .when(soft_wrap, |d| {
-                            d.pt(px(DIFF_WRAP_PAD_Y))
-                                .line_height(crate::theme::lh_caption())
+                            d.line_height(relative(DIFF_EDITOR_LINE_HEIGHT))
                                 .items_start()
                         })
                         .when(!soft_wrap, |d| d.h_full().items_center())
                         .flex()
                         .justify_end()
-                        .text_size(crate::theme::text_caption())
                         .text_color(c(if is_active_hunk && row.left.is_some() {
                             TEXT_PRIMARY
                         } else {
@@ -2554,7 +2654,7 @@ fn render_idea_sbs_row(
                         .bg(c(DIFF_SPINE_BG))
                         .relative()
                         .flex()
-                        .when(soft_wrap, |d| d.pt(px(2.0)).items_start())
+                        .when(soft_wrap, |d| d.pt(px(revert_top_pad)).items_start())
                         .when(!soft_wrap, |d| d.h_full().items_center())
                         .justify_center()
                         .when_some(center_accent, |strip, accent| {
@@ -2600,18 +2700,16 @@ fn render_idea_sbs_row(
                 )
                 .child(
                     div()
-                        .w(px(36.0))
+                        .w(px(44.0))
                         .bg(c(right_gutter_bg))
-                        .px_1()
+                        .px_1p5()
                         .when(soft_wrap, |d| {
-                            d.pt(px(DIFF_WRAP_PAD_Y))
-                                .line_height(crate::theme::lh_caption())
+                            d.line_height(relative(DIFF_EDITOR_LINE_HEIGHT))
                                 .items_start()
                         })
                         .when(!soft_wrap, |d| d.h_full().items_center())
                         .flex()
                         .justify_end()
-                        .text_size(crate::theme::text_caption())
                         .text_color(c(if is_active_hunk && row.right.is_some() {
                             TEXT_PRIMARY
                         } else {
@@ -2635,6 +2733,7 @@ fn render_idea_uni_row(
     ix: usize,
     row: &RenderedUniRow,
     rendered: &Arc<RenderedDiffData>,
+    typo: &DiffTypography,
     selection: Option<DiffTextSelection>,
     hovered_symbol: Option<&DiffHoveredSymbol>,
     can_revert_hunk: bool,
@@ -2651,6 +2750,7 @@ fn render_idea_uni_row(
         DiffLineKind::Context | DiffLineKind::Header => (" ", TEXT_MUTED, None),
     };
     let show_revert = can_revert_hunk && row.is_hunk_start && row.hunk_id.is_some();
+    let revert_top_pad = ((typo.row_height - 18.0) * 0.5).max(1.0);
     let (code_el, layout, has_hover) = build_interactive_code_text(
         &row.code,
         DiffPaneSide::Unified,
@@ -2664,8 +2764,7 @@ fn render_idea_uni_row(
             .flex_1()
             .min_w_0()
             .px_3()
-            .py(px(DIFF_WRAP_PAD_Y))
-            .line_height(crate::theme::lh_caption())
+            .line_height(relative(DIFF_EDITOR_LINE_HEIGHT))
             .text_color(c(TEXT_PRIMARY))
             .overflow_x_hidden()
             .child(div().w_full().min_w_0().child(code_el))
@@ -2703,15 +2802,16 @@ fn render_idea_uni_row(
     div()
         .id(SharedString::from(format!("diff-uni-row-{ix}")))
         .w_full()
-        .when(soft_wrap, |d| d.min_h(px(DIFF_ROW_HEIGHT)).items_stretch())
-        .when(!soft_wrap, |d| d.h(px(DIFF_ROW_HEIGHT)).items_center())
+        .when(soft_wrap, |d| d.min_h(px(typo.row_height)).items_stretch())
+        .when(!soft_wrap, |d| d.h(px(typo.row_height)).items_center())
         .bg(c(bg))
         .when_some(rail_color, |d, rc| {
             d.border_l(px(3.0)).border_color(c(rc))
         })
         .when(rail_color.is_none(), |d| d.pl(px(3.0)))
-        .font_family("JetBrains Mono")
-        .text_size(crate::theme::text_caption())
+        .font_family(typo.mono_family.clone())
+        .text_size(typo.mono_size)
+        .line_height(relative(DIFF_EDITOR_LINE_HEIGHT))
         .flex()
         .child(
             div()
@@ -2749,14 +2849,12 @@ fn render_idea_uni_row(
                         .bg(c(gutter_bg))
                         .px_1p5()
                         .when(soft_wrap, |d| {
-                            d.pt(px(DIFF_WRAP_PAD_Y))
-                                .line_height(crate::theme::lh_caption())
+                            d.line_height(relative(DIFF_EDITOR_LINE_HEIGHT))
                                 .items_start()
                         })
                         .when(!soft_wrap, |d| d.h_full().items_center())
                         .flex()
                         .justify_end()
-                        .text_size(crate::theme::text_caption())
                         .text_color(c(if is_active_hunk { TEXT_PRIMARY } else { TEXT_MUTED }))
                         .child(row.old_line.map(|n| n.to_string()).unwrap_or_default()),
                 )
@@ -2769,14 +2867,12 @@ fn render_idea_uni_row(
                         .border_r_1()
                         .border_color(c(BORDER_SUBTLE))
                         .when(soft_wrap, |d| {
-                            d.pt(px(DIFF_WRAP_PAD_Y))
-                                .line_height(crate::theme::lh_caption())
+                            d.line_height(relative(DIFF_EDITOR_LINE_HEIGHT))
                                 .items_start()
                         })
                         .when(!soft_wrap, |d| d.h_full().items_center())
                         .flex()
                         .justify_end()
-                        .text_size(crate::theme::text_caption())
                         .text_color(c(if is_active_hunk { TEXT_PRIMARY } else { TEXT_MUTED }))
                         .child(row.new_line.map(|n| n.to_string()).unwrap_or_default()),
                 )
@@ -2786,8 +2882,8 @@ fn render_idea_uni_row(
                         .flex_shrink_0()
                         .bg(c(gutter_bg))
                         .when(soft_wrap, |d| {
-                            d.pt(px(if show_revert { 2.0 } else { DIFF_WRAP_PAD_Y }))
-                                .line_height(crate::theme::lh_caption())
+                            d.when(show_revert, |s| s.pt(px(revert_top_pad)))
+                                .line_height(relative(DIFF_EDITOR_LINE_HEIGHT))
                                 .items_start()
                         })
                         .when(!soft_wrap, |d| d.h_full().items_center())
@@ -2842,6 +2938,7 @@ fn render_folded_row(
     hidden_count: usize,
     first_line: Option<u32>,
     last_line: Option<u32>,
+    row_height: f32,
     weak_view: WeakEntity<CodeWorkbenchView>,
 ) -> AnyElement {
     let range_hint = match (first_line, last_line) {
@@ -2851,7 +2948,7 @@ fn render_folded_row(
     div()
         .id(SharedString::from(format!("diff-{prefix}-fold-{fold_id}")))
         .w_full()
-        .h(px(DIFF_ROW_HEIGHT))
+        .h(px(row_height))
         .bg(c(DIFF_FOLD_ROW_BG))
         .border_y_1()
         .border_color(c(BORDER_SUBTLE))
@@ -2893,20 +2990,33 @@ mod tests {
     }
 
     #[test]
+    fn diff_row_height_px_matches_editor_line_height_across_font_sizes() {
+        assert_eq!(diff_row_height_px(12.0), 18.0);
+        assert_eq!(diff_row_height_px(13.0), 20.0);
+        assert_eq!(diff_row_height_px(14.0), 21.0);
+        assert_eq!(diff_row_height_px(16.0), 24.0);
+        // Never collapses below readable minimum even for tiny inputs.
+        assert_eq!(diff_row_height_px(8.0), 18.0);
+    }
+
+    #[test]
     fn compute_max_h_scroll_px_scales_for_long_lines_in_sbs_and_unified() {
         // Short lines fit cleanly in both modes with zero horizontal overflow.
         assert_eq!(
-            compute_max_h_scroll_px(1200.0, DiffViewMode::SideBySide, 40, 12.0),
+            compute_max_h_scroll_px(1200.0, DiffViewMode::SideBySide, 40, 14.0),
             0.0
         );
         assert_eq!(
-            compute_max_h_scroll_px(1200.0, DiffViewMode::Unified, 100, 12.0),
+            compute_max_h_scroll_px(1200.0, DiffViewMode::Unified, 100, 14.0),
             0.0
         );
         // Long 220-col line overflows both modes, and SideBySide requires more horizontal travel
         // than Unified at the same viewport width because each pane is half-width.
-        let sbs_max = compute_max_h_scroll_px(1200.0, DiffViewMode::SideBySide, 220, 12.0);
-        let uni_max = compute_max_h_scroll_px(1200.0, DiffViewMode::Unified, 220, 12.0);
+        let sbs_max = compute_max_h_scroll_px(1200.0, DiffViewMode::SideBySide, 220, 14.0);
+        let uni_max = compute_max_h_scroll_px(1200.0, DiffViewMode::Unified, 220, 14.0);
         assert!(sbs_max > uni_max && uni_max > 0.0);
+        // Larger editor mono font requires strictly wider horizontal scroll travel.
+        let sbs_large = compute_max_h_scroll_px(1200.0, DiffViewMode::SideBySide, 220, 16.0);
+        assert!(sbs_large > sbs_max);
     }
 }

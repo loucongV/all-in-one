@@ -1343,9 +1343,21 @@ impl CodeWorkbenchView {
     ) -> AnyElement {
         let mut panel = menu_panel().min_w(px(210.0));
         if can_reveal {
+            let p_open = path.clone();
             let p_copy = path.clone();
             let p_reveal = path;
             panel = panel
+                .child(self.code_menu_row(
+                    "code-ctx-git-open-source",
+                    IconName::FileCode,
+                    "打开源文件",
+                    None,
+                    cx,
+                    move |this, w, cx| {
+                        this.open_file(p_open.clone(), EditorPane::Primary, None, true, w, cx);
+                    },
+                ))
+                .child(menu_divider())
                 .child(self.code_menu_row(
                     "code-ctx-git-copy-file",
                     IconName::ClipboardCopy,
@@ -1368,6 +1380,13 @@ impl CodeWorkbenchView {
                 ));
         } else {
             panel = panel
+                .child(code_menu_disabled_row(
+                    "code-ctx-git-open-source-dis",
+                    IconName::FileCode,
+                    "打开源文件",
+                    None,
+                ))
+                .child(menu_divider())
                 .child(code_menu_disabled_row(
                     "code-ctx-git-copy-file-dis",
                     IconName::ClipboardCopy,

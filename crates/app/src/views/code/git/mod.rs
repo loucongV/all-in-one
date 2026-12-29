@@ -447,6 +447,8 @@ impl GitState {
         self.expanded_stash_repos.clear();
         self.stash_files_collapsed = false;
         self.active_diff = None;
+        self.diff_mode_override = None;
+        self.diff_seq = self.diff_seq.wrapping_add(1);
         self.branches.clear();
         self.log_commits.clear();
         self.log_branch_filter = None;

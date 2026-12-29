@@ -22,11 +22,11 @@ use super::branches_modal::repo_swatch_color;
 use super::commit_panel::format_file_count;
 use super::{GitStashOp, git_kind_color};
 use crate::theme::{
-    ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED_BG, BG_CANVAS, BG_CHROME, BG_INPUT, BG_PANEL,
+    ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED_BG, BG_CANVAS, BG_CHROME, BG_HOVER, BG_INPUT, BG_PANEL,
     BORDER_STRONG, BORDER_SUBTLE, IconName, RADIUS_MD, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
     TREE_BG, TREE_ROW_HOVER_BG, TREE_ROW_SELECTED_BG, c, compact_button, icon, primary_button, tip,
 };
-use crate::views::code::{CodePanelResizeTarget, CodeWorkbenchView};
+use crate::views::code::{CodePanelResizeTarget, CodeWorkbenchView, EditorPane};
 use crate::views::modals::{form_input, modal_shadow};
 
 impl CodeWorkbenchView {
@@ -464,6 +464,15 @@ impl CodeWorkbenchView {
                                                         let d_repo = sel_repo.clone();
                                                         let d_ref = sel_ref.clone();
                                                         let d_rel = file.rel_path.clone();
+                                                        let open_path = self
+                                                            .git
+                                                            .repo_by_root(&sel_repo)
+                                                            .map(|r| r.host_file_path(&file.rel_path))
+                                                            .unwrap_or_else(|| {
+                                                                sel_repo.join(&file.rel_path)
+                                                            });
+                                                        let can_open_source = file.status
+                                                            != aio_code::GitFileKind::Deleted;
                                                         let color = git_kind_color(file.status);
                                                         let fname = file.file_name().to_owned();
                                                         let pdir =
@@ -472,10 +481,11 @@ impl CodeWorkbenchView {
                                                             .id(SharedString::from(format!(
                                                                 "code-stash-file-row-{fix}"
                                                             )))
+                                                            .group("git-stash-file-row")
                                                             .mx_1()
                                                             .h(px(24.0))
                                                             .pl(px(24.0))
-                                                            .pr_2()
+                                                            .pr_1p5()
                                                             .rounded_md()
                                                             .cursor_pointer()
                                                             .hover(|s| s.bg(c(TREE_ROW_HOVER_BG)))
@@ -538,6 +548,56 @@ impl CodeWorkbenchView {
                                                                         )
                                                                     }),
                                                             )
+                                                            .when(can_open_source, |row| {
+                                                                row.child(
+                                                                    div()
+                                                                        .id(SharedString::from(format!(
+                                                                            "code-stash-file-open-{fix}"
+                                                                        )))
+                                                                        .w(px(18.0))
+                                                                        .h(px(18.0))
+                                                                        .flex_shrink_0()
+                                                                        .rounded_sm()
+                                                                        .invisible()
+                                                                        .group_hover(
+                                                                            "git-stash-file-row",
+                                                                            |s| s.visible(),
+                                                                        )
+                                                                        .hover(|s| s.bg(c(BG_HOVER)))
+                                                                        .tooltip(tip("打开源文件"))
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .justify_center()
+                                                                        .on_mouse_down(
+                                                                            MouseButton::Left,
+                                                                            |_, _, cx| {
+                                                                                cx.stop_propagation();
+                                                                            },
+                                                                        )
+                                                                        .on_click(cx.listener(
+                                                                            move |this, _, window, cx| {
+                                                                                cx.stop_propagation();
+                                                                                this.open_file(
+                                                                                    open_path.clone(),
+                                                                                    EditorPane::Primary,
+                                                                                    None,
+                                                                                    true,
+                                                                                    window,
+                                                                                    cx,
+                                                                                );
+                                                                            },
+                                                                        ))
+                                                                        .child(
+                                                                            icon(
+                                                                                IconName::FileCode,
+                                                                                11.0,
+                                                                            )
+                                                                            .text_color(c(
+                                                                                TEXT_SECONDARY,
+                                                                            )),
+                                                                        ),
+                                                                )
+                                                            })
                                                     },
                                                 ))
                                             })

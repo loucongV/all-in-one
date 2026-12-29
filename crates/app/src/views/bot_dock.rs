@@ -227,7 +227,16 @@ impl AioApp {
             }
         };
         let open_result = self.code.update(cx, |view, cx| {
-            view.open_or_select_workspace_path(dir, Some("Bot 空间".to_owned()), window, cx)
+            let res = view.open_or_select_workspace_path(
+                dir,
+                Some("Bot 空间".to_owned()),
+                window,
+                cx,
+            );
+            if res.is_ok() {
+                view.close_diff_view(cx);
+            }
+            res
         });
         match open_result {
             Ok(_) => {

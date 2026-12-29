@@ -311,8 +311,7 @@ impl CodeWorkbenchView {
             );
         }
 
-        self.git.active_diff = None;
-        self.git.diff_mode_override = None;
+        self.dismiss_active_diff();
         let pane = self.active_pane;
         let tab_idx = self.activate_or_append_tab(pane, &key);
         self.scroll_tab_into_view(pane, tab_idx, window, cx);
@@ -415,14 +414,15 @@ impl CodeWorkbenchView {
         // Canonicalize WSL UNC / `\\?\UNC\` variants back onto the active workspace root
         // so jumping from LSP/ProjectIndex never opens a duplicate tab or breaks breadcrumbs.
         let path = self.normalize_workspace_file_path(path);
+        // Always leave Git Diff view when opening a file and invalidate any in-flight async
+        // diff load so a late diff response cannot reopen over the freshly opened editor.
+        self.dismiss_active_diff();
 
         if record_history {
             self.push_current_to_history(cx);
         }
 
         if aio_code::is_ppt_path(&path) {
-            self.git.active_diff = None;
-            self.git.diff_mode_override = None;
             self.ensure_ppt_viewer(&path, cx);
             let tab_idx = self.activate_or_append_tab(pane, &path);
             self.active_pane = pane;
@@ -452,8 +452,6 @@ impl CodeWorkbenchView {
             self.sync_open_buffers_from_disk(window, cx);
         }
 
-        self.git.active_diff = None;
-        self.git.diff_mode_override = None;
         let tab_idx = self.activate_or_append_tab(pane, &path);
         self.active_pane = pane;
         self.scroll_tab_into_view(pane, tab_idx, window, cx);

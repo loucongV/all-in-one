@@ -2821,6 +2821,10 @@ impl AioApp {
         let applied = self.effective_ui_font_size();
         crate::theme::apply_ui_font_size(applied, cx);
         self.last_applied_rem_size = None;
+        self.code.update(cx, |view, cx| {
+            view.sync_diff_wrap_list_counts(true, cx);
+            cx.notify();
+        });
         self.save_ui_prefs();
         let pct = ((f32::from(applied) / f32::from(crate::theme::UI_FONT_SIZE_DEFAULT)) * 100.0)
             .round() as u32;

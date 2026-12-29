@@ -1034,8 +1034,6 @@ impl CodeWorkbenchView {
             .rendered
             .as_ref()
             .and_then(|rendered| resolve_diff_source_jump_line(active, rendered));
-        self.git.active_diff = None;
-        self.git.diff_mode_override = None;
         self.open_file(
             host_path,
             EditorPane::Primary,
