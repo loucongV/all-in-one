@@ -23,27 +23,36 @@ use aio_code::{
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnyElement, Context, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, div,
-    px, relative, uniform_list,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, ScrollEvent,
+    SharedString, StatefulInteractiveElement, Styled, StyledText, WeakEntity, div, list, px,
+    relative, uniform_list,
 };
 use gpui_base::input::HighlightStyleResolver;
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::highlighter::HighlightTheme;
 use gpui_component::popover::Popover;
+use gpui_component::scroll::ScrollableElement as _;
 
 use super::{ActiveDiffView, DiffSource, DiffViewMode};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_HOVER, BG_PANEL, BORDER_SUBTLE,
-    DIFF_ADD_ACCENT, DIFF_ADD_GUTTER_BG, DIFF_ADD_INLINE_BG, DIFF_ADD_LINE_BG, DIFF_DEL_ACCENT,
-    DIFF_DEL_GUTTER_BG, DIFF_DEL_INLINE_BG, DIFF_DEL_LINE_BG, DIFF_EMPTY_SLOT_BG, DIFF_FOLD_ROW_BG,
-    DIFF_MOD_ACCENT, DIFF_MOD_GUTTER_BG, DIFF_MOD_INLINE_BG, DIFF_MOD_LINE_BG, DIFF_SPINE_BG,
-    EDITOR_BG, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, text_caption, tip,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_HOVER, BG_PANEL, BORDER_STRONG,
+    BORDER_SUBTLE, DIFF_ADD_ACCENT, DIFF_ADD_GUTTER_BG, DIFF_ADD_INLINE_BG, DIFF_ADD_LINE_BG,
+    DIFF_DEL_ACCENT, DIFF_DEL_GUTTER_BG, DIFF_DEL_INLINE_BG, DIFF_DEL_LINE_BG, DIFF_EMPTY_SLOT_BG,
+    DIFF_FOLD_ROW_BG, DIFF_MOD_ACCENT, DIFF_MOD_GUTTER_BG, DIFF_MOD_INLINE_BG, DIFF_MOD_LINE_BG,
+    DIFF_SPINE_BG, EDITOR_BG, IconName, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon,
+    text_caption, tip,
 };
 use crate::views::code::{CodeWorkbenchView, EditorPane, editing};
 
 // IDEA Diff layout constants (colors are dynamically resolved via theme::DIFF_* semantic tokens)
-const DIFF_ROW_HEIGHT: f32 = 22.0;
+pub(crate) const DIFF_ROW_HEIGHT: f32 = 22.0;
+const DIFF_WRAP_PAD_Y: f32 = 3.0;
+const DIFF_SBS_SPINE_WIDTH: f32 = 88.0;
+const DIFF_UNI_GUTTER_WIDTH: f32 = 112.0; // 44 + 44 + 24
+const DIFF_MINIMAP_WIDTH: f32 = 10.0;
+const DIFF_CODE_PAD_X: f32 = 24.0;
+const DIFF_H_SCROLLBAR_HEIGHT: f32 = 12.0;
 const DIFF_FOLD_CONTEXT_LINES: usize = 3;
 
 /// Precomputed syntax + inline word-diff highlighted line ready for zero-cost `StyledText`.
@@ -95,6 +104,70 @@ pub struct RenderedDiffData {
     pub sbs_rows: Vec<RenderedSbsRow>,
     pub uni_rows: Vec<RenderedUniRow>,
     pub hunks: Vec<RenderedHunkMeta>,
+    /// Maximum monospace display columns across left & right Side-by-Side code cells.
+    pub max_sbs_line_cols: usize,
+    /// Maximum monospace display columns across Unified code rows.
+    pub max_uni_line_cols: usize,
+}
+
+/// Estimates monospace display columns (counting East Asian / CJK / fullwidth chars as 2 columns)
+/// so horizontal scroll extents stay accurate for mixed ASCII + Chinese Markdown/comments.
+fn display_columns(text: &str) -> usize {
+    text.chars().map(|ch| if is_wide_char(ch) { 2 } else { 1 }).sum()
+}
+
+fn is_wide_char(ch: char) -> bool {
+    let cp = ch as u32;
+    matches!(
+        cp,
+        0x1100..=0x115F
+            | 0x2E80..=0x303E
+            | 0x3041..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE6F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1FAFF
+            | 0x20000..=0x2FFFD
+    )
+}
+
+/// Computes the visible code-pane width (px) for one code column given the total Diff body width.
+pub(crate) fn diff_pane_code_width_px(viewport_w: f32, mode: DiffViewMode) -> f32 {
+    if viewport_w <= 0.0 {
+        return 0.0;
+    }
+    match mode {
+        DiffViewMode::SideBySide => {
+            ((viewport_w - DIFF_SBS_SPINE_WIDTH - DIFF_MINIMAP_WIDTH) * 0.5 - DIFF_CODE_PAD_X)
+                .max(120.0)
+        }
+        DiffViewMode::Unified => {
+            (viewport_w - DIFF_UNI_GUTTER_WIDTH - DIFF_MINIMAP_WIDTH - DIFF_CODE_PAD_X).max(120.0)
+        }
+    }
+}
+
+/// Computes the maximum horizontal scroll distance (px) required to view the longest diff line.
+pub(crate) fn compute_max_h_scroll_px(
+    viewport_w: f32,
+    mode: DiffViewMode,
+    max_cols: usize,
+    caption_px: f32,
+) -> f32 {
+    let pane_w = diff_pane_code_width_px(viewport_w, mode);
+    if pane_w <= 0.0 || max_cols == 0 {
+        return 0.0;
+    }
+    // JetBrains Mono advance is ~0.62 * font_size per ASCII column; add small breathing margin
+    // so the final character of wide CJK/ASCII lines is never clipped at max scroll.
+    let char_px = (caption_px * 0.64).max(7.2);
+    let content_w = max_cols as f32 * char_px + 28.0;
+    (content_w - pane_w).max(0.0)
 }
 
 #[derive(Debug, Clone)]
@@ -328,10 +401,27 @@ pub(crate) fn build_rendered_diff(
         })
         .collect();
 
+    let mut max_sbs_line_cols = 0usize;
+    for row in &sbs_rows {
+        if let Some(cell) = &row.left {
+            max_sbs_line_cols = max_sbs_line_cols.max(display_columns(&cell.code.text));
+        }
+        if let Some(cell) = &row.right {
+            max_sbs_line_cols = max_sbs_line_cols.max(display_columns(&cell.code.text));
+        }
+    }
+    let max_uni_line_cols = uni_rows
+        .iter()
+        .map(|row| display_columns(&row.code.text))
+        .max()
+        .unwrap_or(0);
+
     Arc::new(RenderedDiffData {
         sbs_rows,
         uni_rows,
         hunks,
+        max_sbs_line_cols,
+        max_uni_line_cols,
     })
 }
 
@@ -579,6 +669,31 @@ fn build_display_rows(
     out
 }
 
+/// Returns the visible display-row count for `mode`, accounting for collapsed unchanged folds.
+pub(crate) fn diff_display_row_count(
+    rendered: &RenderedDiffData,
+    mode: DiffViewMode,
+    collapse_unchanged: bool,
+    expanded_folds: &HashSet<usize>,
+) -> usize {
+    let total = match mode {
+        DiffViewMode::SideBySide => rendered.sbs_rows.len(),
+        DiffViewMode::Unified => rendered.uni_rows.len(),
+    };
+    if !collapse_unchanged || rendered.hunks.is_empty() {
+        return total;
+    }
+    let hunk_ranges: Vec<Range<usize>> = rendered
+        .hunks
+        .iter()
+        .map(|hm| match mode {
+            DiffViewMode::SideBySide => hm.sbs_range.clone(),
+            DiffViewMode::Unified => hm.uni_range.clone(),
+        })
+        .collect();
+    build_display_rows(total, &hunk_ranges, true, expanded_folds, |_| None).len()
+}
+
 /// Resolves the display-list index corresponding to a hunk's first row so `scroll_to_item`
 /// lands accurately in both Full-File and Collapse-Unchanged modes.
 pub(crate) fn display_row_index_for_hunk(
@@ -619,6 +734,7 @@ impl CodeWorkbenchView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let mode = self.git.diff_mode;
+        let soft_wrap = self.git.diff_soft_wrap;
         let collapse_unchanged = self.git.diff_collapse_unchanged;
         let ignore_ws = self.git.diff_ignore_whitespace;
         let hunk_count = active
@@ -791,6 +907,23 @@ impl CodeWorkbenchView {
                             })
                             .child(
                                 crate::ui::toolbar_group()
+                                    .child(
+                                        crate::ui::toolbar_group_item(
+                                            "code-diff-soft-wrap",
+                                            soft_wrap,
+                                        )
+                                        .w(px(26.0))
+                                        .tooltip(tip(if soft_wrap {
+                                            "关闭自动换行（切换为单行横向滚动）"
+                                        } else {
+                                            "开启自动换行（完整展示超长行）"
+                                        }))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_diff_soft_wrap(cx);
+                                        }))
+                                        .child(icon(IconName::TextWrap, 14.0)),
+                                    )
+                                    .child(crate::ui::toolbar_group_divider())
                                     .when(!is_deleted, |g| {
                                         g.child(
                                             crate::ui::toolbar_group_item(
@@ -837,11 +970,13 @@ impl CodeWorkbenchView {
                                                 let pop = cx.entity();
                                                 let v_sbs = weak_view.clone();
                                                 let v_uni = weak_view.clone();
+                                                let v_wrap = weak_view.clone();
                                                 let v_fold = weak_view.clone();
                                                 let v_ws = weak_view.clone();
                                                 let v_rb = weak_view.clone();
                                                 let pop_sbs = pop.clone();
                                                 let pop_uni = pop.clone();
+                                                let pop_wrap = pop.clone();
                                                 let pop_fold = pop.clone();
                                                 let pop_ws = pop.clone();
                                                 let pop_rb = pop;
@@ -918,6 +1053,31 @@ impl CodeWorkbenchView {
                                                         ),
                                                     )
                                                     .child(crate::ui::menu_divider())
+                                                    .child(
+                                                        crate::ui::menu_item_row(
+                                                            "code-diff-menu-wrap",
+                                                            false,
+                                                        )
+                                                        .on_click(move |_, window, cx| {
+                                                            pop_wrap.update(cx, |st, cx| {
+                                                                st.dismiss(window, cx);
+                                                            });
+                                                            let _ = v_wrap.update(cx, |this, cx| {
+                                                                this.toggle_diff_soft_wrap(cx);
+                                                            });
+                                                        })
+                                                        .child(crate::ui::menu_label(
+                                                            IconName::TextWrap,
+                                                            TEXT_SECONDARY,
+                                                            "自动换行",
+                                                        ))
+                                                        .when(soft_wrap, |d| {
+                                                            d.child(
+                                                                icon(IconName::Check, 14.0)
+                                                                    .text_color(c(ACCENT_BLUE)),
+                                                            )
+                                                        }),
+                                                    )
                                                     .child(
                                                         crate::ui::menu_item_row(
                                                             "code-diff-menu-fold",
@@ -1233,6 +1393,7 @@ impl CodeWorkbenchView {
         active_hunk: Option<usize>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let soft_wrap = self.git.diff_soft_wrap;
         let display_rows = collapse_unchanged.then(|| {
             let hunk_ranges: Vec<Range<usize>> =
                 rendered.hunks.iter().map(|h| h.sbs_range.clone()).collect();
@@ -1255,6 +1416,7 @@ impl CodeWorkbenchView {
             .as_ref()
             .map_or(rendered.sbs_rows.len(), |r| r.len());
         let rendered_for_list = Arc::clone(&rendered);
+        let weak_view = cx.entity().downgrade();
         let minimap = self.render_diff_minimap(
             &rendered.hunks,
             rendered.sbs_rows.len(),
@@ -1263,41 +1425,51 @@ impl CodeWorkbenchView {
             cx,
         );
 
-        div()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .flex()
-            .overflow_hidden()
-            .child(
-                uniform_list(
-                    "code-git-diff-sbs-list",
-                    row_count,
-                    cx.processor(move |_this, range: Range<usize>, _window, cx| {
-                        range
-                            .map(|disp_ix| {
+        if soft_wrap {
+            let wrap_list = active.sbs_wrap_list.clone();
+            if wrap_list.item_count() != row_count {
+                wrap_list.reset_with_uniform_height(row_count, px(DIFF_ROW_HEIGHT));
+            }
+            let wrap_list_sb = wrap_list.clone();
+            return div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(
+                            list(wrap_list, move |disp_ix, _window, _cx| {
                                 let content_ix = match display_rows.as_deref() {
-                                    Some(rows) => match &rows[disp_ix] {
-                                        DisplayRow::Folded {
+                                    Some(rows) => match rows.get(disp_ix) {
+                                        Some(DisplayRow::Folded {
                                             fold_id,
                                             hidden_count,
                                             first_line,
                                             last_line,
-                                        } => {
+                                        }) => {
                                             return render_folded_row(
                                                 "sbs",
                                                 *fold_id,
                                                 *hidden_count,
                                                 *first_line,
                                                 *last_line,
-                                                cx,
+                                                weak_view.clone(),
                                             );
                                         }
-                                        DisplayRow::Content(ix) => *ix,
+                                        Some(DisplayRow::Content(ix)) => *ix,
+                                        None => return div().into_any_element(),
                                     },
                                     None => disp_ix,
                                 };
-                                let row = &rendered_for_list.sbs_rows[content_ix];
+                                let Some(row) = rendered_for_list.sbs_rows.get(content_ix) else {
+                                    return div().into_any_element();
+                                };
                                 let is_active_hunk =
                                     row.hunk_id.is_some() && row.hunk_id == active_hunk;
                                 render_idea_sbs_row(
@@ -1305,18 +1477,78 @@ impl CodeWorkbenchView {
                                     row,
                                     can_revert_hunk,
                                     is_active_hunk,
-                                    cx,
+                                    true,
+                                    0.0,
+                                    weak_view.clone(),
                                 )
                             })
-                            .collect()
-                    }),
+                            .size_full(),
+                        )
+                        .vertical_scrollbar(&wrap_list_sb),
                 )
-                .track_scroll(&active.sbs_scroll)
-                .flex_1()
-                .h_full(),
-            )
-            .child(minimap)
-            .into_any_element()
+                .child(minimap)
+                .into_any_element();
+        }
+
+        let max_h = self.diff_max_h_scroll(active);
+        let h_scroll_px = active.h_scroll_px.clamp(0.0, max_h);
+        let list_el = uniform_list(
+            "code-git-diff-sbs-list",
+            row_count,
+            cx.processor(move |_this, range: Range<usize>, _window, _cx| {
+                range
+                    .map(|disp_ix| {
+                        let content_ix = match display_rows.as_deref() {
+                            Some(rows) => match &rows[disp_ix] {
+                                DisplayRow::Folded {
+                                    fold_id,
+                                    hidden_count,
+                                    first_line,
+                                    last_line,
+                                } => {
+                                    return render_folded_row(
+                                        "sbs",
+                                        *fold_id,
+                                        *hidden_count,
+                                        *first_line,
+                                        *last_line,
+                                        weak_view.clone(),
+                                    );
+                                }
+                                DisplayRow::Content(ix) => *ix,
+                            },
+                            None => disp_ix,
+                        };
+                        let row = &rendered_for_list.sbs_rows[content_ix];
+                        let is_active_hunk = row.hunk_id.is_some() && row.hunk_id == active_hunk;
+                        render_idea_sbs_row(
+                            content_ix,
+                            row,
+                            can_revert_hunk,
+                            is_active_hunk,
+                            false,
+                            h_scroll_px,
+                            weak_view.clone(),
+                        )
+                    })
+                    .collect()
+            }),
+        )
+        .track_scroll(&active.sbs_scroll)
+        .flex_1()
+        .h_full()
+        .into_any_element();
+
+        self.wrap_horizontal_scrollable_diff_body(
+            active,
+            DiffViewMode::SideBySide,
+            rendered.max_sbs_line_cols,
+            h_scroll_px,
+            max_h,
+            list_el,
+            minimap,
+            cx,
+        )
     }
 
     fn render_unified_body(
@@ -1328,6 +1560,7 @@ impl CodeWorkbenchView {
         active_hunk: Option<usize>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let soft_wrap = self.git.diff_soft_wrap;
         let display_rows = collapse_unchanged.then(|| {
             let hunk_ranges: Vec<Range<usize>> =
                 rendered.hunks.iter().map(|h| h.uni_range.clone()).collect();
@@ -1348,6 +1581,7 @@ impl CodeWorkbenchView {
             .as_ref()
             .map_or(rendered.uni_rows.len(), |r| r.len());
         let rendered_for_list = Arc::clone(&rendered);
+        let weak_view = cx.entity().downgrade();
         let minimap = self.render_diff_minimap(
             &rendered.hunks,
             rendered.uni_rows.len(),
@@ -1356,41 +1590,51 @@ impl CodeWorkbenchView {
             cx,
         );
 
-        div()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .flex()
-            .overflow_hidden()
-            .child(
-                uniform_list(
-                    "code-git-diff-uni-list",
-                    row_count,
-                    cx.processor(move |_this, range: Range<usize>, _window, cx| {
-                        range
-                            .map(|disp_ix| {
+        if soft_wrap {
+            let wrap_list = active.uni_wrap_list.clone();
+            if wrap_list.item_count() != row_count {
+                wrap_list.reset_with_uniform_height(row_count, px(DIFF_ROW_HEIGHT));
+            }
+            let wrap_list_sb = wrap_list.clone();
+            return div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(
+                            list(wrap_list, move |disp_ix, _window, _cx| {
                                 let content_ix = match display_rows.as_deref() {
-                                    Some(rows) => match &rows[disp_ix] {
-                                        DisplayRow::Folded {
+                                    Some(rows) => match rows.get(disp_ix) {
+                                        Some(DisplayRow::Folded {
                                             fold_id,
                                             hidden_count,
                                             first_line,
                                             last_line,
-                                        } => {
+                                        }) => {
                                             return render_folded_row(
                                                 "uni",
                                                 *fold_id,
                                                 *hidden_count,
                                                 *first_line,
                                                 *last_line,
-                                                cx,
+                                                weak_view.clone(),
                                             );
                                         }
-                                        DisplayRow::Content(ix) => *ix,
+                                        Some(DisplayRow::Content(ix)) => *ix,
+                                        None => return div().into_any_element(),
                                     },
                                     None => disp_ix,
                                 };
-                                let row = &rendered_for_list.uni_rows[content_ix];
+                                let Some(row) = rendered_for_list.uni_rows.get(content_ix) else {
+                                    return div().into_any_element();
+                                };
                                 let is_active_hunk =
                                     row.hunk_id.is_some() && row.hunk_id == active_hunk;
                                 render_idea_uni_row(
@@ -1398,17 +1642,274 @@ impl CodeWorkbenchView {
                                     row,
                                     can_revert_hunk,
                                     is_active_hunk,
-                                    cx,
+                                    true,
+                                    0.0,
+                                    weak_view.clone(),
                                 )
                             })
-                            .collect()
+                            .size_full(),
+                        )
+                        .vertical_scrollbar(&wrap_list_sb),
+                )
+                .child(minimap)
+                .into_any_element();
+        }
+
+        let max_h = self.diff_max_h_scroll(active);
+        let h_scroll_px = active.h_scroll_px.clamp(0.0, max_h);
+        let list_el = uniform_list(
+            "code-git-diff-uni-list",
+            row_count,
+            cx.processor(move |_this, range: Range<usize>, _window, _cx| {
+                range
+                    .map(|disp_ix| {
+                        let content_ix = match display_rows.as_deref() {
+                            Some(rows) => match &rows[disp_ix] {
+                                DisplayRow::Folded {
+                                    fold_id,
+                                    hidden_count,
+                                    first_line,
+                                    last_line,
+                                } => {
+                                    return render_folded_row(
+                                        "uni",
+                                        *fold_id,
+                                        *hidden_count,
+                                        *first_line,
+                                        *last_line,
+                                        weak_view.clone(),
+                                    );
+                                }
+                                DisplayRow::Content(ix) => *ix,
+                            },
+                            None => disp_ix,
+                        };
+                        let row = &rendered_for_list.uni_rows[content_ix];
+                        let is_active_hunk = row.hunk_id.is_some() && row.hunk_id == active_hunk;
+                        render_idea_uni_row(
+                            content_ix,
+                            row,
+                            can_revert_hunk,
+                            is_active_hunk,
+                            false,
+                            h_scroll_px,
+                            weak_view.clone(),
+                        )
+                    })
+                    .collect()
+            }),
+        )
+        .track_scroll(&active.uni_scroll)
+        .flex_1()
+        .h_full()
+        .into_any_element();
+
+        self.wrap_horizontal_scrollable_diff_body(
+            active,
+            DiffViewMode::Unified,
+            rendered.max_uni_line_cols,
+            h_scroll_px,
+            max_h,
+            list_el,
+            minimap,
+            cx,
+        )
+    }
+
+    /// Wraps a non-wrapped `uniform_list` Diff body with a viewport width probe, `Shift+Wheel` /
+    /// trackpad horizontal scrolling, and an interactive bottom horizontal scrollbar whenever any
+    /// line exceeds the visible code column width.
+    #[allow(clippy::too_many_arguments)]
+    fn wrap_horizontal_scrollable_diff_body(
+        &self,
+        active: &ActiveDiffView,
+        mode: DiffViewMode,
+        max_cols: usize,
+        h_scroll_px: f32,
+        max_h: f32,
+        list_el: AnyElement,
+        minimap: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let viewport_slot = active.viewport_bounds_x.clone();
+        let (viewport_origin_x, viewport_w) = active.viewport_bounds_x.get();
+        let pane_w = diff_pane_code_width_px(viewport_w, mode);
+        let content_w = pane_w + max_h;
+        let dragging = active.h_scrollbar_drag.is_some();
+        let track_w = (viewport_w - DIFF_MINIMAP_WIDTH - 16.0).max(80.0);
+        let thumb_frac = if content_w > 1.0 {
+            (pane_w / content_w).clamp(0.08, 1.0)
+        } else {
+            1.0
+        };
+        let thumb_w = (track_w * thumb_frac).max(28.0).min(track_w);
+        let scrollable_track = (track_w - thumb_w).max(1.0);
+        let thumb_left = if max_h > 0.5 {
+            (h_scroll_px / max_h).clamp(0.0, 1.0) * scrollable_track
+        } else {
+            0.0
+        };
+        let weak_for_probe = cx.entity().downgrade();
+        let caption_px = f32::from(crate::theme::text_caption().to_pixels(px(16.0)));
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .relative()
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _window, cx| {
+                let delta = ev.delta.pixel_delta(px(DIFF_ROW_HEIGHT));
+                let dx = f32::from(delta.x);
+                let dy = f32::from(delta.y);
+                let horiz = if ev.modifiers.shift && dy.abs() > 0.01 {
+                    -dy
+                } else if dx.abs() > 0.01 {
+                    -dx
+                } else {
+                    0.0
+                };
+                if horiz.abs() > 0.01 {
+                    this.diff_scroll_horizontal_by(horiz, cx);
+                    if ev.modifiers.shift {
+                        cx.stop_propagation();
+                    }
+                }
+            }))
+            .when(dragging, |d| {
+                d.on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _window, cx| {
+                    if ev.pressed_button != Some(MouseButton::Left) {
+                        if let Some(ref mut a) = this.git.active_diff {
+                            a.h_scrollbar_drag = None;
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    let drag_info = this
+                        .git
+                        .active_diff
+                        .as_ref()
+                        .and_then(|a| a.h_scrollbar_drag);
+                    if let Some((start_x, start_scroll)) = drag_info
+                        && max_h > 0.5
+                    {
+                        let delta_mouse = f32::from(ev.position.x) - start_x;
+                        let target = start_scroll + (delta_mouse / scrollable_track) * max_h;
+                        this.diff_set_horizontal_scroll(target, cx);
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _window, cx| {
+                        if let Some(ref mut a) = this.git.active_diff {
+                            a.h_scrollbar_drag = None;
+                            cx.notify();
+                        }
                     }),
                 )
-                .track_scroll(&active.uni_scroll)
-                .flex_1()
-                .h_full(),
+            })
+            .child(
+                gpui::canvas(
+                    move |bounds, _window, cx| {
+                        let next_origin_x = f32::from(bounds.origin.x);
+                        let next_w = f32::from(bounds.size.width);
+                        let (prev_origin_x, prev_w) = viewport_slot.get();
+                        if (next_w - prev_w).abs() > 1.0 || (next_origin_x - prev_origin_x).abs() > 1.0
+                        {
+                            viewport_slot.set((next_origin_x, next_w));
+                            // Trigger one refresh after first layout measurement so the bottom
+                            // horizontal scrollbar appears immediately when lines overflow.
+                            let prev_need =
+                                compute_max_h_scroll_px(prev_w, mode, max_cols, caption_px) > 0.5;
+                            let next_need =
+                                compute_max_h_scroll_px(next_w, mode, max_cols, caption_px) > 0.5;
+                            if prev_w <= 0.0 || prev_need != next_need {
+                                let _ = weak_for_probe.update(cx, |_this, cx| cx.notify());
+                            }
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
             )
-            .child(minimap)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .overflow_hidden()
+                    .child(list_el)
+                    .child(minimap),
+            )
+            .when(max_h > 0.5, |col| {
+                col.child(
+                    div()
+                        .id("code-diff-h-scrollbar-bar")
+                        .h(px(DIFF_H_SCROLLBAR_HEIGHT))
+                        .w_full()
+                        .flex_shrink_0()
+                        .bg(c(BG_PANEL))
+                        .border_t_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .px_2()
+                        .pr(px(DIFF_MINIMAP_WIDTH + 8.0))
+                        .flex()
+                        .items_center()
+                        .tooltip(tip("拖动或按住 Shift + 滚轮横向查看超长行"))
+                        .child(
+                            div()
+                                .id("code-diff-h-scrollbar-track")
+                                .relative()
+                                .w_full()
+                                .h(px(6.0))
+                                .rounded_full()
+                                .bg(c(EDITOR_BG))
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, _window, cx| {
+                                        let click_x = f32::from(ev.position.x);
+                                        let track_left = viewport_origin_x + 8.0;
+                                        let rel = (click_x - track_left - thumb_w * 0.5).max(0.0);
+                                        let frac = (rel / scrollable_track).clamp(0.0, 1.0);
+                                        this.diff_set_horizontal_scroll(frac * max_h, cx);
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .id("code-diff-h-scrollbar-thumb")
+                                        .absolute()
+                                        .top_0()
+                                        .bottom_0()
+                                        .left(px(thumb_left))
+                                        .w(px(thumb_w))
+                                        .rounded_full()
+                                        .bg(c(if dragging { ACCENT_BLUE } else { BORDER_STRONG }))
+                                        .hover(|s| s.bg(c(TEXT_MUTED)))
+                                        .cursor_grab()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(
+                                                move |this, ev: &MouseDownEvent, _window, cx| {
+                                                    cx.stop_propagation();
+                                                    if let Some(ref mut a) = this.git.active_diff {
+                                                        a.h_scrollbar_drag = Some((
+                                                            f32::from(ev.position.x),
+                                                            a.h_scroll_px,
+                                                        ));
+                                                        cx.notify();
+                                                    }
+                                                },
+                                            ),
+                                        ),
+                                ),
+                        ),
+                )
+            })
             .into_any_element()
     }
 
@@ -1493,7 +1994,9 @@ fn render_idea_sbs_row(
     row: &RenderedSbsRow,
     can_revert_hunk: bool,
     is_active_hunk: bool,
-    cx: &mut Context<CodeWorkbenchView>,
+    soft_wrap: bool,
+    h_scroll_px: f32,
+    weak_view: WeakEntity<CodeWorkbenchView>,
 ) -> AnyElement {
     let (left_bg, left_gutter_bg, left_rail, left_line_no, left_el) = match &row.left {
         Some(cell) => {
@@ -1555,50 +2058,80 @@ fn render_idea_sbs_row(
     let show_revert = can_revert_hunk && row.is_hunk_start && row.hunk_id.is_some();
     let revert_hunk_id = row.hunk_id;
 
-    div()
-        .id(SharedString::from(format!("diff-sbs-row-{ix}")))
-        .w_full()
-        .h(px(DIFF_ROW_HEIGHT))
-        .font_family("JetBrains Mono")
-        .text_size(crate::theme::text_caption())
-        .flex()
-        .items_center()
-        // Left code pane (with 3px left semantic diff rail)
-        .child(
+    let render_code_pane = |bg: u32, rail: Option<u32>, el: AnyElement| {
+        if soft_wrap {
+            div()
+                .flex_1()
+                .min_w_0()
+                .bg(c(bg))
+                .px_3()
+                .py(px(DIFF_WRAP_PAD_Y))
+                .when_some(rail, |d, rail_col| {
+                    d.border_l(px(3.0)).border_color(c(rail_col)).pl(px(9.0))
+                })
+                .line_height(crate::theme::lh_caption())
+                .text_color(c(TEXT_PRIMARY))
+                .overflow_x_hidden()
+                .child(div().w_full().min_w_0().child(el))
+        } else {
+            // Keep the 3px semantic diff rail pinned at the pane edge while scrolling the code
+            // horizontally inside its clipped viewport so text never bleeds into the center spine.
             div()
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .bg(c(left_bg))
-                .px_3()
-                .when_some(left_rail, |d, rail_col| {
-                    d.border_l(px(3.0)).border_color(c(rail_col)).pl(px(9.0))
+                .bg(c(bg))
+                .when_some(rail, |d, rail_col| {
+                    d.border_l(px(3.0)).border_color(c(rail_col))
                 })
                 .flex()
                 .items_center()
-                .text_color(c(TEXT_PRIMARY))
-                .whitespace_nowrap()
                 .overflow_x_hidden()
-                .child(left_el),
-        )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .pl(px(if rail.is_some() { 9.0 } else { 12.0 }))
+                        .pr_3()
+                        .ml(px(-h_scroll_px))
+                        .text_color(c(TEXT_PRIMARY))
+                        .whitespace_nowrap()
+                        .child(el),
+                )
+        }
+    };
+
+    div()
+        .id(SharedString::from(format!("diff-sbs-row-{ix}")))
+        .w_full()
+        .when(soft_wrap, |d| d.min_h(px(DIFF_ROW_HEIGHT)).items_stretch())
+        .when(!soft_wrap, |d| d.h(px(DIFF_ROW_HEIGHT)).items_center())
+        .font_family("JetBrains Mono")
+        .text_size(crate::theme::text_caption())
+        .flex()
+        // Left code pane (with 3px left semantic diff rail)
+        .child(render_code_pane(left_bg, left_rail, left_el))
         // Center spine: [Left Line# (36px)] [Action/Connector (16px)] [Right Line# (36px)]
         .child(
             div()
-                .w(px(88.0))
-                .h_full()
+                .w(px(DIFF_SBS_SPINE_WIDTH))
+                .when(!soft_wrap, |d| d.h_full())
                 .flex_shrink_0()
                 .border_x_1()
                 .border_color(c(BORDER_SUBTLE))
                 .flex()
-                .items_center()
+                .items_stretch()
                 .child(
                     div()
                         .w(px(36.0))
-                        .h_full()
                         .bg(c(left_gutter_bg))
                         .px_1()
+                        .when(soft_wrap, |d| {
+                            d.pt(px(DIFF_WRAP_PAD_Y))
+                                .line_height(crate::theme::lh_caption())
+                                .items_start()
+                        })
+                        .when(!soft_wrap, |d| d.h_full().items_center())
                         .flex()
-                        .items_center()
                         .justify_end()
                         .text_size(crate::theme::text_caption())
                         .text_color(c(if is_active_hunk && row.left.is_some() {
@@ -1611,11 +2144,11 @@ fn render_idea_sbs_row(
                 .child(
                     div()
                         .w(px(16.0))
-                        .h_full()
                         .bg(c(DIFF_SPINE_BG))
                         .relative()
                         .flex()
-                        .items_center()
+                        .when(soft_wrap, |d| d.pt(px(2.0)).items_start())
+                        .when(!soft_wrap, |d| d.h_full().items_center())
                         .justify_center()
                         .when_some(center_accent, |strip, accent| {
                             strip.child(
@@ -1630,6 +2163,7 @@ fn render_idea_sbs_row(
                         })
                         .when(show_revert, |strip| {
                             let hid = revert_hunk_id.unwrap_or(0);
+                            let weak = weak_view.clone();
                             strip.child(
                                 div()
                                     .id(SharedString::from(format!("diff-sbs-revert-hunk-{hid}")))
@@ -1648,9 +2182,11 @@ fn render_idea_sbs_row(
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
                                     })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.diff_revert_hunk(hid, window, cx);
-                                    }))
+                                    .on_click(move |_, window, cx| {
+                                        let _ = weak.update(cx, |this, cx| {
+                                            this.diff_revert_hunk(hid, window, cx);
+                                        });
+                                    })
                                     .child("»"),
                             )
                         }),
@@ -1658,11 +2194,15 @@ fn render_idea_sbs_row(
                 .child(
                     div()
                         .w(px(36.0))
-                        .h_full()
                         .bg(c(right_gutter_bg))
                         .px_1()
+                        .when(soft_wrap, |d| {
+                            d.pt(px(DIFF_WRAP_PAD_Y))
+                                .line_height(crate::theme::lh_caption())
+                                .items_start()
+                        })
+                        .when(!soft_wrap, |d| d.h_full().items_center())
                         .flex()
-                        .items_center()
                         .justify_end()
                         .text_size(crate::theme::text_caption())
                         .text_color(c(if is_active_hunk && row.right.is_some() {
@@ -1674,23 +2214,7 @@ fn render_idea_sbs_row(
                 ),
         )
         // Right code pane (with 3px left semantic diff rail)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .bg(c(right_bg))
-                .px_3()
-                .when_some(right_rail, |d, rail_col| {
-                    d.border_l(px(3.0)).border_color(c(rail_col)).pl(px(9.0))
-                })
-                .flex()
-                .items_center()
-                .text_color(c(TEXT_PRIMARY))
-                .whitespace_nowrap()
-                .overflow_x_hidden()
-                .child(right_el),
-        )
+        .child(render_code_pane(right_bg, right_rail, right_el))
         .into_any_element()
 }
 
@@ -1699,7 +2223,9 @@ fn render_idea_uni_row(
     row: &RenderedUniRow,
     can_revert_hunk: bool,
     is_active_hunk: bool,
-    cx: &mut Context<CodeWorkbenchView>,
+    soft_wrap: bool,
+    h_scroll_px: f32,
+    weak_view: WeakEntity<CodeWorkbenchView>,
 ) -> AnyElement {
     let (bg, gutter_bg) = line_bg_and_gutter(row.kind);
     let (sign, sign_color, rail_color) = match row.kind {
@@ -1714,7 +2240,8 @@ fn render_idea_uni_row(
     div()
         .id(SharedString::from(format!("diff-uni-row-{ix}")))
         .w_full()
-        .h(px(DIFF_ROW_HEIGHT))
+        .when(soft_wrap, |d| d.min_h(px(DIFF_ROW_HEIGHT)).items_stretch())
+        .when(!soft_wrap, |d| d.h(px(DIFF_ROW_HEIGHT)).items_center())
         .bg(c(bg))
         .when_some(rail_color, |d, rc| {
             d.border_l(px(3.0)).border_color(c(rc))
@@ -1723,16 +2250,19 @@ fn render_idea_uni_row(
         .font_family("JetBrains Mono")
         .text_size(crate::theme::text_caption())
         .flex()
-        .items_center()
         .child(
             div()
                 .w(px(44.0))
-                .h_full()
                 .flex_shrink_0()
                 .bg(c(gutter_bg))
                 .px_1p5()
+                .when(soft_wrap, |d| {
+                    d.pt(px(DIFF_WRAP_PAD_Y))
+                        .line_height(crate::theme::lh_caption())
+                        .items_start()
+                })
+                .when(!soft_wrap, |d| d.h_full().items_center())
                 .flex()
-                .items_center()
                 .justify_end()
                 .text_size(crate::theme::text_caption())
                 .text_color(c(if is_active_hunk { TEXT_PRIMARY } else { TEXT_MUTED }))
@@ -1741,14 +2271,18 @@ fn render_idea_uni_row(
         .child(
             div()
                 .w(px(44.0))
-                .h_full()
                 .flex_shrink_0()
                 .bg(c(gutter_bg))
                 .px_1p5()
                 .border_r_1()
                 .border_color(c(BORDER_SUBTLE))
+                .when(soft_wrap, |d| {
+                    d.pt(px(DIFF_WRAP_PAD_Y))
+                        .line_height(crate::theme::lh_caption())
+                        .items_start()
+                })
+                .when(!soft_wrap, |d| d.h_full().items_center())
                 .flex()
-                .items_center()
                 .justify_end()
                 .text_size(crate::theme::text_caption())
                 .text_color(c(if is_active_hunk { TEXT_PRIMARY } else { TEXT_MUTED }))
@@ -1757,14 +2291,19 @@ fn render_idea_uni_row(
         .child(
             div()
                 .w(px(24.0))
-                .h_full()
                 .flex_shrink_0()
                 .bg(c(gutter_bg))
+                .when(soft_wrap, |d| {
+                    d.pt(px(if show_revert { 2.0 } else { DIFF_WRAP_PAD_Y }))
+                        .line_height(crate::theme::lh_caption())
+                        .items_start()
+                })
+                .when(!soft_wrap, |d| d.h_full().items_center())
                 .flex()
-                .items_center()
                 .justify_center()
                 .child(if show_revert {
                     let hid = row.hunk_id.unwrap_or(0);
+                    let weak = weak_view.clone();
                     div()
                         .id(SharedString::from(format!("diff-uni-revert-hunk-{hid}")))
                         .w(px(18.0))
@@ -1779,9 +2318,11 @@ fn render_idea_uni_row(
                         .text_size(crate::theme::text_micro())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(c(row.hunk_kind.map(hunk_accent_color).unwrap_or(ACCENT_BLUE)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.diff_revert_hunk(hid, window, cx);
-                        }))
+                        .on_click(move |_, window, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.diff_revert_hunk(hid, window, cx);
+                            });
+                        })
                         .child("»")
                         .into_any_element()
                 } else {
@@ -1792,19 +2333,34 @@ fn render_idea_uni_row(
                         .into_any_element()
                 }),
         )
-        .child(
+        .child(if soft_wrap {
+            div()
+                .flex_1()
+                .min_w_0()
+                .px_3()
+                .py(px(DIFF_WRAP_PAD_Y))
+                .line_height(crate::theme::lh_caption())
+                .text_color(c(TEXT_PRIMARY))
+                .overflow_x_hidden()
+                .child(div().w_full().min_w_0().child(styled))
+        } else {
             div()
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .px_3()
                 .flex()
                 .items_center()
-                .text_color(c(TEXT_PRIMARY))
-                .whitespace_nowrap()
                 .overflow_x_hidden()
-                .child(styled),
-        )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .px_3()
+                        .ml(px(-h_scroll_px))
+                        .text_color(c(TEXT_PRIMARY))
+                        .whitespace_nowrap()
+                        .child(styled),
+                )
+        })
         .into_any_element()
 }
 
@@ -1814,7 +2370,7 @@ fn render_folded_row(
     hidden_count: usize,
     first_line: Option<u32>,
     last_line: Option<u32>,
-    cx: &mut Context<CodeWorkbenchView>,
+    weak_view: WeakEntity<CodeWorkbenchView>,
 ) -> AnyElement {
     let range_hint = match (first_line, last_line) {
         (Some(a), Some(b)) => format!("第 {a}–{b} 行 · "),
@@ -1835,9 +2391,11 @@ fn render_folded_row(
         .gap_1p5()
         .text_size(crate::theme::text_caption())
         .text_color(c(TEXT_MUTED))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.expand_diff_fold(fold_id, cx);
-        }))
+        .on_click(move |_, _, cx| {
+            let _ = weak_view.update(cx, |this, cx| {
+                this.expand_diff_fold(fold_id, cx);
+            });
+        })
         .child(icon(IconName::ChevronsUpDown, 11.0).text_color(c(TEXT_MUTED)))
         .child(format!(
             "··· {range_hint}折叠了 {hidden_count} 行未改动代码（点击展开）···"
@@ -1848,4 +2406,35 @@ fn render_folded_row(
 /// Helper to read a `DiffHunk` from the active diff for single-hunk revert.
 pub(crate) fn find_active_hunk(active: &ActiveDiffView, hunk_id: usize) -> Option<DiffHunk> {
     active.diff.hunks.get(hunk_id).cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_columns_counts_cjk_wide_chars_as_two_columns() {
+        assert_eq!(display_columns(""), 0);
+        assert_eq!(display_columns("hello"), 5);
+        assert_eq!(display_columns("中文abc"), 7);
+        assert_eq!(display_columns("| 现象 / 报错信息 |"), 19);
+    }
+
+    #[test]
+    fn compute_max_h_scroll_px_scales_for_long_lines_in_sbs_and_unified() {
+        // Short lines fit cleanly in both modes with zero horizontal overflow.
+        assert_eq!(
+            compute_max_h_scroll_px(1200.0, DiffViewMode::SideBySide, 40, 12.0),
+            0.0
+        );
+        assert_eq!(
+            compute_max_h_scroll_px(1200.0, DiffViewMode::Unified, 100, 12.0),
+            0.0
+        );
+        // Long 220-col line overflows both modes, and SideBySide requires more horizontal travel
+        // than Unified at the same viewport width because each pane is half-width.
+        let sbs_max = compute_max_h_scroll_px(1200.0, DiffViewMode::SideBySide, 220, 12.0);
+        let uni_max = compute_max_h_scroll_px(1200.0, DiffViewMode::Unified, 220, 12.0);
+        assert!(sbs_max > uni_max && uni_max > 0.0);
+    }
 }

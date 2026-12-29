@@ -1,16 +1,19 @@
 //! Async Git operations and state transitions on `CodeWorkbenchView`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use aio_code::{
     DiffOptions, GitChangeEntry, GitFileKind, GitRepoInfo, ParsedDiff, discover_git_repos,
 };
-use gpui::{Context, ScrollStrategy, UniformListScrollHandle, Window};
+use gpui::{Context, ListOffset, ScrollStrategy, Window, px};
 use gpui_component::Theme;
 
-use super::diff_view::{build_rendered_diff, display_row_index_for_hunk, find_active_hunk};
+use super::diff_view::{
+    DIFF_ROW_HEIGHT, build_rendered_diff, compute_max_h_scroll_px, diff_display_row_count,
+    display_row_index_for_hunk, find_active_hunk,
+};
 use super::{
     ActiveDiffView, CodeSideTool, CommitPanelTab, DiffSource, DiffViewMode, GitRemoteOp,
     GitStashOp,
@@ -97,6 +100,25 @@ impl CodeWorkbenchView {
             return;
         }
         self.git.diff_mode = mode;
+        if let Some(ref mut active) = self.git.active_diff {
+            active.h_scroll_px = 0.0;
+            active.h_scrollbar_drag = None;
+        }
+        self.sync_diff_wrap_list_counts(false);
+        if let Some(hunk_idx) = self.git.active_diff.as_ref().and_then(|d| d.active_hunk) {
+            self.diff_scroll_to_hunk(hunk_idx, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_diff_soft_wrap(&mut self, cx: &mut Context<Self>) {
+        self.git.diff_soft_wrap = !self.git.diff_soft_wrap;
+        if let Some(ref mut active) = self.git.active_diff {
+            active.h_scroll_px = 0.0;
+            active.h_scrollbar_drag = None;
+        }
+        self.sync_diff_wrap_list_counts(false);
         if let Some(hunk_idx) = self.git.active_diff.as_ref().and_then(|d| d.active_hunk) {
             self.diff_scroll_to_hunk(hunk_idx, cx);
         } else {
@@ -116,6 +138,7 @@ impl CodeWorkbenchView {
         if let Some(ref mut active) = self.git.active_diff {
             active.expanded_folds.clear();
         }
+        self.sync_diff_wrap_list_counts(false);
         if let Some(hunk_idx) = self.git.active_diff.as_ref().and_then(|d| d.active_hunk) {
             self.diff_scroll_to_hunk(hunk_idx, cx);
         } else {
@@ -131,7 +154,104 @@ impl CodeWorkbenchView {
     pub fn expand_diff_fold(&mut self, fold_id: usize, cx: &mut Context<Self>) {
         if let Some(ref mut active) = self.git.active_diff {
             active.expanded_folds.insert(fold_id);
-            cx.notify();
+        }
+        self.sync_diff_wrap_list_counts(true);
+        cx.notify();
+    }
+
+    /// Synchronizes both variable-height `ListState` handles (`sbs_wrap_list` and `uni_wrap_list`)
+    /// with the exact visible display row count so automatic mode switches and hunk jumps stay valid.
+    pub(crate) fn sync_diff_wrap_list_counts(&mut self, preserve_scroll: bool) {
+        let collapse = self.git.diff_collapse_unchanged;
+        let Some(ref active) = self.git.active_diff else {
+            return;
+        };
+        let Some(ref rendered) = active.rendered else {
+            active.sbs_wrap_list.reset(0);
+            active.uni_wrap_list.reset(0);
+            return;
+        };
+        let sbs_count = diff_display_row_count(
+            rendered,
+            DiffViewMode::SideBySide,
+            collapse,
+            &active.expanded_folds,
+        );
+        let uni_count = diff_display_row_count(
+            rendered,
+            DiffViewMode::Unified,
+            collapse,
+            &active.expanded_folds,
+        );
+        let sync_one = |list: &gpui::ListState, count: usize| {
+            let prev_top = preserve_scroll.then(|| list.logical_scroll_top().item_ix);
+            list.reset_with_uniform_height(count, px(DIFF_ROW_HEIGHT));
+            if let Some(top) = prev_top
+                && count > 0
+            {
+                list.scroll_to(ListOffset {
+                    item_ix: top.min(count.saturating_sub(1)),
+                    offset_in_item: px(0.0),
+                });
+            }
+        };
+        sync_one(&active.sbs_wrap_list, sbs_count);
+        sync_one(&active.uni_wrap_list, uni_count);
+    }
+
+    pub(crate) fn diff_max_h_scroll(&self, active: &ActiveDiffView) -> f32 {
+        let Some(ref rendered) = active.rendered else {
+            return 0.0;
+        };
+        let mode = self.git.diff_mode;
+        let max_cols = match mode {
+            DiffViewMode::SideBySide => rendered.max_sbs_line_cols,
+            DiffViewMode::Unified => rendered.max_uni_line_cols,
+        };
+        let caption_px = f32::from(crate::theme::text_caption().to_pixels(px(16.0)));
+        compute_max_h_scroll_px(
+            active.viewport_bounds_x.get().1,
+            mode,
+            max_cols,
+            caption_px,
+        )
+    }
+
+    pub(crate) fn diff_scroll_horizontal_by(&mut self, delta_px: f32, cx: &mut Context<Self>) {
+        if self.git.diff_soft_wrap {
+            return;
+        }
+        let max_h = self
+            .git
+            .active_diff
+            .as_ref()
+            .map(|a| self.diff_max_h_scroll(a))
+            .unwrap_or(0.0);
+        if let Some(ref mut active) = self.git.active_diff {
+            let next = (active.h_scroll_px + delta_px).clamp(0.0, max_h);
+            if (next - active.h_scroll_px).abs() > 0.25 {
+                active.h_scroll_px = next;
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn diff_set_horizontal_scroll(&mut self, target_px: f32, cx: &mut Context<Self>) {
+        if self.git.diff_soft_wrap {
+            return;
+        }
+        let max_h = self
+            .git
+            .active_diff
+            .as_ref()
+            .map(|a| self.diff_max_h_scroll(a))
+            .unwrap_or(0.0);
+        if let Some(ref mut active) = self.git.active_diff {
+            let next = target_px.clamp(0.0, max_h);
+            if (next - active.h_scroll_px).abs() > 0.25 {
+                active.h_scroll_px = next;
+                cx.notify();
+            }
         }
     }
 
@@ -166,6 +286,7 @@ impl CodeWorkbenchView {
     pub fn diff_scroll_to_hunk(&mut self, hunk_idx: usize, cx: &mut Context<Self>) {
         let mode = self.git.diff_mode;
         let collapse = self.git.diff_collapse_unchanged;
+        let soft_wrap = self.git.diff_soft_wrap;
         if let Some(ref mut active) = self.git.active_diff
             && let Some(ref rendered) = active.rendered
             && hunk_idx < rendered.hunks.len()
@@ -178,16 +299,27 @@ impl CodeWorkbenchView {
                 &active.expanded_folds,
                 hunk_idx,
             ) {
-                match mode {
-                    DiffViewMode::SideBySide => {
-                        active
-                            .sbs_scroll
-                            .scroll_to_item_strict(disp_row, ScrollStrategy::Center);
+                if soft_wrap {
+                    let target = ListOffset {
+                        item_ix: disp_row.saturating_sub(4),
+                        offset_in_item: px(0.0),
+                    };
+                    match mode {
+                        DiffViewMode::SideBySide => active.sbs_wrap_list.scroll_to(target),
+                        DiffViewMode::Unified => active.uni_wrap_list.scroll_to(target),
                     }
-                    DiffViewMode::Unified => {
-                        active
-                            .uni_scroll
-                            .scroll_to_item_strict(disp_row, ScrollStrategy::Center);
+                } else {
+                    match mode {
+                        DiffViewMode::SideBySide => {
+                            active
+                                .sbs_scroll
+                                .scroll_to_item_strict(disp_row, ScrollStrategy::Center);
+                        }
+                        DiffViewMode::Unified => {
+                            active
+                                .uni_scroll
+                                .scroll_to_item_strict(disp_row, ScrollStrategy::Center);
+                        }
                     }
                 }
             }
@@ -548,20 +680,12 @@ impl CodeWorkbenchView {
         };
         self.git.diff_seq = self.git.diff_seq.wrapping_add(1);
         let seq = self.git.diff_seq;
-        self.git.active_diff = Some(ActiveDiffView {
-            repo_root: repo.host_root.clone(),
-            repo_name: repo.name.clone(),
-            rel_path: rel_path.clone(),
-            source: DiffSource::WorkingTree { kind },
-            diff: Arc::new(ParsedDiff::empty()),
-            rendered: None,
-            active_hunk: None,
-            expanded_folds: HashSet::new(),
-            sbs_scroll: UniformListScrollHandle::new(),
-            uni_scroll: UniformListScrollHandle::new(),
-            loading: true,
-            error: None,
-        });
+        self.git.active_diff = Some(ActiveDiffView::new_loading(
+            repo.host_root.clone(),
+            repo.name.clone(),
+            rel_path.clone(),
+            DiffSource::WorkingTree { kind },
+        ));
         cx.notify();
 
         let runtime = self.runtime.clone();
@@ -600,6 +724,7 @@ impl CodeWorkbenchView {
                         Err(err) => view.error = Some(err.to_string()),
                     }
                 }
+                this.sync_diff_wrap_list_counts(false);
                 if let Some(hunk_idx) = target_hunk {
                     this.diff_scroll_to_hunk(hunk_idx, cx);
                 } else {
@@ -625,22 +750,14 @@ impl CodeWorkbenchView {
         };
         self.git.diff_seq = self.git.diff_seq.wrapping_add(1);
         let seq = self.git.diff_seq;
-        self.git.active_diff = Some(ActiveDiffView {
-            repo_root: repo.host_root.clone(),
-            repo_name: repo.name.clone(),
-            rel_path: rel_path.clone(),
-            source: DiffSource::Stash {
+        self.git.active_diff = Some(ActiveDiffView::new_loading(
+            repo.host_root.clone(),
+            repo.name.clone(),
+            rel_path.clone(),
+            DiffSource::Stash {
                 stash_ref: stash_ref.clone(),
             },
-            diff: Arc::new(ParsedDiff::empty()),
-            rendered: None,
-            active_hunk: None,
-            expanded_folds: HashSet::new(),
-            sbs_scroll: UniformListScrollHandle::new(),
-            uni_scroll: UniformListScrollHandle::new(),
-            loading: true,
-            error: None,
-        });
+        ));
         cx.notify();
 
         let runtime = self.runtime.clone();
@@ -679,6 +796,7 @@ impl CodeWorkbenchView {
                         Err(err) => view.error = Some(err.to_string()),
                     }
                 }
+                this.sync_diff_wrap_list_counts(false);
                 if jump_first {
                     this.diff_scroll_to_hunk(0, cx);
                 } else {
@@ -705,23 +823,15 @@ impl CodeWorkbenchView {
         };
         self.git.diff_seq = self.git.diff_seq.wrapping_add(1);
         let seq = self.git.diff_seq;
-        self.git.active_diff = Some(ActiveDiffView {
-            repo_root: repo.host_root.clone(),
-            repo_name: repo.name.clone(),
-            rel_path: rel_path.clone(),
-            source: DiffSource::Commit {
+        self.git.active_diff = Some(ActiveDiffView::new_loading(
+            repo.host_root.clone(),
+            repo.name.clone(),
+            rel_path.clone(),
+            DiffSource::Commit {
                 hash: hash.clone(),
                 short_hash,
             },
-            diff: Arc::new(ParsedDiff::empty()),
-            rendered: None,
-            active_hunk: None,
-            expanded_folds: HashSet::new(),
-            sbs_scroll: UniformListScrollHandle::new(),
-            uni_scroll: UniformListScrollHandle::new(),
-            loading: true,
-            error: None,
-        });
+        ));
         cx.notify();
 
         let runtime = self.runtime.clone();
@@ -760,6 +870,7 @@ impl CodeWorkbenchView {
                         Err(err) => view.error = Some(err.to_string()),
                     }
                 }
+                this.sync_diff_wrap_list_counts(false);
                 if jump_first {
                     this.diff_scroll_to_hunk(0, cx);
                 } else {

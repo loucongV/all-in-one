@@ -13,15 +13,19 @@ pub mod diff_view;
 pub mod log_panel;
 pub mod stash_panel;
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use aio_code::{
     GitBranchItem, GitChangeEntry, GitCommitEntry, GitCommitFile, GitFileKind, GitRepoInfo,
     GitRepoSnapshot, ParsedDiff,
 };
-use gpui::{App, AppContext as _, Entity, UniformListScrollHandle, Window};
+use gpui::{
+    App, AppContext as _, Entity, ListAlignment, ListState, UniformListScrollHandle, Window, px,
+};
 use gpui_component::input::{InputState, TextareaState};
 
 use self::diff_view::RenderedDiffData;
@@ -174,10 +178,50 @@ pub struct ActiveDiffView {
     pub active_hunk: Option<usize>,
     /// Fold block IDs manually expanded by the user when `diff_collapse_unchanged` is active.
     pub expanded_folds: HashSet<usize>,
+    /// Fixed-height virtualized scroll handles (used when soft-wrap is disabled).
     pub sbs_scroll: UniformListScrollHandle,
     pub uni_scroll: UniformListScrollHandle,
+    /// Variable-height virtualized list states (used when soft-wrap is enabled so long lines
+    /// wrap cleanly while keeping left/right cells strictly row-aligned).
+    pub sbs_wrap_list: ListState,
+    pub uni_wrap_list: ListState,
+    /// Synchronized horizontal scroll offset (px) when soft-wrap is disabled.
+    pub h_scroll_px: f32,
+    /// Last measured diff body horizontal bounds `(origin_x_px, width_px)`.
+    pub viewport_bounds_x: Rc<Cell<(f32, f32)>>,
+    /// Active horizontal scrollbar thumb drag state: `(start_mouse_x_px, start_h_scroll_px)`.
+    pub h_scrollbar_drag: Option<(f32, f32)>,
     pub loading: bool,
     pub error: Option<String>,
+}
+
+impl ActiveDiffView {
+    pub fn new_loading(
+        repo_root: PathBuf,
+        repo_name: String,
+        rel_path: String,
+        source: DiffSource,
+    ) -> Self {
+        Self {
+            repo_root,
+            repo_name,
+            rel_path,
+            source,
+            diff: Arc::new(ParsedDiff::empty()),
+            rendered: None,
+            active_hunk: None,
+            expanded_folds: HashSet::new(),
+            sbs_scroll: UniformListScrollHandle::new(),
+            uni_scroll: UniformListScrollHandle::new(),
+            sbs_wrap_list: ListState::new(0, ListAlignment::Top, px(600.0)),
+            uni_wrap_list: ListState::new(0, ListAlignment::Top, px(600.0)),
+            h_scroll_px: 0.0,
+            viewport_bounds_x: Rc::new(Cell::new((0.0, 0.0))),
+            h_scrollbar_drag: None,
+            loading: true,
+            error: None,
+        }
+    }
 }
 
 /// All Git workbench state owned by `CodeWorkbenchView`.
@@ -186,6 +230,9 @@ pub struct GitState {
     pub commit_tab: CommitPanelTab,
     pub diff_mode: DiffViewMode,
     pub diff_mode_override: Option<DiffViewMode>,
+    /// Whether long lines wrap inside each Diff pane (default ON so side-by-side panes never
+    /// clip long lines; disabling switches to single-line mode with synchronized horizontal scroll).
+    pub diff_soft_wrap: bool,
     /// Whether unchanged context blocks are collapsed into clickable fold bars (IDEA Collapse Unchanged).
     pub diff_collapse_unchanged: bool,
     /// Whether whitespace-only differences are ignored (`git diff -w`).
@@ -310,6 +357,7 @@ impl GitState {
             commit_tab: CommitPanelTab::Commit,
             diff_mode: DiffViewMode::SideBySide,
             diff_mode_override: None,
+            diff_soft_wrap: true,
             diff_collapse_unchanged: false,
             diff_ignore_whitespace: false,
             repos: Vec::new(),
