@@ -26,9 +26,10 @@ use gpui::{
 };
 
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, BG_ACTIVE, BG_CANVAS,
-    BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, RADIUS_MD, RADIUS_SM,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, text_caption, text_micro, text_ui, tip,
+    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_BLUE_BORDER, ACCENT_RED,
+    BG_ACTIVE, BG_CANVAS, BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName,
+    RADIUS_MD, RADIUS_SM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, text_caption,
+    text_micro, text_ui, tip,
 };
 
 const MIN_ZOOM_PERCENT: u16 = 50;
@@ -548,43 +549,72 @@ impl PptViewerView {
                     .items_center()
                     .gap_1p5()
                     .when(can_canvas, |d| {
+                        let is_hd = self.mode == PptRenderMode::HighFidelity;
+                        let toggle_tip = if is_hd {
+                            "当前为高保真 1:1 模式，点击切回快速画布"
+                        } else {
+                            hd_tip
+                        };
+                        let label = if self.hd_loading {
+                            "高保真渲染中..."
+                        } else {
+                            "高保真 1:1"
+                        };
+                        let btn_icon = if self.hd_loading {
+                            IconName::LoaderCircle
+                        } else {
+                            IconName::Sparkles
+                        };
                         d.child(
                             div()
+                                .id("ppt-mode-toggle")
                                 .h(px(26.0))
-                                .p(px(2.0))
+                                .px_2()
                                 .rounded(px(RADIUS_SM))
-                                .bg(c(BG_CARD))
+                                .cursor_pointer()
+                                .bg(if is_hd { c(ACCENT_BLUE_BG) } else { c(BG_CARD) })
                                 .border_1()
-                                .border_color(c(BORDER_SUBTLE))
+                                .border_color(if is_hd {
+                                    c(ACCENT_BLUE_BORDER)
+                                } else {
+                                    c(BORDER_SUBTLE)
+                                })
+                                .hover(|s| {
+                                    if is_hd {
+                                        s.border_color(c(ACCENT_BLUE))
+                                    } else {
+                                        s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG))
+                                    }
+                                })
+                                .tooltip(tip(toggle_tip))
                                 .flex()
                                 .items_center()
-                                .gap(px(2.0))
-                                .child(
-                                    mode_segment_btn(
-                                        "ppt-mode-canvas",
-                                        "快速画布",
-                                        self.mode == PptRenderMode::Canvas,
-                                        "纯 Rust 毫秒级画布预览（文字 / 图片 / 表格 / 备注）",
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_mode(PptRenderMode::Canvas, cx);
-                                    })),
-                                )
-                                .child(
-                                    mode_segment_btn(
-                                        "ppt-mode-hd",
-                                        if self.hd_loading {
-                                            "高保真渲染中..."
-                                        } else {
-                                            "高保真 1:1"
-                                        },
-                                        self.mode == PptRenderMode::HighFidelity,
-                                        hd_tip,
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_mode(PptRenderMode::HighFidelity, cx);
-                                    })),
-                                ),
+                                .gap_1()
+                                .text_size(text_caption())
+                                .font_weight(if is_hd {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(if is_hd {
+                                    c(ACCENT_BLUE)
+                                } else {
+                                    c(TEXT_SECONDARY)
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let next = if this.mode == PptRenderMode::HighFidelity {
+                                        PptRenderMode::Canvas
+                                    } else {
+                                        PptRenderMode::HighFidelity
+                                    };
+                                    this.set_mode(next, cx);
+                                }))
+                                .child(icon(btn_icon, 12.0).text_color(if is_hd {
+                                    c(ACCENT_BLUE)
+                                } else {
+                                    c(TEXT_MUTED)
+                                }))
+                                .child(label),
                         )
                     })
                     .child(div().w_px().h(px(14.0)).bg(c(BORDER_SUBTLE)))
@@ -2142,38 +2172,6 @@ fn toolbar_icon_btn(
         } else {
             c(TEXT_SECONDARY)
         }))
-}
-
-fn mode_segment_btn(
-    id: &'static str,
-    label: &'static str,
-    active: bool,
-    tooltip_text: impl Into<SharedString>,
-) -> gpui::Stateful<gpui::Div> {
-    let tip_text = tooltip_text.into();
-    div()
-        .id(id)
-        .h(px(20.0))
-        .px_2()
-        .rounded(px(RADIUS_SM - 2.0))
-        .cursor_pointer()
-        .when(active, |d| d.bg(c(BG_ACTIVE)).text_color(c(TEXT_PRIMARY)))
-        .when(!active, |d| {
-            d.text_color(c(TEXT_MUTED))
-                .hover(|s| s.text_color(c(TEXT_PRIMARY)))
-        })
-        .tooltip(move |window, cx| {
-            gpui_component::tooltip::Tooltip::new(tip_text.clone()).build(window, cx)
-        })
-        .flex()
-        .items_center()
-        .text_size(text_micro())
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::NORMAL
-        })
-        .child(label)
 }
 
 fn slide_paper_shadow() -> Vec<BoxShadow> {
