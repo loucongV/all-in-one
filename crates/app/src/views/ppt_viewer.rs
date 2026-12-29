@@ -2,10 +2,10 @@
 //! Code Workbench editor tabs and the Agent Conversation preview modal.
 //!
 //! Hybrid rendering:
-//! - **快速画布 (`Canvas`)**: instant pure-Rust OOXML proportional slide canvas (shapes, styled text,
+//! - **快速预览 (`Canvas`)**: instant pure-Rust OOXML proportional slide canvas (shapes, styled text,
 //!   embedded images, tables, chart summaries, and speaker notes) with zero external dependencies.
-//! - **高保真 1:1 (`HighFidelity`)**: native 1:1 slide PNG rendering via installed local engines
-//!   (PowerPoint / WPS COM / LibreOffice), required automatically for legacy `.ppt` decks.
+//! - **原版视图 (`HighFidelity`)**: native slide PNG rendering via installed local Office / WPS /
+//!   LibreOffice engines, required automatically for legacy `.ppt` decks.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -208,7 +208,7 @@ impl PptViewerView {
             let result = runtime
                 .spawn_blocking(move || render_ppt_high_fidelity(&path))
                 .await
-                .unwrap_or_else(|e| Err(anyhow::anyhow!("高保真渲染任务异常: {e}")));
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("原版视图渲染任务异常: {e}")));
             let _ = this.update(cx, |view, cx| {
                 if view.hd_seq != seq {
                     return;
@@ -381,8 +381,7 @@ impl PptViewerView {
             Some(pct) => format!("{pct}%"),
         };
         let open_path = self.clean_host_path();
-        let hd_tip =
-            "使用本机 PowerPoint / WPS / LibreOffice 导出 1:1 高清幻灯片（完美还原图表/公式/字体）";
+        let hd_tip = "调用本机 Office / WPS / LibreOffice 渲染原版页面，准确显示图表与公式";
         let on_close = self.on_close.clone();
 
         div()
@@ -554,19 +553,19 @@ impl PptViewerView {
                     .when(can_canvas, |d| {
                         let is_hd = self.mode == PptRenderMode::HighFidelity;
                         let toggle_tip = if is_hd {
-                            "当前为高保真 1:1 模式，点击切回快速画布"
+                            "当前为原版视图，点击切回快速预览"
                         } else {
                             hd_tip
                         };
                         let label = if self.hd_loading {
-                            "高保真渲染中..."
+                            "渲染中..."
                         } else {
-                            "高保真 1:1"
+                            "原版视图"
                         };
                         let btn_icon = if self.hd_loading {
                             IconName::LoaderCircle
                         } else {
-                            IconName::Sparkles
+                            IconName::Presentation
                         };
                         d.child(
                             div()
@@ -856,15 +855,15 @@ impl PptViewerView {
                 if self.hd_loading {
                     self.render_status_card(
                         IconName::LoaderCircle,
-                        "正在使用本机引擎渲染 1:1 高清幻灯片...",
-                        Some("首次转换通常需要 1–3 秒，完成后将自动缓存实现秒开"),
+                        "正在调用本机程序渲染原版页面...",
+                        Some("首次渲染约需 1–3 秒，完成后自动缓存"),
                         false,
                         cx,
                     )
                 } else if let Some(err) = &self.hd_error {
                     self.render_status_card(
                         IconName::CircleAlert,
-                        "高保真 1:1 渲染不可用",
+                        "原版视图不可用",
                         Some(err.as_str()),
                         true,
                         cx,
@@ -889,8 +888,8 @@ impl PptViewerView {
                 } else {
                     self.render_status_card(
                         IconName::Presentation,
-                        "未加载到高保真幻灯片",
-                        Some("点击右上角刷新或切换回「快速画布」查看"),
+                        "未加载到原版页面",
+                        Some("可点击切回快速预览继续查看"),
                         false,
                         cx,
                     )
@@ -1049,7 +1048,7 @@ impl PptViewerView {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.set_mode(PptRenderMode::Canvas, cx);
                                     }))
-                                    .child("切回快速画布"),
+                                    .child("切回快速预览"),
                             )
                         })
                         .child(
@@ -1354,7 +1353,7 @@ impl PptViewerView {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.set_mode(PptRenderMode::HighFidelity, cx);
                             }))
-                            .child("切换高保真 1:1 查看图表"),
+                            .child("切换原版视图查看图表"),
                     )
                     .into_any_element()
             }
