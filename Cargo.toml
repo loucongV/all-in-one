@@ -70,3 +70,10 @@ ide-ssh = { git = "https://github.com/l0ng-ai/openidea", rev = "3776628874ad0f49
 # so `All-in-One · DEV` runs at near-Release responsiveness while workspace crates stay fast to rebuild.
 [profile.dev.package."*"]
 opt-level = 2
+
+# Keep Release binaries fast and compact across Windows, macOS, and Linux while preserving
+# unwind panic handling required by `catch_unwind` guards in diagram/parser fallbacks.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

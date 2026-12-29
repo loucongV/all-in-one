@@ -571,6 +571,13 @@ fn extract_svg_attr_value<'a>(attrs: &'a str, target_name: &str) -> Option<&'a s
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == b'/' {
+            i += 1;
+            continue;
+        }
         let name_start = i;
         while i < bytes.len()
             && !bytes[i].is_ascii_whitespace()
@@ -583,8 +590,16 @@ fn extract_svg_attr_value<'a>(attrs: &'a str, target_name: &str) -> Option<&'a s
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
-        if i >= bytes.len() || bytes[i] != b'=' {
-            i += 1;
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] != b'=' {
+            // Valueless attribute (e.g. `data-flag 中文="1"`): `i > name_start` already advanced
+            // to the next UTF-8 char boundary, so never blindly do `i += 1` on a non-ASCII byte.
+            if i == name_start {
+                let ch_len = attrs[i..].chars().next().map_or(1, char::len_utf8);
+                i += ch_len;
+            }
             continue;
         }
         i += 1;
@@ -615,6 +630,28 @@ fn extract_svg_attr_value<'a>(attrs: &'a str, target_name: &str) -> Option<&'a s
         }
     }
     None
+}
+
+/// Computes the effective full-viewport `viewBox` corresponding to SVG's default
+/// `preserveAspectRatio="xMidYMid meet"` letterboxing so crisp sub-viewport tiles match
+/// the overview aspect ratio pixel-for-pixel even when `width`/`height` and `viewBox` disagree.
+fn effective_meet_viewbox(
+    vb: (f32, f32, f32, f32),
+    width: f32,
+    height: f32,
+) -> (f32, f32, f32, f32) {
+    let (vx, vy, vw, vh) = vb;
+    let w = width.max(1.0);
+    let h = height.max(1.0);
+    let scale = (w / vw.max(1e-3)).min(h / vh.max(1e-3));
+    if !scale.is_finite() || scale <= 0.0 {
+        return vb;
+    }
+    let eff_vw = w / scale;
+    let eff_vh = h / scale;
+    let eff_vx = vx - (eff_vw - vw) * 0.5;
+    let eff_vy = vy - (eff_vh - vh) * 0.5;
+    (eff_vx, eff_vy, eff_vw, eff_vh)
 }
 
 /// Rewrites ONLY the opening `<svg ...>` tag to slice a sub-viewBox rendered at `(out_w, out_h)`
@@ -725,10 +762,19 @@ fn build_cropped_svg(
     Some(out)
 }
 
+fn starts_with_svg_tag(rest: &str, tag: &str) -> bool {
+    rest.starts_with(tag)
+        && rest
+            .as_bytes()
+            .get(tag.len())
+            .is_some_and(|&b| b == b'>' || b == b'/' || b.is_ascii_whitespace())
+}
+
 /// Conservatively strips top-level untransformed `<text x="..." y="...">...</text>` nodes whose
 /// coordinates lie far outside `sub_vb`. `usvg` spends ~90% of CPU time shaping `<text>` glyphs,
 /// so culling offscreen labels speeds up giant Mindmap / Flowchart viewport tiles by 5x–15x while
-/// never touching `<text>` inside transformed `<g transform="...">` groups.
+/// never touching `<text>` inside transformed `<g transform="...">`, `<defs>`, `<symbol>`, or
+/// nested `<svg>` groups.
 fn cull_offscreen_svg_text(body: &str, sub_vb: (f32, f32, f32, f32), out: &mut String) {
     let (vx, vy, vw, vh) = sub_vb;
     let keep_x0 = vx - SVG_TEXT_CULL_MARGIN_X;
@@ -740,8 +786,8 @@ fn cull_offscreen_svg_text(body: &str, sub_vb: (f32, f32, f32, f32), out: &mut S
     let len = bytes.len();
     let mut cursor = 0usize;
     let mut flush_from = 0usize;
-    let mut transform_stack: Vec<bool> = Vec::new();
-    let mut transform_depth = 0usize;
+    let mut preserve_stack: Vec<(&'static str, bool)> = Vec::new();
+    let mut preserve_depth = 0usize;
 
     while cursor < len {
         let Some(rel_lt) = body[cursor..].find('<') else {
@@ -750,67 +796,100 @@ fn cull_offscreen_svg_text(body: &str, sub_vb: (f32, f32, f32, f32), out: &mut S
         let tag_start = cursor + rel_lt;
         let rest = &body[tag_start..];
 
-        // Track `<g ...>` / `</g>` transform nesting conservatively.
-        if rest.starts_with("</g>") || rest.starts_with("</g ") {
-            if let Some(was_transformed) = transform_stack.pop()
-                && was_transformed
-            {
-                transform_depth = transform_depth.saturating_sub(1);
+        // Track closing tags for preserved containers (`</g>`, `</defs>`, `</symbol>`, `</svg>`).
+        if let Some((close_name, close_len)) = [
+            ("</g", "g"),
+            ("</defs", "defs"),
+            ("</symbol", "symbol"),
+            ("</svg", "svg"),
+        ]
+        .into_iter()
+        .find_map(|(prefix, name)| {
+            (rest.starts_with(prefix)
+                && rest
+                    .as_bytes()
+                    .get(prefix.len())
+                    .is_some_and(|&b| b == b'>' || b.is_ascii_whitespace()))
+            .then_some((name, prefix.len()))
+        }) {
+            if let Some(pos) = preserve_stack.iter().rposition(|(n, _)| *n == close_name) {
+                let (_, incremented) = preserve_stack.remove(pos);
+                if incremented {
+                    preserve_depth = preserve_depth.saturating_sub(1);
+                }
             }
-            cursor = tag_start + 3;
+            cursor = tag_start + close_len;
             continue;
         }
-        if rest.starts_with("<g")
-            && rest
-                .as_bytes()
-                .get(2)
-                .is_some_and(|&b| b == b'>' || b == b'/' || b.is_ascii_whitespace())
-            && let Some(rel_gt) = rest.find('>')
+
+        // Track opening `<g>`, `<defs>`, `<symbol>`, and nested `<svg>` containers.
+        if let Some((open_name, prefix_len, always_preserve)) = [
+            ("<g", "g", false),
+            ("<defs", "defs", true),
+            ("<symbol", "symbol", true),
+            ("<svg", "svg", true),
+        ]
+        .into_iter()
+        .find_map(|(prefix, name, always)| {
+            starts_with_svg_tag(rest, prefix).then_some((name, prefix.len(), always))
+        }) && let Some(rel_gt) = rest.find('>')
         {
             let tag_end = tag_start + rel_gt;
             let self_closing = tag_end > tag_start && bytes[tag_end - 1] == b'/';
             if !self_closing {
-                let attrs = &body[tag_start + 2..tag_end];
-                let has_transform = extract_svg_attr_value(attrs, "transform").is_some();
-                transform_stack.push(has_transform);
-                if has_transform {
-                    transform_depth += 1;
+                let attrs = &body[tag_start + prefix_len..tag_end];
+                let should_preserve =
+                    always_preserve || extract_svg_attr_value(attrs, "transform").is_some();
+                preserve_stack.push((open_name, should_preserve));
+                if should_preserve {
+                    preserve_depth += 1;
                 }
             }
             cursor = tag_end + 1;
             continue;
         }
 
-        // Cull untransformed `<text x="..." y="...">...</text>` far outside `sub_vb`.
-        if transform_depth == 0
-            && rest.starts_with("<text")
-            && rest
-                .as_bytes()
-                .get(5)
-                .is_some_and(|&b| b == b'>' || b.is_ascii_whitespace())
+        // Cull untransformed `<text x="..." y="...">...</text>` (and self-closing `<text .../>`)
+        // far outside `sub_vb`.
+        if preserve_depth == 0
+            && starts_with_svg_tag(rest, "<text")
             && let Some(rel_gt) = rest.find('>')
-            && let Some(rel_close) = rest[rel_gt + 1..].find("</text>")
         {
-            let attrs = &rest[5..rel_gt];
-            let block_end = tag_start + rel_gt + 1 + rel_close + "</text>".len();
-            let should_cull = extract_svg_attr_value(attrs, "transform").is_none()
-                && extract_svg_attr_value(attrs, "x")
-                    .and_then(|s| s.trim().parse::<f32>().ok())
-                    .filter(|v| v.is_finite())
-                    .zip(
-                        extract_svg_attr_value(attrs, "y")
-                            .and_then(|s| s.trim().parse::<f32>().ok())
-                            .filter(|v| v.is_finite()),
-                    )
-                    .is_some_and(|(x, y)| {
-                        x < keep_x0 || x > keep_x1 || y < keep_y0 || y > keep_y1
-                    });
-            if should_cull {
-                out.push_str(&body[flush_from..tag_start]);
-                flush_from = block_end;
+            let tag_end = tag_start + rel_gt;
+            let self_closing = tag_end > tag_start && bytes[tag_end - 1] == b'/';
+            let block_end = if self_closing {
+                Some(tag_end + 1)
+            } else {
+                rest[rel_gt + 1..]
+                    .find("</text>")
+                    .map(|rel_close| tag_end + 1 + rel_close + "</text>".len())
+            };
+            if let Some(block_end) = block_end {
+                let attrs_end = if self_closing {
+                    rel_gt.saturating_sub(1)
+                } else {
+                    rel_gt
+                };
+                let attrs = &rest[5..attrs_end];
+                let should_cull = extract_svg_attr_value(attrs, "transform").is_none()
+                    && extract_svg_attr_value(attrs, "x")
+                        .and_then(|s| s.trim().parse::<f32>().ok())
+                        .filter(|v| v.is_finite())
+                        .zip(
+                            extract_svg_attr_value(attrs, "y")
+                                .and_then(|s| s.trim().parse::<f32>().ok())
+                                .filter(|v| v.is_finite()),
+                        )
+                        .is_some_and(|(x, y)| {
+                            x < keep_x0 || x > keep_x1 || y < keep_y0 || y > keep_y1
+                        });
+                if should_cull {
+                    out.push_str(&body[flush_from..tag_start]);
+                    flush_from = block_end;
+                }
+                cursor = block_end;
+                continue;
             }
-            cursor = block_end;
-            continue;
         }
 
         cursor = tag_start + 1;
@@ -1040,25 +1119,7 @@ fn resolve_viewport_tile_async<V: 'static>(
             })
             .await;
 
-        let evicted = if let Some(image) = rendered_image {
-            let tile = CachedViewportTile {
-                scale_bucket,
-                u0,
-                v0,
-                u1,
-                v1,
-                image,
-            };
-            TILE_CACHE
-                .lock()
-                .ok()
-                .map(|mut cache| cache.insert(tile_key, tile))
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-
-        if let Ok(mut jobs) = TILE_JOBS.lock()
+        let still_active = if let Ok(mut jobs) = TILE_JOBS.lock()
             && let Some(job) = jobs.get_mut(&tile_key)
         {
             job.running = false;
@@ -1066,14 +1127,39 @@ fn resolve_viewport_tile_async<V: 'static>(
                 // Force next render to re-schedule the newer viewport position.
                 job.requested_scale_bucket = 0;
             }
+            true
+        } else {
+            false
+        };
+
+        let mut images_to_drop = Vec::new();
+        if let Some(image) = rendered_image {
+            if still_active && this.upgrade().is_some() {
+                let tile = CachedViewportTile {
+                    scale_bucket,
+                    u0,
+                    v0,
+                    u1,
+                    v1,
+                    image,
+                };
+                if let Ok(mut cache) = TILE_CACHE.lock() {
+                    images_to_drop.extend(cache.insert(tile_key, tile));
+                }
+            } else {
+                // Modal/view was closed while rendering; drop the orphaned tile texture cleanly.
+                images_to_drop.push(image);
+            }
         }
 
-        let _ = this.update(cx, |_, cx| {
-            for img in evicted {
-                cx.drop_image(img, None);
-            }
-            cx.notify();
-        });
+        if !images_to_drop.is_empty() {
+            cx.update(|cx| {
+                for img in images_to_drop {
+                    cx.drop_image(img, None);
+                }
+            });
+        }
+        let _ = this.update(cx, |_, cx| cx.notify());
     })
     .detach();
 
@@ -1293,7 +1379,8 @@ fn compile_and_rasterize_overview(
         Ok(compiled) => {
             let max_edge = compiled.width.max(compiled.height).max(1.0);
             let raster_scale = mermaid_raster_scale(max_edge);
-            let viewbox = parse_svg_viewbox(&compiled.svg, compiled.width, compiled.height);
+            let raw_vb = parse_svg_viewbox(&compiled.svg, compiled.width, compiled.height);
+            let viewbox = effective_meet_viewbox(raw_vb, compiled.width, compiled.height);
             match svg_renderer.render_single_frame(compiled.svg.as_bytes(), raster_scale) {
                 Ok(image) => MermaidRenderOutcome::Ready(RenderedMermaid {
                     image,
@@ -1383,12 +1470,14 @@ fn get_or_render_async<V: 'static>(
             if let Ok(mut set) = RENDER_IN_FLIGHT.lock() {
                 set.remove(&key);
             }
-            let _ = this.update(cx, |_, cx| {
-                for img in evicted {
-                    cx.drop_image(img, None);
-                }
-                cx.notify();
-            });
+            if !evicted.is_empty() {
+                cx.update(|cx| {
+                    for img in evicted {
+                        cx.drop_image(img, None);
+                    }
+                });
+            }
+            let _ = this.update(cx, |_, cx| cx.notify());
         })
         .detach();
     }
@@ -3797,5 +3886,35 @@ mod tests {
 
         assert!(prepare_raw_svg("   ").is_err());
         assert!(prepare_raw_svg("<div>not svg</div>").is_err());
+        // Valueless attribute before non-ASCII UTF-8 must never panic on char boundaries.
+        let malformed_utf8 = r#"<svg data-flag 中文="1" viewBox="0 0 100 50"></svg>"#;
+        let utf8_prepared = prepare_raw_svg(malformed_utf8).expect("utf8 attrs svg");
+        assert_eq!(utf8_prepared.width, 100.0);
+        assert_eq!(utf8_prepared.height, 50.0);
+    }
+
+    #[test]
+    fn culling_handles_self_closing_text_defs_and_meet_aspect_viewbox() {
+        let svg = concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="8000" viewBox="0 0 1200 8000">"#,
+            r#"<defs><text x="10" y="10">模板定义文本</text></defs>"#,
+            r#"<text x="10" y="10"/>"#,
+            r#"<rect x="0" y="3400" width="200" height="40"/>"#,
+            r#"<text x="100" y="3420">可见文本</text>"#,
+            r#"</svg>"#,
+        );
+        let cropped = build_cropped_svg(svg, (0.0, 3200.0, 1200.0, 1200.0), 1200.0, 1200.0)
+            .expect("cropped svg");
+        assert!(cropped.contains("模板定义文本"));
+        assert!(cropped.contains("可见文本"));
+        assert!(cropped.contains(r#"<rect x="0" y="3400""#));
+        assert!(!cropped.contains(r#"<text x="10" y="10"/>"#));
+
+        // 400x400 viewport with 200x100 viewBox -> xMidYMid meet pads +/-50 vertically.
+        let eff = effective_meet_viewbox((0.0, 0.0, 200.0, 100.0), 400.0, 400.0);
+        assert!((eff.0 - 0.0).abs() < 1e-3);
+        assert!((eff.1 - (-50.0)).abs() < 1e-3);
+        assert!((eff.2 - 200.0).abs() < 1e-3);
+        assert!((eff.3 - 200.0).abs() < 1e-3);
     }
 }
