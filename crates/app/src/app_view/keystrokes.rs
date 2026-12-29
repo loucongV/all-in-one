@@ -153,11 +153,19 @@ impl AioApp {
         }
         if matches!(
             self.active_modal,
-            Some(ActiveModal::Shortcuts | ActiveModal::ImagePreview { .. })
+            Some(ActiveModal::Shortcuts | ActiveModal::ImagePreview { .. } | ActiveModal::PptPreview { .. })
         ) && keystroke.key == "escape"
         {
             self.close_modal(cx);
             return true;
+        }
+        if matches!(self.active_modal, Some(ActiveModal::PptPreview { .. })) {
+            if let Some(viewer) = self.ppt_preview_viewer.clone()
+                && viewer.update(cx, |v, cx| v.handle_keystroke(keystroke, cx))
+            {
+                return true;
+            }
+            return false;
         }
         if matches!(self.active_modal, Some(ActiveModal::ImagePreview { .. })) {
             match keystroke.key.as_str() {

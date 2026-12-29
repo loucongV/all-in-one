@@ -263,6 +263,7 @@ dependencies = [
  "ide-text",
  "ide-tools",
  "ide-vfs",
+ "roxmltree",
  "serde",
  "serde_json",
  "streaming-iterator",
@@ -284,6 +285,7 @@ dependencies = [
  "tree-sitter-xml",
  "tree-sitter-yaml",
  "uuid",
+ "zip",
 ]
 
 [[package]]

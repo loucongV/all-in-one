@@ -307,6 +307,7 @@ pub struct AioApp {
     pub resizing: Option<ResizeTarget>,
     pub inspector_tab: InspectorTab,
     pub preview: Option<PreviewContent>,
+    pub ppt_preview_viewer: Option<Entity<crate::views::ppt_viewer::PptViewerView>>,
     pub preview_raw: bool,
     pub preview_soft_wrap: bool,
     pub preview_editor: Entity<EditorState>,
@@ -1260,6 +1261,7 @@ impl AioApp {
             resizing: None,
             inspector_tab: InspectorTab::Changes,
             preview: None,
+            ppt_preview_viewer: None,
             preview_raw: false,
             preview_soft_wrap: true,
             preview_editor,
@@ -1519,6 +1521,7 @@ impl AioApp {
         self.editor.close_picker();
         self.extensions.close_editor();
         self.active_modal = None;
+        self.ppt_preview_viewer = None;
         self.modal_error = None;
         cx.notify();
     }
@@ -1662,6 +1665,66 @@ impl AioApp {
             title,
             display_path: path,
             zoom_percent: 100,
+        });
+        cx.notify();
+    }
+
+    pub fn open_ppt_preview_for(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host_path = self.resolve_attachment_host_path_for(slot, &path);
+        if self.domain == DomainTab::Code && self.code_agent_split_open {
+            self.code.update(cx, |view, cx| {
+                view.open_file(host_path, crate::views::code::EditorPane::Primary, None, true, window, cx);
+            });
+            return;
+        }
+        self.open_ppt_preview_host(host_path, path, cx);
+    }
+
+    pub fn open_ppt_preview_host(
+        &mut self,
+        host_path: PathBuf,
+        display_path: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_machine_load_popover(cx);
+        let title = host_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| "PPT 预览".to_owned());
+        let runtime = self.service.runtime().clone();
+        let weak_app = cx.entity().downgrade();
+        let on_close: crate::views::ppt_viewer::PptCloseCallback =
+            Arc::new(move |_window, cx| {
+                if let Some(app) = weak_app.upgrade() {
+                    app.update(cx, |this, cx| this.close_modal(cx));
+                }
+            });
+        let viewer_path = host_path.clone();
+        let viewer_title = title.clone();
+        let viewer_display = display_path.clone();
+        let viewer = cx.new(|cx| {
+            crate::views::ppt_viewer::PptViewerView::new(
+                viewer_path,
+                viewer_title,
+                viewer_display,
+                runtime,
+                true,
+                Some(on_close),
+                cx,
+            )
+        });
+        self.ppt_preview_viewer = Some(viewer);
+        self.active_modal = Some(ActiveModal::PptPreview {
+            host_path,
+            title,
+            display_path,
         });
         cx.notify();
     }

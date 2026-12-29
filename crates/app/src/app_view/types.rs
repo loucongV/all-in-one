@@ -57,7 +57,8 @@ pub struct CachedReplyMeta {
     pub timeline_revision: std::cell::Cell<u64>,
     pub text_hash: u64,
     pub inline_images: Vec<String>,
-    /// True once non-streaming inline image path checks have all resolved (no in-flight probes).
+    pub inline_ppts: Vec<String>,
+    /// True once non-streaming inline image & PPT path checks have all resolved (no in-flight probes).
     pub inline_images_checked: bool,
     pub shell_blocks: Vec<String>,
     pub normalized_markdown: String,
@@ -171,6 +172,11 @@ pub enum ActiveModal {
         title: String,
         display_path: String,
         zoom_percent: u16,
+    },
+    PptPreview {
+        host_path: PathBuf,
+        title: String,
+        display_path: String,
     },
     CliPicker,
     SessionAction { sid: String, dialog: CommandDialog },

@@ -12,6 +12,7 @@ pub mod history;
 pub mod implementations;
 pub mod kernel;
 pub mod paths;
+pub mod ppt;
 pub mod state;
 pub mod subproject;
 pub mod symbols;
@@ -49,6 +50,11 @@ pub use symbols::{
 pub use paths::{
     compact_posix_path, format_clean_host_path, format_workspace_display_path,
     normalize_comparable_path, strip_windows_extended_prefix, strip_workspace_prefix,
+};
+pub use ppt::{
+    PptAlign, PptBackground, PptColor, PptDeck, PptElement, PptFormat, PptParagraph, PptRect,
+    PptRun, PptShapeKind, PptSlide, PptTableCell, PptTableRow, is_ppt_path, is_ppt_path_str,
+    parse_pptx_file, ppt_format_of, render_ppt_high_fidelity,
 };
 pub use state::{
     CodeWorkbenchStoreState, CodeWorkspaceState, LoadedFile, SavedCursor, is_external_readonly,

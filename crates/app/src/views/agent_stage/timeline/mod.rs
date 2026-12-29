@@ -1265,6 +1265,75 @@ pub(super) fn extract_candidate_image_paths(
     found
 }
 
+fn looks_like_has_ppt_ext(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.windows(4).any(|w| {
+        w[0] == b'.'
+            && w[1].eq_ignore_ascii_case(&b'p')
+            && w[2].eq_ignore_ascii_case(&b'p')
+            && (w[3].eq_ignore_ascii_case(&b't') || w[3].eq_ignore_ascii_case(&b's'))
+    })
+}
+
+pub(super) fn extract_candidate_ppt_paths(
+    markdown: &str,
+    cwd: &str,
+    env: &aio_platform::ExecutionEnv,
+) -> Vec<(String, std::path::PathBuf)> {
+    if !looks_like_has_ppt_ext(markdown) {
+        return Vec::new();
+    }
+    let mut found: Vec<(String, std::path::PathBuf)> = Vec::new();
+    for raw_seg in markdown.split(|ch: char| {
+        ch.is_whitespace()
+            || matches!(
+                ch,
+                '`' | ','
+                    | ';'
+                    | '<'
+                    | '>'
+                    | '"'
+                    | '\''
+                    | '，'
+                    | '。'
+                    | '；'
+                    | '：'
+                    | '！'
+                    | '？'
+                    | '（'
+                    | '）'
+                    | '【'
+                    | '】'
+                    | '、'
+            )
+    }) {
+        let inner = raw_seg
+            .rsplit_once("](")
+            .map(|(_, url)| url)
+            .unwrap_or(raw_seg);
+        let cleaned = inner.trim_matches(|ch: char| matches!(ch, '(' | ')' | '[' | ']'));
+        let candidate = cleaned.strip_prefix("file://").unwrap_or(cleaned);
+        if !aio_code::is_ppt_path_str(candidate) {
+            continue;
+        }
+        let clean = candidate.split('#').next().unwrap_or(candidate);
+        let full = if clean.starts_with('/') || aio_platform::env::is_windows_host_path(clean) {
+            clean.to_string()
+        } else {
+            format!(
+                "{}/{}",
+                cwd.trim_end_matches('/'),
+                clean.trim_start_matches("./")
+            )
+        };
+        if !found.iter().any(|(existing, _)| existing == &full) {
+            let host_path = env.to_host_path(&full);
+            found.push((full, host_path));
+        }
+    }
+    found
+}
+
 
 pub(super) fn collapsible_activity_prefix_len<T: AsRef<TimelineItem>>(items: &[T]) -> usize {
     items

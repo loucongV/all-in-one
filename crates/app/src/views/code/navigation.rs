@@ -936,6 +936,16 @@ impl CodeWorkbenchView {
             return CodeKeyOutcome::Handled;
         }
 
+        // PPT slide navigation & zoom when the active tab is a PPT preview.
+        if self.git.active_diff.is_none()
+            && !self.has_non_editor_panel_input_focus(window, cx)
+            && let Some(path) = self.active_file().cloned()
+            && let Some(viewer) = self.ppt_viewers.get(&path).cloned()
+            && viewer.update(cx, |v, cx| v.handle_keystroke(keystroke, cx))
+        {
+            return CodeKeyOutcome::Handled;
+        }
+
         CodeKeyOutcome::Ignored
     }
 }

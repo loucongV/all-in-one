@@ -59,6 +59,27 @@ impl AioApp {
             } => self
                 .render_image_preview_modal(host_path, title, display_path, zoom_percent, cx)
                 .into_any_element(),
+            ActiveModal::PptPreview { .. } => {
+                if let Some(viewer) = self.ppt_preview_viewer.clone() {
+                    div()
+                        .id("aio-ppt-preview-modal")
+                        .w(gpui::relative(0.92))
+                        .h(gpui::relative(0.88))
+                        .max_w(px(1360.0))
+                        .max_h(px(900.0))
+                        .rounded_xl()
+                        .bg(c(BG_PANEL))
+                        .border_1()
+                        .border_color(c(BORDER_STRONG))
+                        .shadow(modal_shadow())
+                        .overflow_hidden()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(viewer)
+                        .into_any_element()
+                } else {
+                    div().into_any_element()
+                }
+            }
             ActiveModal::RenameProject { .. } => self
                 .render_rename_modal("重命名项目", "项目名称", cx)
                 .into_any_element(),

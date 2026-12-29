@@ -19,10 +19,12 @@ ide-tools.workspace = true
 ide-vfs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+roxmltree = "0.21"
 streaming-iterator = "0.1"
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
 # Unified with OpenIDEA's ide-language (zero duplicate compilation) so we can run
 # official tree-sitter highlight queries on the exact same parsed AST.
 tree-sitter = "0.25"

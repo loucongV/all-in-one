@@ -1,0 +1,1610 @@
+//! Reusable GPUI PowerPoint (`.pptx` / `.ppsx` / `.ppt`) viewer embedded inside both
+//! Code Workbench editor tabs and the Agent Conversation preview modal.
+//!
+//! Hybrid rendering:
+//! - **快速画布 (`Canvas`)**: instant pure-Rust OOXML proportional slide canvas (shapes, styled text,
+//!   embedded images, tables, chart summaries, and speaker notes) with zero external dependencies.
+//! - **高保真 1:1 (`HighFidelity`)**: native 1:1 slide PNG rendering via installed local engines
+//!   (PowerPoint / WPS COM / LibreOffice), required automatically for legacy `.ppt` decks.
+
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use aio_code::{
+    PptAlign, PptBackground, PptColor, PptDeck, PptElement, PptFormat, PptParagraph, PptRect,
+    PptShapeKind, PptSlide, PptTableRow, parse_pptx_file, ppt_format_of,
+    render_ppt_high_fidelity, strip_windows_extended_prefix,
+};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, BoxShadow, Context, FontWeight, InteractiveElement, IntoElement, Keystroke,
+    MouseButton, ObjectFit, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage as _, TextAlign, Window, div, hsla, img, point,
+    px, rgba,
+};
+
+use crate::theme::{
+    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, BG_ACTIVE, BG_CANVAS,
+    BG_CARD, BG_HOVER, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, RADIUS_MD, RADIUS_SM,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, text_caption, text_micro, text_ui, tip,
+};
+
+const MIN_ZOOM_PERCENT: u16 = 50;
+const MAX_ZOOM_PERCENT: u16 = 250;
+const ZOOM_STEP: i16 = 25;
+const THUMBNAIL_RAIL_WIDTH: f32 = 176.0;
+const NOTES_DRAWER_HEIGHT: f32 = 128.0;
+const DEFAULT_ASPECT_RATIO: f32 = 16.0 / 9.0;
+
+pub type PptCloseCallback = Arc<dyn Fn(&mut Window, &mut App) + Send + Sync>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PptRenderMode {
+    /// Instant zero-dependency pure-Rust OOXML slide layout.
+    Canvas,
+    /// Pixel-exact 1:1 slide PNGs exported by local PowerPoint / WPS / LibreOffice.
+    HighFidelity,
+}
+
+pub struct PptViewerView {
+    host_path: PathBuf,
+    display_title: String,
+    display_path: String,
+    format: PptFormat,
+    runtime: tokio::runtime::Handle,
+
+    mode: PptRenderMode,
+    deck: Option<Arc<PptDeck>>,
+    parse_loading: bool,
+    parse_error: Option<String>,
+
+    hd_slides: Vec<PathBuf>,
+    hd_loading: bool,
+    hd_error: Option<String>,
+
+    active_slide: usize,
+    /// `None` = Fit cleanly inside stage viewport; `Some(pct)` = explicit scrollable scale.
+    zoom_percent: Option<u16>,
+    show_thumbnails: bool,
+    show_notes: bool,
+    stage_bounds: Rc<Cell<(f32, f32)>>,
+    thumb_scroll: ScrollHandle,
+    load_seq: u64,
+    hd_seq: u64,
+    show_header_title: bool,
+    on_close: Option<PptCloseCallback>,
+}
+
+impl PptViewerView {
+    pub fn new(
+        host_path: PathBuf,
+        display_title: String,
+        display_path: String,
+        runtime: tokio::runtime::Handle,
+        show_header_title: bool,
+        on_close: Option<PptCloseCallback>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let format = ppt_format_of(&host_path).unwrap_or(PptFormat::Pptx);
+        let initial_mode = match format {
+            PptFormat::Pptx => PptRenderMode::Canvas,
+            PptFormat::LegacyPpt => PptRenderMode::HighFidelity,
+        };
+        let mut view = Self {
+            host_path,
+            display_title,
+            display_path,
+            format,
+            runtime,
+            mode: initial_mode,
+            deck: None,
+            parse_loading: false,
+            parse_error: None,
+            hd_slides: Vec::new(),
+            hd_loading: false,
+            hd_error: None,
+            active_slide: 0,
+            zoom_percent: None,
+            show_thumbnails: true,
+            show_notes: false,
+            stage_bounds: Rc::new(Cell::new((920.0, 560.0))),
+            thumb_scroll: ScrollHandle::new(),
+            load_seq: 0,
+            hd_seq: 0,
+            show_header_title,
+            on_close,
+        };
+        view.reload(cx);
+        view
+    }
+
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.deck = None;
+        self.parse_error = None;
+        self.hd_slides.clear();
+        self.hd_error = None;
+        match self.format {
+            PptFormat::Pptx => {
+                self.start_pptx_parse(cx);
+                if self.mode == PptRenderMode::HighFidelity {
+                    self.start_hd_render(cx);
+                }
+            }
+            PptFormat::LegacyPpt => {
+                self.mode = PptRenderMode::HighFidelity;
+                self.start_hd_render(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn start_pptx_parse(&mut self, cx: &mut Context<Self>) {
+        self.load_seq = self.load_seq.wrapping_add(1);
+        let seq = self.load_seq;
+        self.parse_loading = true;
+        self.parse_error = None;
+        let path = self.host_path.clone();
+        let runtime = self.runtime.clone();
+
+        cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn_blocking(move || parse_pptx_file(&path))
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("后台解析任务异常: {e}")));
+            let _ = this.update(cx, |view, cx| {
+                if view.load_seq != seq {
+                    return;
+                }
+                view.parse_loading = false;
+                match result {
+                    Ok(deck) => {
+                        let count = deck.slides.len();
+                        view.deck = Some(Arc::new(deck));
+                        if count > 0 {
+                            view.active_slide = view.active_slide.min(count - 1);
+                        } else {
+                            view.active_slide = 0;
+                        }
+                    }
+                    Err(err) => {
+                        view.parse_error = Some(err.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_hd_render(&mut self, cx: &mut Context<Self>) {
+        if self.hd_loading {
+            return;
+        }
+        self.hd_seq = self.hd_seq.wrapping_add(1);
+        let seq = self.hd_seq;
+        self.hd_loading = true;
+        self.hd_error = None;
+        let path = self.host_path.clone();
+        let runtime = self.runtime.clone();
+
+        cx.spawn(async move |this, cx| {
+            let result = runtime
+                .spawn_blocking(move || render_ppt_high_fidelity(&path))
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("高保真渲染任务异常: {e}")));
+            let _ = this.update(cx, |view, cx| {
+                if view.hd_seq != seq {
+                    return;
+                }
+                view.hd_loading = false;
+                match result {
+                    Ok(pngs) => {
+                        let count = pngs.len();
+                        view.hd_slides = pngs;
+                        if count > 0 {
+                            view.active_slide = view.active_slide.min(count - 1);
+                        }
+                    }
+                    Err(err) => {
+                        view.hd_error = Some(err.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_mode(&mut self, mode: PptRenderMode, cx: &mut Context<Self>) {
+        if self.format == PptFormat::LegacyPpt && mode == PptRenderMode::Canvas {
+            return;
+        }
+        self.mode = mode;
+        if mode == PptRenderMode::HighFidelity && self.hd_slides.is_empty() && !self.hd_loading {
+            self.start_hd_render(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn slide_count(&self) -> usize {
+        match self.mode {
+            PptRenderMode::HighFidelity if !self.hd_slides.is_empty() => self.hd_slides.len(),
+            _ => self
+                .deck
+                .as_ref()
+                .map_or(self.hd_slides.len(), |d| d.slides.len()),
+        }
+    }
+
+    pub fn goto_slide(&mut self, index: usize, cx: &mut Context<Self>) {
+        let count = self.slide_count();
+        if count == 0 {
+            return;
+        }
+        let clamped = index.min(count - 1);
+        if self.active_slide != clamped {
+            self.active_slide = clamped;
+            self.thumb_scroll.scroll_to_item(clamped);
+            cx.notify();
+        }
+    }
+
+    pub fn step_slide(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let count = self.slide_count();
+        if count == 0 {
+            return;
+        }
+        let next = (self.active_slide as isize + delta).clamp(0, (count - 1) as isize) as usize;
+        self.goto_slide(next, cx);
+    }
+
+    pub fn adjust_zoom(&mut self, delta: i16, reset_fit: bool, cx: &mut Context<Self>) {
+        if reset_fit {
+            self.zoom_percent = None;
+            cx.notify();
+            return;
+        }
+        let base = self.zoom_percent.unwrap_or(100) as i16;
+        let next = (base + delta).clamp(MIN_ZOOM_PERCENT as i16, MAX_ZOOM_PERCENT as i16) as u16;
+        self.zoom_percent = Some(next);
+        cx.notify();
+    }
+
+    /// Handles slide navigation and zoom keystrokes when this PPT viewer is active.
+    pub fn handle_keystroke(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
+        let ctrl = keystroke.modifiers.control || keystroke.modifiers.platform;
+        let alt = keystroke.modifiers.alt;
+        if alt {
+            return false;
+        }
+        let key = keystroke.key.as_str();
+        if !ctrl {
+            match key {
+                "left" | "up" | "pageup" => {
+                    self.step_slide(-1, cx);
+                    return true;
+                }
+                "right" | "down" | "pagedown" | "space" => {
+                    self.step_slide(1, cx);
+                    return true;
+                }
+                "home" => {
+                    self.goto_slide(0, cx);
+                    return true;
+                }
+                "end" => {
+                    let last = self.slide_count().saturating_sub(1);
+                    self.goto_slide(last, cx);
+                    return true;
+                }
+                "+" | "=" => {
+                    self.adjust_zoom(ZOOM_STEP, false, cx);
+                    return true;
+                }
+                "-" => {
+                    self.adjust_zoom(-ZOOM_STEP, false, cx);
+                    return true;
+                }
+                "0" => {
+                    self.adjust_zoom(0, true, cx);
+                    return true;
+                }
+                _ => {}
+            }
+        } else {
+            match key {
+                "+" | "=" => {
+                    self.adjust_zoom(ZOOM_STEP, false, cx);
+                    return true;
+                }
+                "-" => {
+                    self.adjust_zoom(-ZOOM_STEP, false, cx);
+                    return true;
+                }
+                "0" => {
+                    self.adjust_zoom(0, true, cx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn active_notes(&self) -> Option<&str> {
+        self.deck
+            .as_ref()?
+            .slides
+            .get(self.active_slide)?
+            .notes
+            .as_deref()
+    }
+
+    fn aspect_ratio(&self) -> f32 {
+        self.deck
+            .as_ref()
+            .map_or(DEFAULT_ASPECT_RATIO, |d| d.aspect_ratio())
+    }
+
+    fn clean_host_path(&self) -> PathBuf {
+        PathBuf::from(strip_windows_extended_prefix(
+            &self.host_path.to_string_lossy(),
+        ))
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = self.slide_count();
+        let current_1 = if count == 0 { 0 } else { self.active_slide + 1 };
+        let can_prev = count > 0 && self.active_slide > 0;
+        let can_next = count > 0 && self.active_slide + 1 < count;
+        let has_notes = self.active_notes().is_some();
+        let can_canvas = self.format == PptFormat::Pptx;
+        let zoom_label = match self.zoom_percent {
+            None => "适应".to_owned(),
+            Some(pct) => format!("{pct}%"),
+        };
+        let reveal_path = self.clean_host_path();
+        let open_path = reveal_path.clone();
+        let reveal_tip = if cfg!(target_os = "macos") {
+            "在 Finder 中显示"
+        } else if cfg!(target_os = "windows") {
+            "在文件资源管理器中显示"
+        } else {
+            "在文件管理器中显示"
+        };
+        let hd_tip =
+            "使用本机 PowerPoint / WPS / LibreOffice 导出 1:1 高清幻灯片（完美还原图表/公式/字体）";
+        let on_close = self.on_close.clone();
+
+        div()
+            .h(px(42.0))
+            .px_3()
+            .flex_shrink_0()
+            .bg(c(BG_PANEL))
+            .border_b_1()
+            .border_color(c(BORDER_SUBTLE))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            // Left: optional modal title + slide rail toggle + prev/next + slide counter + notes toggle
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .overflow_hidden()
+                    .when(self.show_header_title, |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .px_1p5()
+                                .py(px(1.5))
+                                .rounded(px(4.0))
+                                .bg(c(ACCENT_AMBER_BG))
+                                .text_size(text_micro())
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(c(ACCENT_AMBER))
+                                .child("PPT"),
+                        )
+                        .child({
+                            let path_tip = SharedString::from(self.display_path.clone());
+                            div()
+                                .id("ppt-header-title")
+                                .max_w(px(260.0))
+                                .truncate()
+                                .text_size(text_ui())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(TEXT_PRIMARY))
+                                .tooltip(move |window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(path_tip.clone())
+                                        .build(window, cx)
+                                })
+                                .child(self.display_title.clone())
+                        })
+                        .child(div().w_px().h(px(14.0)).mx_1().bg(c(BORDER_SUBTLE)))
+                    })
+                    .child(
+                        toolbar_icon_btn(
+                            "ppt-toggle-thumbs",
+                            IconName::PanelLeft,
+                            self.show_thumbnails,
+                            false,
+                            "显示 / 隐藏缩略图栏",
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_thumbnails = !this.show_thumbnails;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        toolbar_icon_btn(
+                            "ppt-prev-slide",
+                            IconName::ChevronLeft,
+                            false,
+                            !can_prev,
+                            "上一页 (← / ↑ / PageUp)",
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.step_slide(-1, cx);
+                        })),
+                    )
+                    .child(
+                        div()
+                            .h(px(24.0))
+                            .px_2()
+                            .rounded(px(RADIUS_SM))
+                            .bg(c(BG_CARD))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_family("JetBrains Mono")
+                            .text_size(text_caption())
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(format!("{current_1} / {count}")),
+                    )
+                    .child(
+                        toolbar_icon_btn(
+                            "ppt-next-slide",
+                            IconName::ChevronRight,
+                            false,
+                            !can_next,
+                            "下一页 (→ / ↓ / PageDown / Space)",
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.step_slide(1, cx);
+                        })),
+                    )
+                    .when(can_canvas, |d| {
+                        d.child(
+                            div()
+                                .id("ppt-toggle-notes")
+                                .relative()
+                                .h(px(26.0))
+                                .px_2()
+                                .rounded(px(RADIUS_SM))
+                                .cursor_pointer()
+                                .when(self.show_notes, |b| {
+                                    b.bg(c(BG_ACTIVE))
+                                        .border_1()
+                                        .border_color(c(BORDER_STRONG))
+                                })
+                                .when(!self.show_notes, |b| b.hover(|s| s.bg(c(BG_HOVER))))
+                                .tooltip(tip(if has_notes {
+                                    "显示 / 隐藏演讲者备注（本页有备注）"
+                                } else {
+                                    "显示 / 隐藏演讲者备注"
+                                }))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_notes = !this.show_notes;
+                                    cx.notify();
+                                }))
+                                .child(icon(IconName::StickyNote, 13.0).text_color(
+                                    if self.show_notes {
+                                        c(TEXT_PRIMARY)
+                                    } else {
+                                        c(TEXT_SECONDARY)
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(text_caption())
+                                        .text_color(if self.show_notes {
+                                            c(TEXT_PRIMARY)
+                                        } else {
+                                            c(TEXT_SECONDARY)
+                                        })
+                                        .child("备注"),
+                                )
+                                .when(has_notes, |b| {
+                                    b.child(
+                                        div()
+                                            .w(px(5.0))
+                                            .h(px(5.0))
+                                            .rounded_full()
+                                            .bg(c(ACCENT_AMBER)),
+                                    )
+                                }),
+                        )
+                    }),
+            )
+            // Right: render mode switcher + zoom + reveal + external open + optional close
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .when(can_canvas, |d| {
+                        d.child(
+                            div()
+                                .h(px(26.0))
+                                .p(px(2.0))
+                                .rounded(px(RADIUS_SM))
+                                .bg(c(BG_CARD))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .flex()
+                                .items_center()
+                                .gap(px(2.0))
+                                .child(
+                                    mode_segment_btn(
+                                        "ppt-mode-canvas",
+                                        "快速画布",
+                                        self.mode == PptRenderMode::Canvas,
+                                        "纯 Rust 毫秒级画布预览（文字 / 图片 / 表格 / 备注）",
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_mode(PptRenderMode::Canvas, cx);
+                                    })),
+                                )
+                                .child(
+                                    mode_segment_btn(
+                                        "ppt-mode-hd",
+                                        if self.hd_loading {
+                                            "高保真渲染中..."
+                                        } else {
+                                            "高保真 1:1"
+                                        },
+                                        self.mode == PptRenderMode::HighFidelity,
+                                        hd_tip,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_mode(PptRenderMode::HighFidelity, cx);
+                                    })),
+                                ),
+                        )
+                    })
+                    .child(div().w_px().h(px(14.0)).bg(c(BORDER_SUBTLE)))
+                    .child(
+                        toolbar_icon_btn("ppt-zoom-out", IconName::Minus, false, false, "缩小 (-)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.adjust_zoom(-ZOOM_STEP, false, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("ppt-zoom-fit")
+                            .h(px(24.0))
+                            .px_2()
+                            .rounded(px(RADIUS_SM))
+                            .bg(c(BG_CARD))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .tooltip(tip("重置为自适应窗口大小 (0)"))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(text_caption())
+                            .text_color(c(TEXT_SECONDARY))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.adjust_zoom(0, true, cx);
+                            }))
+                            .child(zoom_label),
+                    )
+                    .child(
+                        toolbar_icon_btn("ppt-zoom-in", IconName::Plus, false, false, "放大 (+)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.adjust_zoom(ZOOM_STEP, false, cx);
+                            })),
+                    )
+                    .child(div().w_px().h(px(14.0)).bg(c(BORDER_SUBTLE)))
+                    .child(
+                        toolbar_icon_btn(
+                            "ppt-reload",
+                            IconName::RefreshCw,
+                            false,
+                            false,
+                            "从磁盘重新加载 PPT",
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.reload(cx);
+                        })),
+                    )
+                    .child(
+                        toolbar_icon_btn(
+                            "ppt-reveal",
+                            IconName::FolderOpen,
+                            false,
+                            false,
+                            reveal_tip,
+                        )
+                        .on_click(move |_, _, cx| {
+                            cx.reveal_path(&reveal_path);
+                        }),
+                    )
+                    .child(
+                        div()
+                            .id("ppt-open-external")
+                            .h(px(26.0))
+                            .px_2()
+                            .rounded(px(RADIUS_SM))
+                            .bg(c(BG_CARD))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .tooltip(tip("使用系统默认演示程序打开（如 PowerPoint / WPS / Keynote）"))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_size(text_caption())
+                            .text_color(c(TEXT_PRIMARY))
+                            .on_click(move |_, _, cx| {
+                                cx.open_with_system(&open_path);
+                            })
+                            .child(icon(IconName::ExternalLink, 12.0).text_color(c(TEXT_SECONDARY)))
+                            .child("外部打开"),
+                    )
+                    .when_some(on_close, |d, close_cb| {
+                        d.child(
+                            toolbar_icon_btn(
+                                "ppt-modal-close",
+                                IconName::X,
+                                false,
+                                false,
+                                "关闭预览 (Esc)",
+                            )
+                            .on_click(move |_, window, cx| {
+                                close_cb(window, cx);
+                            }),
+                        )
+                    }),
+            )
+    }
+
+    fn render_thumbnail_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = self.slide_count();
+        let aspect = self.aspect_ratio();
+        let thumb_w = THUMBNAIL_RAIL_WIDTH - 24.0;
+        let thumb_h = (thumb_w / aspect).clamp(62.0, 118.0);
+        let use_hd_thumbs =
+            self.mode == PptRenderMode::HighFidelity && !self.hd_slides.is_empty();
+
+        div()
+            .id("ppt-thumb-rail")
+            .w(px(THUMBNAIL_RAIL_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .bg(c(BG_PANEL))
+            .border_r_1()
+            .border_color(c(BORDER_SUBTLE))
+            .overflow_y_scroll()
+            .track_scroll(&self.thumb_scroll)
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .children((0..count).map(|ix| {
+                let active = ix == self.active_slide;
+                let slide = self.deck.as_ref().and_then(|d| d.slides.get(ix));
+                let hd_png = use_hd_thumbs.then(|| self.hd_slides.get(ix)).flatten();
+
+                let card_body: AnyElement = if let Some(png_path) = hd_png {
+                    img(png_path.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element()
+                } else if let Some(slide) = slide {
+                    let (bg_color, is_dark) = match &slide.background {
+                        PptBackground::Solid(col) => (*col, col.is_dark()),
+                        PptBackground::Image(_) => (PptColor::rgb(248, 250, 252), false),
+                    };
+                    let title_fg = if is_dark {
+                        rgba(0xF8FAFCFF)
+                    } else {
+                        rgba(0x1E293BFF)
+                    };
+                    let badge_fg = if is_dark {
+                        rgba(0x94A3B8FF)
+                    } else {
+                        rgba(0x64748BFF)
+                    };
+                    div()
+                        .size_full()
+                        .bg(rgba(bg_color.to_u32_rgba()))
+                        .p_2()
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .line_height(px(14.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(title_fg)
+                                .overflow_hidden()
+                                .child(slide.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_size(px(9.0))
+                                .text_color(badge_fg)
+                                .when(slide.has_images, |r| r.child("图"))
+                                .when(slide.has_tables, |r| r.child("表"))
+                                .when(slide.has_charts, |r| r.child("图表"))
+                                .when(slide.notes.is_some(), |r| r.child("注")),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .size_full()
+                        .bg(c(BG_CARD))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(text_micro())
+                        .text_color(c(TEXT_MUTED))
+                        .child(format!("第 {} 页", ix + 1))
+                        .into_any_element()
+                };
+
+                div()
+                    .id(SharedString::from(format!("ppt-thumb-{ix}")))
+                    .w_full()
+                    .cursor_pointer()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.goto_slide(ix, cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(thumb_w))
+                            .h(px(thumb_h))
+                            .rounded(px(RADIUS_SM))
+                            .overflow_hidden()
+                            .border_2()
+                            .border_color(if active {
+                                c(ACCENT_BLUE)
+                            } else {
+                                c(BORDER_SUBTLE)
+                            })
+                            .bg(rgba(0xFFFFFFFF))
+                            .child(card_body),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px_0p5()
+                            .text_size(text_micro())
+                            .text_color(if active {
+                                c(ACCENT_BLUE)
+                            } else {
+                                c(TEXT_MUTED)
+                            })
+                            .child(format!("{}", ix + 1))
+                            .when_some(slide, |d, s| {
+                                d.child(
+                                    div()
+                                        .max_w(px(thumb_w - 22.0))
+                                        .truncate()
+                                        .child(s.title.clone()),
+                                )
+                            }),
+                    )
+            }))
+    }
+
+    fn render_stage(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let bounds_slot = self.stage_bounds.clone();
+        let weak_for_resize = cx.entity().downgrade();
+        let (stage_w, stage_h) = self.stage_bounds.get();
+        let aspect = self.aspect_ratio();
+        let (canvas_w, canvas_h) =
+            compute_slide_canvas_size(stage_w, stage_h, aspect, self.zoom_percent);
+
+        let content: AnyElement = match self.mode {
+            PptRenderMode::HighFidelity => {
+                if self.hd_loading {
+                    self.render_status_card(
+                        IconName::LoaderCircle,
+                        "正在使用本机引擎渲染 1:1 高清幻灯片...",
+                        Some("首次转换通常需要 1–3 秒，完成后将自动缓存实现秒开"),
+                        false,
+                        cx,
+                    )
+                } else if let Some(err) = &self.hd_error {
+                    self.render_status_card(
+                        IconName::CircleAlert,
+                        "高保真 1:1 渲染不可用",
+                        Some(err.as_str()),
+                        true,
+                        cx,
+                    )
+                } else if let Some(png_path) = self.hd_slides.get(self.active_slide) {
+                    div()
+                        .w(px(canvas_w))
+                        .h(px(canvas_h))
+                        .flex_shrink_0()
+                        .rounded(px(RADIUS_MD))
+                        .overflow_hidden()
+                        .bg(rgba(0xFFFFFFFF))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .shadow(slide_paper_shadow())
+                        .child(
+                            img(png_path.clone())
+                                .size_full()
+                                .object_fit(ObjectFit::Contain),
+                        )
+                        .into_any_element()
+                } else {
+                    self.render_status_card(
+                        IconName::Presentation,
+                        "未加载到高保真幻灯片",
+                        Some("点击右上角刷新或切换回「快速画布」查看"),
+                        false,
+                        cx,
+                    )
+                }
+            }
+            PptRenderMode::Canvas => {
+                if self.parse_loading {
+                    self.render_status_card(
+                        IconName::LoaderCircle,
+                        "正在解析 PPTX 幻灯片...",
+                        None,
+                        false,
+                        cx,
+                    )
+                } else if let Some(err) = &self.parse_error {
+                    self.render_status_card(
+                        IconName::CircleAlert,
+                        "无法解析该 PPTX 文件",
+                        Some(err.as_str()),
+                        true,
+                        cx,
+                    )
+                } else if let Some(deck) = &self.deck
+                    && let Some(slide) = deck.slides.get(self.active_slide)
+                {
+                    let pt_scale = canvas_w / deck.slide_width_pt.max(1.0);
+                    self.render_canvas_slide(slide, canvas_w, canvas_h, pt_scale, cx)
+                        .into_any_element()
+                } else {
+                    self.render_status_card(
+                        IconName::Presentation,
+                        "演示文稿暂无可预览页面",
+                        None,
+                        false,
+                        cx,
+                    )
+                }
+            }
+        };
+
+        let scrollable = self.zoom_percent.is_some();
+        div()
+            .id("ppt-stage-viewport")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .bg(c(BG_CANVAS))
+            .when(scrollable, |d| d.overflow_scroll())
+            .when(!scrollable, |d| d.overflow_hidden())
+            .child(
+                gpui::canvas(
+                    move |bounds, window, cx| {
+                        let w = f32::from(bounds.size.width);
+                        let h = f32::from(bounds.size.height);
+                        let (prev_w, prev_h) = bounds_slot.get();
+                        if w > 80.0
+                            && h > 80.0
+                            && ((w - prev_w).abs() > 2.0 || (h - prev_h).abs() > 2.0)
+                        {
+                            bounds_slot.set((w, h));
+                            let weak = weak_for_resize.clone();
+                            window.on_next_frame(move |_, cx| {
+                                let _ = weak.update(cx, |_, cx| cx.notify());
+                            });
+                            let _ = cx;
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .min_h_full()
+                    .p_5()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(content),
+            )
+    }
+
+    fn render_status_card(
+        &self,
+        ic: IconName,
+        title: &str,
+        detail: Option<&str>,
+        is_error: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let can_canvas = self.format == PptFormat::Pptx && self.mode == PptRenderMode::HighFidelity;
+        let open_path = self.clean_host_path();
+
+        div()
+            .max_w(px(460.0))
+            .p_5()
+            .rounded_xl()
+            .bg(c(BG_PANEL))
+            .border_1()
+            .border_color(if is_error {
+                c(ACCENT_RED)
+            } else {
+                c(BORDER_SUBTLE)
+            })
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2p5()
+            .child(icon(ic, 24.0).text_color(if is_error {
+                c(ACCENT_RED)
+            } else {
+                c(ACCENT_BLUE)
+            }))
+            .child(
+                div()
+                    .text_size(text_ui())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(TEXT_PRIMARY))
+                    .child(title.to_owned()),
+            )
+            .when_some(detail, |d, msg| {
+                d.child(
+                    div()
+                        .text_size(text_caption())
+                        .text_color(c(TEXT_MUTED))
+                        .text_align(TextAlign::Center)
+                        .child(msg.to_owned()),
+                )
+            })
+            .when(is_error, |d| {
+                d.child(
+                    div()
+                        .pt_1()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .when(can_canvas, |row| {
+                            row.child(
+                                div()
+                                    .id("ppt-fallback-canvas-btn")
+                                    .h(px(28.0))
+                                    .px_3()
+                                    .rounded(px(RADIUS_SM))
+                                    .bg(c(ACCENT_BLUE_BG))
+                                    .border_1()
+                                    .border_color(c(ACCENT_BLUE))
+                                    .cursor_pointer()
+                                    .hover(|s| s.opacity(0.9))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(text_caption())
+                                    .text_color(c(ACCENT_BLUE))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_mode(PptRenderMode::Canvas, cx);
+                                    }))
+                                    .child("切回快速画布"),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("ppt-fallback-external-btn")
+                                .h(px(28.0))
+                                .px_3()
+                                .rounded(px(RADIUS_SM))
+                                .bg(c(BG_CARD))
+                                .border_1()
+                                .border_color(c(BORDER_STRONG))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c(BG_HOVER)))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_size(text_caption())
+                                .text_color(c(TEXT_PRIMARY))
+                                .on_click(move |_, _, cx| {
+                                    cx.open_with_system(&open_path);
+                                })
+                                .child(
+                                    icon(IconName::ExternalLink, 12.0)
+                                        .text_color(c(TEXT_SECONDARY)),
+                                )
+                                .child("使用系统默认程序打开"),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_canvas_slide(
+        &self,
+        slide: &PptSlide,
+        canvas_w: f32,
+        canvas_h: f32,
+        pt_scale: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mut root = div()
+            .relative()
+            .w(px(canvas_w))
+            .h(px(canvas_h))
+            .flex_shrink_0()
+            .rounded(px(RADIUS_MD))
+            .overflow_hidden()
+            .border_1()
+            .border_color(c(BORDER_SUBTLE))
+            .shadow(slide_paper_shadow());
+
+        match &slide.background {
+            PptBackground::Solid(col) => {
+                root = root.bg(rgba(col.to_u32_rgba()));
+            }
+            PptBackground::Image(bg_path) => {
+                root = root.bg(rgba(0xFFFFFFFF)).child(
+                    img(bg_path.clone())
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                );
+            }
+        }
+
+        for (el_ix, element) in slide.elements.iter().enumerate() {
+            root = root.child(self.render_slide_element(
+                el_ix, element, canvas_w, canvas_h, pt_scale, cx,
+            ));
+        }
+        root
+    }
+
+    fn render_slide_element(
+        &self,
+        el_ix: usize,
+        element: &PptElement,
+        canvas_w: f32,
+        canvas_h: f32,
+        pt_scale: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match element {
+            PptElement::Shape {
+                rect,
+                kind,
+                fill,
+                stroke,
+                stroke_pt,
+                paragraphs,
+            } => {
+                let (left, top, w, h) = rect_to_px(*rect, canvas_w, canvas_h);
+                if matches!(kind, PptShapeKind::Line) {
+                    let line_color = stroke.or(*fill).unwrap_or(PptColor::MUTED_TEXT);
+                    let thickness = (stroke_pt * pt_scale).clamp(1.0, 6.0);
+                    return div()
+                        .absolute()
+                        .left(px(left))
+                        .top(px(top))
+                        .w(px(w.max(thickness)))
+                        .h(px(h.max(thickness)))
+                        .bg(rgba(line_color.to_u32_rgba()))
+                        .into_any_element();
+                }
+
+                let mut box_el = div()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(w))
+                    .h(px(h))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .justify_start();
+
+                if let Some(col) = fill {
+                    box_el = box_el.bg(rgba(col.to_u32_rgba()));
+                }
+                if let Some(sc) = stroke {
+                    box_el = box_el
+                        .border(px((stroke_pt * pt_scale).clamp(1.0, 4.0)))
+                        .border_color(rgba(sc.to_u32_rgba()));
+                }
+                match kind {
+                    PptShapeKind::RoundRect => {
+                        box_el = box_el.rounded(px((w.min(h) * 0.12).clamp(4.0, 16.0)));
+                    }
+                    PptShapeKind::Ellipse => {
+                        box_el = box_el.rounded_full();
+                    }
+                    PptShapeKind::Rect | PptShapeKind::Line => {}
+                }
+
+                if !paragraphs.is_empty() {
+                    let pad = (6.0 * pt_scale).clamp(3.0, 12.0);
+                    box_el = box_el
+                        .p(px(pad))
+                        .gap(px((4.0 * pt_scale).clamp(2.0, 8.0)))
+                        .children(
+                            paragraphs
+                                .iter()
+                                .map(|p| render_ppt_paragraph(p, pt_scale)),
+                        );
+                }
+                box_el.into_any_element()
+            }
+            PptElement::Image { rect, path } => {
+                let (left, top, w, h) = rect_to_px(*rect, canvas_w, canvas_h);
+                div()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(w))
+                    .h(px(h))
+                    .overflow_hidden()
+                    .child(img(path.clone()).size_full().object_fit(ObjectFit::Contain))
+                    .into_any_element()
+            }
+            PptElement::Table {
+                rect,
+                col_weights,
+                rows,
+            } => {
+                let (left, top, w, h) = rect_to_px(*rect, canvas_w, canvas_h);
+                render_ppt_table(left, top, w, h, col_weights, rows, pt_scale).into_any_element()
+            }
+            PptElement::ChartPlaceholder {
+                rect,
+                title,
+                series_summary,
+            } => {
+                let (left, top, w, h) = rect_to_px(*rect, canvas_w, canvas_h);
+                div()
+                    .id(SharedString::from(format!("ppt-chart-ph-{el_ix}")))
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(w))
+                    .h(px(h))
+                    .rounded(px(RADIUS_MD))
+                    .bg(rgba(0xF1F5F9EB))
+                    .border_1()
+                    .border_color(rgba(0x94A3B888))
+                    .p_3()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_1p5()
+                    .child(icon(IconName::ChartBar, 18.0).text_color(rgba(0x2563EBFF)))
+                    .child(
+                        div()
+                            .text_size(px((13.0 * pt_scale).clamp(11.0, 16.0)))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgba(0x1E293BFF))
+                            .child(title.clone()),
+                    )
+                    .when(!series_summary.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .justify_center()
+                                .gap_1()
+                                .children(series_summary.iter().map(|s| {
+                                    div()
+                                        .px_1p5()
+                                        .py(px(1.0))
+                                        .rounded_sm()
+                                        .bg(rgba(0xE2E8F0FF))
+                                        .text_size(px((10.5 * pt_scale).clamp(9.5, 13.0)))
+                                        .text_color(rgba(0x475569FF))
+                                        .child(s.clone())
+                                })),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("ppt-chart-hd-btn-{el_ix}")))
+                            .mt_1()
+                            .px_2()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(rgba(0x2563EB1A))
+                            .border_1()
+                            .border_color(rgba(0x2563EB66))
+                            .cursor_pointer()
+                            .text_size(px((10.5 * pt_scale).clamp(10.0, 13.0)))
+                            .text_color(rgba(0x1D4ED8FF))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_mode(PptRenderMode::HighFidelity, cx);
+                            }))
+                            .child("切换高保真 1:1 查看图表"),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn render_notes_drawer(&self) -> impl IntoElement {
+        let notes_text = self.active_notes().map(ToOwned::to_owned);
+        div()
+            .h(px(NOTES_DRAWER_HEIGHT))
+            .w_full()
+            .flex_shrink_0()
+            .bg(c(BG_PANEL))
+            .border_t_1()
+            .border_color(c(BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(28.0))
+                    .px_3()
+                    .flex_shrink_0()
+                    .border_b_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_size(text_micro())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(TEXT_SECONDARY))
+                    .child(icon(IconName::StickyNote, 11.5).text_color(c(ACCENT_AMBER)))
+                    .child(format!("第 {} 页 · 演讲者备注", self.active_slide + 1)),
+            )
+            .child(
+                div()
+                    .id("ppt-notes-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_3()
+                    .py_2()
+                    .text_size(text_caption())
+                    .text_color(if notes_text.is_some() {
+                        c(TEXT_PRIMARY)
+                    } else {
+                        c(TEXT_MUTED)
+                    })
+                    .child(notes_text.unwrap_or_else(|| "本页无演讲者备注".to_owned())),
+            )
+    }
+}
+
+impl Render for PptViewerView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("aio-ppt-viewer")
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .bg(c(BG_CANVAS))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(self.render_toolbar(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .flex()
+                    .overflow_hidden()
+                    .when(self.show_thumbnails && self.slide_count() > 0, |d| {
+                        d.child(self.render_thumbnail_rail(cx))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .child(self.render_stage(cx))
+                            .when(self.show_notes && self.format == PptFormat::Pptx, |col| {
+                                col.child(self.render_notes_drawer())
+                            }),
+                    ),
+            )
+    }
+}
+
+fn render_ppt_paragraph(para: &PptParagraph, pt_scale: f32) -> impl IntoElement {
+    let text_align = match para.align {
+        PptAlign::Left => TextAlign::Left,
+        PptAlign::Center => TextAlign::Center,
+        PptAlign::Right => TextAlign::Right,
+    };
+    let indent = (para.level as f32) * 14.0 * pt_scale;
+    // Choose dominant run style for paragraph block so CJK & Latin wrap naturally without
+    // per-run flex fragmentation.
+    let first_run = para.runs.first();
+    let max_font_pt = para
+        .runs
+        .iter()
+        .map(|r| r.font_size_pt)
+        .fold(14.0_f32, f32::max);
+    let font_px = (max_font_pt * pt_scale).clamp(9.0, 72.0);
+    let bold = first_run.is_some_and(|r| r.bold);
+    let italic = first_run.is_some_and(|r| r.italic);
+    let color = first_run
+        .and_then(|r| r.color)
+        .unwrap_or(PptColor::DARK_TEXT);
+
+    let mut content = String::new();
+    if let Some(bullet) = &para.bullet {
+        content.push_str(bullet);
+    }
+    for run in &para.runs {
+        content.push_str(&run.text);
+    }
+
+    let mut el = div()
+        .w_full()
+        .pl(px(indent))
+        .text_size(px(font_px))
+        .line_height(px(font_px * 1.32))
+        .text_align(text_align)
+        .text_color(rgba(color.to_u32_rgba()));
+    if bold {
+        el = el.font_weight(FontWeight::BOLD);
+    }
+    if italic {
+        el = el.italic();
+    }
+    el.child(content)
+}
+
+fn render_ppt_table(
+    left: f32,
+    top: f32,
+    w: f32,
+    h: f32,
+    col_weights: &[f32],
+    rows: &[PptTableRow],
+    pt_scale: f32,
+) -> impl IntoElement {
+    let total_weight: f32 = col_weights.iter().copied().sum();
+    let row_count = rows.len().max(1);
+    let min_row_h = (h / row_count as f32).max(20.0);
+
+    div()
+        .absolute()
+        .left(px(left))
+        .top(px(top))
+        .w(px(w))
+        .min_h(px(h))
+        .rounded(px(3.0))
+        .overflow_hidden()
+        .border_1()
+        .border_color(rgba(0xCBD5E1FF))
+        .flex()
+        .flex_col()
+        .children(rows.iter().enumerate().map(|(r_ix, row)| {
+            let mut col_cursor = 0usize;
+            div()
+                .w_full()
+                .min_h(px(min_row_h))
+                .when(r_ix > 0, |r| r.border_t_1().border_color(rgba(0xCBD5E1FF)))
+                .flex()
+                .children(row.cells.iter().enumerate().map(|(c_ix, cell)| {
+                    let span = cell.grid_span.max(1);
+                    let cell_w = if total_weight > 0.0 && col_cursor < col_weights.len() {
+                        let end = (col_cursor + span).min(col_weights.len());
+                        let sum: f32 = col_weights[col_cursor..end].iter().copied().sum();
+                        Some(w * (sum / total_weight))
+                    } else {
+                        None
+                    };
+                    col_cursor += span;
+
+                    let default_bg = if r_ix == 0 {
+                        PptColor::rgb(0xE2, 0xE8, 0xF0)
+                    } else if r_ix % 2 == 1 {
+                        PptColor::WHITE
+                    } else {
+                        PptColor::rgb(0xF8, 0xFA, 0xFC)
+                    };
+                    let bg = cell.fill.unwrap_or(default_bg);
+
+                    let mut cell_div = div()
+                        .min_w_0()
+                        .p(px((5.0 * pt_scale).clamp(3.0, 8.0)))
+                        .bg(rgba(bg.to_u32_rgba()))
+                        .when(c_ix > 0, |d| d.border_l_1().border_color(rgba(0xCBD5E1FF)))
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .gap_0p5()
+                        .overflow_hidden();
+
+                    cell_div = match cell_w {
+                        Some(cw) => cell_div.w(px(cw)).flex_shrink_0(),
+                        None => cell_div.flex_1(),
+                    };
+
+                    cell_div.children(
+                        cell.paragraphs
+                            .iter()
+                            .map(|p| render_ppt_paragraph(p, pt_scale)),
+                    )
+                }))
+        }))
+}
+
+fn rect_to_px(rect: PptRect, canvas_w: f32, canvas_h: f32) -> (f32, f32, f32, f32) {
+    (
+        rect.x * canvas_w,
+        rect.y * canvas_h,
+        (rect.w * canvas_w).max(2.0),
+        (rect.h * canvas_h).max(2.0),
+    )
+}
+
+/// Computes `(canvas_w, canvas_h)` inside the stage viewport for either Fit (`None`) or
+/// explicit zoom percentage (`Some(pct)`).
+pub(crate) fn compute_slide_canvas_size(
+    stage_w: f32,
+    stage_h: f32,
+    aspect_ratio: f32,
+    zoom_percent: Option<u16>,
+) -> (f32, f32) {
+    let aspect = aspect_ratio.clamp(0.5, 3.0);
+    if let Some(pct) = zoom_percent {
+        let scale = f32::from(pct.clamp(MIN_ZOOM_PERCENT, MAX_ZOOM_PERCENT)) / 100.0;
+        let w = 960.0 * scale;
+        return (w, w / aspect);
+    }
+    let avail_w = (stage_w - 40.0).max(280.0);
+    let avail_h = (stage_h - 40.0).max(180.0);
+    let by_w_h = avail_w / aspect;
+    if by_w_h <= avail_h {
+        (avail_w, by_w_h)
+    } else {
+        (avail_h * aspect, avail_h)
+    }
+}
+
+fn toolbar_icon_btn(
+    id: &'static str,
+    ic: IconName,
+    active: bool,
+    disabled: bool,
+    tooltip_text: &'static str,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .w(px(26.0))
+        .h(px(26.0))
+        .rounded(px(RADIUS_SM))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(active, |d| {
+            d.bg(c(BG_ACTIVE)).border_1().border_color(c(BORDER_STRONG))
+        })
+        .when(!active && !disabled, |d| d.hover(|s| s.bg(c(BG_HOVER))))
+        .when(disabled, |d| d.opacity(0.4))
+        .when(!disabled, |d| d.cursor_pointer())
+        .tooltip(tip(tooltip_text))
+        .child(icon(ic, 13.5).text_color(if active {
+            c(TEXT_PRIMARY)
+        } else {
+            c(TEXT_SECONDARY)
+        }))
+}
+
+fn mode_segment_btn(
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+    tooltip_text: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    let tip_text = tooltip_text.into();
+    div()
+        .id(id)
+        .h(px(20.0))
+        .px_2()
+        .rounded(px(RADIUS_SM - 2.0))
+        .cursor_pointer()
+        .when(active, |d| d.bg(c(BG_ACTIVE)).text_color(c(TEXT_PRIMARY)))
+        .when(!active, |d| {
+            d.text_color(c(TEXT_MUTED))
+                .hover(|s| s.text_color(c(TEXT_PRIMARY)))
+        })
+        .tooltip(move |window, cx| {
+            gpui_component::tooltip::Tooltip::new(tip_text.clone()).build(window, cx)
+        })
+        .flex()
+        .items_center()
+        .text_size(text_micro())
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::NORMAL
+        })
+        .child(label)
+}
+
+fn slide_paper_shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: hsla(0.0, 0.0, 0.0, 0.24),
+        offset: point(px(0.0), px(8.0)),
+        blur_radius: px(24.0),
+        spread_radius: px(0.0),
+        inset: false,
+    }]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_slide_canvas_size;
+
+    #[test]
+    fn fit_canvas_respects_both_width_and_height_constraints() {
+        // Wide stage -> constrained by height
+        let (w, h) = compute_slide_canvas_size(1400.0, 540.0, 16.0 / 9.0, None);
+        assert!((h - 500.0).abs() < 0.5);
+        assert!((w - 500.0 * 16.0 / 9.0).abs() < 1.0);
+
+        // Tall narrow stage -> constrained by width
+        let (w2, h2) = compute_slide_canvas_size(640.0, 900.0, 16.0 / 9.0, None);
+        assert!((w2 - 600.0).abs() < 0.5);
+        assert!((h2 - 600.0 * 9.0 / 16.0).abs() < 1.0);
+
+        // Explicit zoom scales 960px base cleanly
+        let (w3, h3) = compute_slide_canvas_size(640.0, 500.0, 16.0 / 9.0, Some(150));
+        assert!((w3 - 1440.0).abs() < 0.5);
+        assert!((h3 - 810.0).abs() < 0.5);
+    }
+}

@@ -90,6 +90,15 @@ pub(super) fn reveal_path_in_file_manager(path: &Path, cx: &mut App) -> bool {
     true
 }
 
+/// Opens a real on-disk file in the OS default application (e.g. PowerPoint / Keynote / WPS).
+pub(super) fn open_path_with_system_app(path: &Path, cx: &mut App) -> bool {
+    let Some(clean) = normalize_host_fs_path(path) else {
+        return false;
+    };
+    cx.open_with_system(&clean);
+    true
+}
+
 /// Drag state & in-window preview chip for dragging workspace files/folders out to external apps
 /// (e.g. DingTalk, WeChat, Finder, Desktop) via GPUI's `external_drag_payload`.
 #[derive(Clone)]
@@ -228,6 +237,7 @@ pub(super) fn build_tree_row_context_menu(
     let p_split = path.clone();
     let p_quote = path.clone();
     let p_reveal = path.clone();
+    let p_open_sys = path.clone();
     let p_copy = path;
     let can_reveal = normalize_host_fs_path(&p_reveal).is_some();
 
@@ -290,7 +300,7 @@ pub(super) fn build_tree_row_context_menu(
         .separator()
     };
 
-    let menu = menu.item(
+    let mut menu = menu.item(
         PopupMenuItem::new(reveal_in_file_manager_label())
             .icon(IconName::FolderOpen)
             .disabled(!can_reveal)
@@ -298,6 +308,16 @@ pub(super) fn build_tree_row_context_menu(
                 reveal_path_in_file_manager(&p_reveal, cx);
             }),
     );
+    if !is_dir {
+        menu = menu.item(
+            PopupMenuItem::new("使用系统默认程序打开")
+                .icon(IconName::ExternalLink)
+                .disabled(!can_reveal)
+                .on_click(move |_, _, cx| {
+                    open_path_with_system_app(&p_open_sys, cx);
+                }),
+        );
+    }
 
     append_copy_path_submenu(menu, p_copy, is_dir, v_copy, window, cx)
         .separator()
@@ -331,6 +351,7 @@ pub(super) fn build_tab_context_menu(
     let p_left = path.clone();
     let p_right = path.clone();
     let p_reveal = path.clone();
+    let p_open_sys = path.clone();
     let p_copy = path.clone();
     let p_quote = path.clone();
     let can_reveal = normalize_host_fs_path(&p_reveal).is_some();
@@ -421,6 +442,14 @@ pub(super) fn build_tab_context_menu(
                 .disabled(!can_reveal)
                 .on_click(move |_, _, cx| {
                     reveal_path_in_file_manager(&p_reveal, cx);
+                }),
+        )
+        .item(
+            PopupMenuItem::new("使用系统默认程序打开")
+                .icon(IconName::ExternalLink)
+                .disabled(!can_reveal)
+                .on_click(move |_, _, cx| {
+                    open_path_with_system_app(&p_open_sys, cx);
                 }),
         );
 

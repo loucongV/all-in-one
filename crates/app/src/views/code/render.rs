@@ -1536,6 +1536,17 @@ impl CodeWorkbenchView {
             })
         })
         .when_some(active_path, |d, path| {
+            if let Some(viewer) = self.ppt_viewers.get(&path) {
+                return d.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .w_full()
+                        .overflow_hidden()
+                        .child(viewer.clone()),
+                );
+            }
             let content_el = self.buffers.get(&path).map(|buf| {
                 let is_md = is_markdown_path(&path);
                         let md_mode = if is_md {

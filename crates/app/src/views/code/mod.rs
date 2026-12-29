@@ -315,6 +315,7 @@ pub struct CodeWorkbenchView {
     tree_rebuild_seq: u64,
 
     pub(super) buffers: HashMap<PathBuf, OpenBuffer>,
+    pub(super) ppt_viewers: HashMap<PathBuf, Entity<crate::views::ppt_viewer::PptViewerView>>,
     pub(super) soft_wrap: bool,
     pub(super) markdown_modes: HashMap<PathBuf, MarkdownViewMode>,
     pub(super) markdown_cache: crate::views::markdown::MarkdownTextViewCache,
@@ -574,6 +575,7 @@ impl CodeWorkbenchView {
             tree_scroll: UniformListScrollHandle::new(),
             tree_rebuild_seq: 0,
             buffers: HashMap::new(),
+            ppt_viewers: HashMap::new(),
             soft_wrap: true,
             markdown_modes: HashMap::new(),
             markdown_cache: crate::views::markdown::MarkdownTextViewCache::default(),
@@ -1132,6 +1134,7 @@ impl CodeWorkbenchView {
         cx: &mut Context<Self>,
     ) {
         self.buffers.clear();
+        self.ppt_viewers.clear();
         self.primary_pane.clear();
         self.split_pane.clear();
         self.active_pane = EditorPane::Primary;
@@ -1193,9 +1196,16 @@ impl CodeWorkbenchView {
         for raw in files {
             let path = PathBuf::from(raw);
             if path.is_file() {
-                let _ = self.ensure_buffer(&path, cursors.get(raw).cloned(), window, cx);
-                if self.buffers.contains_key(&path) && !self.pane(pane).contains(&path) {
-                    self.pane_mut(pane).tabs.push(path);
+                if aio_code::is_ppt_path(&path) {
+                    self.ensure_ppt_viewer(&path, cx);
+                    if self.ppt_viewers.contains_key(&path) && !self.pane(pane).contains(&path) {
+                        self.pane_mut(pane).tabs.push(path);
+                    }
+                } else {
+                    let _ = self.ensure_buffer(&path, cursors.get(raw).cloned(), window, cx);
+                    if self.buffers.contains_key(&path) && !self.pane(pane).contains(&path) {
+                        self.pane_mut(pane).tabs.push(path);
+                    }
                 }
             }
         }

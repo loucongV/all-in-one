@@ -175,6 +175,9 @@ pub(super) fn render_file_icon(name: &str, is_dotfile: bool) -> gpui::AnyElement
         "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" => icon(IconName::Image, 13.0)
             .text_color(c(TREE_FILE_IMAGE))
             .into_any_element(),
+        "pptx" | "ppt" | "ppsx" | "pps" => icon(IconName::Presentation, 13.0)
+            .text_color(c(ACCENT_AMBER))
+            .into_any_element(),
         "md" => icon(IconName::FileText, 13.0)
             .text_color(c(TREE_FILE_PYTHON))
             .into_any_element(),
@@ -210,6 +213,7 @@ fn file_icon_and_color(name: &str, is_dotfile: bool) -> (IconName, u32) {
         "py" => (IconName::FileCode, TREE_FILE_PYTHON),
         "yml" | "yaml" | "json" | "toml" | "properties" => (IconName::FileCode, TREE_FILE_DATA),
         "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" => (IconName::Image, TREE_FILE_IMAGE),
+        "pptx" | "ppt" | "ppsx" | "pps" => (IconName::Presentation, ACCENT_AMBER),
         "md" | "txt" | "sql" | "sh" => (IconName::FileText, TREE_FILE_TEXT),
         _ if is_dotfile => (IconName::FileText, TEXT_MUTED),
         _ => (IconName::FileText, TREE_FILE_TEXT),
