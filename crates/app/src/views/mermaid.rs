@@ -7,14 +7,16 @@ use std::collections::{HashMap, VecDeque};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::Hasher as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use aio_workbench::UiThemeMode;
 use gpui::{
-    AnyElement, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, ObjectFit,
-    ParentElement, RenderImage, SharedString, StatefulInteractiveElement, Styled, StyledImage as _,
-    SvgRenderer, div, prelude::FluentBuilder as _, px,
+    AnyElement, ClipboardItem, Context, CursorStyle, DispatchPhase, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
+    ParentElement, RenderImage, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage as _, SvgRenderer, div, prelude::FluentBuilder as _, px,
 };
 use mermaid_rs_renderer::{
     DiagramKind, LayoutConfig, Theme as MermaidTheme, compute_layout, measure_svg_dimensions,
@@ -34,7 +36,15 @@ const MAX_TEXTURE_EDGE_PX: f32 = 4096.0;
 /// (`SMOOTH_SVG_SCALE_FACTOR`). Accounting for it avoids 4x (16x area) double-rasterization.
 const GPUI_SVG_INTERNAL_SCALE: f32 = 2.0;
 const FIT_MAX_HEIGHT_PX: f32 = 640.0;
-const ZOOM_STEPS: &[f32] = &[0.75, 1.0, 1.25, 1.5, 2.0];
+const ZOOMED_MAX_VIEWPORT_H_PX: f32 = 640.0;
+const MIN_VIEWPORT_H_PX: f32 = 120.0;
+const DEFAULT_VIEWPORT_W_PX: f32 = 760.0;
+const CANVAS_PAD_X_PX: f32 = 16.0;
+const CANVAS_PAD_Y_PX: f32 = 14.0;
+const DRAG_THRESHOLD_PX: f32 = 4.0;
+const MIN_ZOOM_SCALE: f32 = 0.5;
+const MAX_ZOOM_SCALE: f32 = 3.0;
+const ZOOM_STEPS: &[f32] = &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0];
 
 const AIO_MERMAID_FONT_FAMILY: &str = "Inter, \"Segoe UI\", \"Microsoft YaHei\", \"PingFang SC\", \"Noto Sans CJK SC\", \"WenQuanYi Micro Hei\", \"DejaVu Sans\", sans-serif";
 
@@ -68,12 +78,57 @@ struct RenderCacheKey {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
+struct MermaidDragState {
+    start_mouse_x: f32,
+    start_mouse_y: f32,
+    start_scroll_x: f32,
+    start_scroll_y: f32,
+    click_local_x: f32,
+    click_local_y: f32,
+    started_in_fit: bool,
+    moved: bool,
+    click_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
 struct MermaidViewState {
     show_source: bool,
     /// `None` = Fit container width (never upscaling small diagrams past 100%).
-    /// `Some(scale)` = Explicit scrollable scale relative to natural SVG dimensions.
+    /// `Some(scale)` = Explicit interactive zoom scale relative to natural SVG dimensions.
     zoom: Option<f32>,
+    /// Current 2D pan/scroll offset inside the zoomed viewport (`>= 0.0`).
+    scroll_x: f32,
+    scroll_y: f32,
+    /// Last measured canvas bounds in window coordinates (updated by `gpui::canvas` prepaint).
+    viewport_origin_x: f32,
+    viewport_origin_y: f32,
+    viewport_width: f32,
+    /// Active left-button press/drag session on the canvas.
+    drag: Option<MermaidDragState>,
     copied_until: Option<Instant>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MermaidCanvasLayout {
+    viewport_w: f32,
+    viewport_h: f32,
+    fit_scale: f32,
+    display_w: f32,
+    display_h: f32,
+    content_w: f32,
+    content_h: f32,
+    max_scroll_x: f32,
+    max_scroll_y: f32,
+    scroll_x: f32,
+    scroll_y: f32,
+    img_left: f32,
+    img_top: f32,
+}
+
+impl MermaidCanvasLayout {
+    fn can_pan(&self) -> bool {
+        self.max_scroll_x > 0.5 || self.max_scroll_y > 0.5
+    }
 }
 
 #[derive(Default)]
@@ -117,6 +172,19 @@ static RENDER_CACHE: LazyLock<Mutex<BoundedMermaidCache>> =
 
 static VIEW_STATES: LazyLock<Mutex<HashMap<u64, MermaidViewState>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Fast-path guard for window-level drag listeners (`0` = no active Mermaid drag).
+static ACTIVE_DRAG_KEY: AtomicU64 = AtomicU64::new(0);
+
+fn normalize_state_key(raw: u64) -> u64 {
+    if raw == 0 { 1 } else { raw }
+}
+
+fn clear_active_drag_key(state_key: u64) {
+    ACTIVE_DRAG_KEY
+        .compare_exchange(state_key, 0, Ordering::Relaxed, Ordering::Relaxed)
+        .ok();
+}
 
 fn hash_value<T: std::hash::Hash>(val: &T) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -302,29 +370,350 @@ fn read_view_state(state_key: u64) -> MermaidViewState {
 fn update_view_state(state_key: u64, f: impl FnOnce(&mut MermaidViewState)) {
     if let Ok(mut map) = VIEW_STATES.lock() {
         if map.len() >= MAX_VIEW_STATE_ENTRIES && !map.contains_key(&state_key) {
-            map.clear();
+            let active_drag = ACTIVE_DRAG_KEY.load(Ordering::Relaxed);
+            map.retain(|&k, _| k == active_drag);
         }
         let entry = map.entry(state_key).or_default();
         f(entry);
     }
 }
 
-fn step_zoom(current: Option<f32>, direction: i8) -> Option<f32> {
-    let cur = current.unwrap_or(1.0);
+fn effective_viewport_width(recorded_w: f32) -> f32 {
+    if recorded_w.is_finite() && recorded_w >= 80.0 {
+        recorded_w
+    } else {
+        DEFAULT_VIEWPORT_W_PX
+    }
+}
+
+fn compute_canvas_layout(
+    viewport_w: f32,
+    natural_w: f32,
+    natural_h: f32,
+    zoom: Option<f32>,
+    scroll_x: f32,
+    scroll_y: f32,
+) -> MermaidCanvasLayout {
+    let vw = effective_viewport_width(viewport_w);
+    let nw = natural_w.max(1.0);
+    let nh = natural_h.max(1.0);
+    let avail_w = (vw - 2.0 * CANVAS_PAD_X_PX).max(120.0);
+    let fit_scale = (avail_w / nw).min(FIT_MAX_HEIGHT_PX / nh).min(1.0);
+
+    let (display_w, display_h, viewport_h) = match zoom {
+        Some(scale) => {
+            let clamped = scale.clamp(MIN_ZOOM_SCALE, MAX_ZOOM_SCALE);
+            let dw = (nw * clamped).round().max(1.0);
+            let dh = (nh * clamped).round().max(1.0);
+            let vh =
+                (dh + 2.0 * CANVAS_PAD_Y_PX).clamp(MIN_VIEWPORT_H_PX, ZOOMED_MAX_VIEWPORT_H_PX);
+            (dw, dh, vh)
+        }
+        None => {
+            let dw = (nw * fit_scale).round().max(1.0);
+            let dh = (nh * fit_scale).round().max(1.0);
+            let vh = (dh + 2.0 * CANVAS_PAD_Y_PX).max(MIN_VIEWPORT_H_PX);
+            (dw, dh, vh)
+        }
+    };
+
+    let content_w = display_w + 2.0 * CANVAS_PAD_X_PX;
+    let content_h = display_h + 2.0 * CANVAS_PAD_Y_PX;
+    let max_scroll_x = if zoom.is_some() {
+        (content_w - vw).max(0.0)
+    } else {
+        0.0
+    };
+    let max_scroll_y = if zoom.is_some() {
+        (content_h - viewport_h).max(0.0)
+    } else {
+        0.0
+    };
+
+    let clamped_sx = if max_scroll_x > 0.5 {
+        scroll_x.clamp(0.0, max_scroll_x)
+    } else {
+        0.0
+    };
+    let clamped_sy = if max_scroll_y > 0.5 {
+        scroll_y.clamp(0.0, max_scroll_y)
+    } else {
+        0.0
+    };
+
+    let img_left = if max_scroll_x > 0.5 {
+        CANVAS_PAD_X_PX - clamped_sx
+    } else {
+        ((vw - display_w) * 0.5).max(CANVAS_PAD_X_PX)
+    };
+    let img_top = if max_scroll_y > 0.5 {
+        CANVAS_PAD_Y_PX - clamped_sy
+    } else {
+        ((viewport_h - display_h) * 0.5).max(CANVAS_PAD_Y_PX)
+    };
+
+    MermaidCanvasLayout {
+        viewport_w: vw,
+        viewport_h,
+        fit_scale,
+        display_w,
+        display_h,
+        content_w,
+        content_h,
+        max_scroll_x,
+        max_scroll_y,
+        scroll_x: clamped_sx,
+        scroll_y: clamped_sy,
+        img_left,
+        img_top,
+    }
+}
+
+fn default_click_zoom_from_fit(fit_scale: f32) -> f32 {
+    if fit_scale < 0.98 { 1.0 } else { 1.5 }
+}
+
+fn step_zoom(current: Option<f32>, fit_scale: f32, direction: i8) -> Option<f32> {
+    let cur = current.unwrap_or(fit_scale);
     if direction > 0 {
         let next = ZOOM_STEPS
             .iter()
             .copied()
-            .find(|&z| z > cur + 0.01)
+            .find(|&z| z > cur + 0.02)
             .unwrap_or(*ZOOM_STEPS.last().unwrap());
         Some(next)
     } else {
-        ZOOM_STEPS
-            .iter()
-            .rev()
-            .copied()
-            .find(|&z| z < cur - 0.01)
+        let prev = ZOOM_STEPS.iter().rev().copied().find(|&z| z < cur - 0.02);
+        match prev {
+            Some(z) if fit_scale < 0.98 && z <= fit_scale + 0.02 => None,
+            other => other,
+        }
     }
+}
+
+fn compute_wheel_zoom(current: Option<f32>, fit_scale: f32, delta_y: f32) -> Option<f32> {
+    let cur = current.unwrap_or(fit_scale);
+    let notches = (delta_y / 108.0).clamp(-1.5, 1.5);
+    let next = (cur * 1.2_f32.powf(notches)).clamp(MIN_ZOOM_SCALE, MAX_ZOOM_SCALE);
+    if delta_y < 0.0 && fit_scale < 0.98 && next <= fit_scale + 0.02 {
+        None
+    } else {
+        Some(next)
+    }
+}
+
+/// Switches `st.zoom` to `next_zoom`, keeping the diagram point under `anchor_local`
+/// (or viewport center if `None`) visually anchored across the scale change.
+fn apply_anchored_zoom(
+    st: &mut MermaidViewState,
+    natural_w: f32,
+    natural_h: f32,
+    next_zoom: Option<f32>,
+    anchor_local: Option<(f32, f32)>,
+) {
+    let old = compute_canvas_layout(
+        st.viewport_width,
+        natural_w,
+        natural_h,
+        st.zoom,
+        st.scroll_x,
+        st.scroll_y,
+    );
+    let Some(target_scale) = next_zoom else {
+        st.zoom = None;
+        st.scroll_x = 0.0;
+        st.scroll_y = 0.0;
+        return;
+    };
+
+    let (ax, ay) = anchor_local.unwrap_or((old.viewport_w * 0.5, old.viewport_h * 0.5));
+    let ax = ax.clamp(0.0, old.viewport_w);
+    let ay = ay.clamp(0.0, old.viewport_h);
+
+    let u = ((ax - old.img_left) / old.display_w.max(1.0)).clamp(0.0, 1.0);
+    let v = ((ay - old.img_top) / old.display_h.max(1.0)).clamp(0.0, 1.0);
+
+    let next_clamped = target_scale.clamp(MIN_ZOOM_SCALE, MAX_ZOOM_SCALE);
+    let new_layout =
+        compute_canvas_layout(st.viewport_width, natural_w, natural_h, Some(next_clamped), 0.0, 0.0);
+
+    let next_sx = if new_layout.max_scroll_x > 0.5 {
+        (CANVAS_PAD_X_PX + u * new_layout.display_w - ax).clamp(0.0, new_layout.max_scroll_x)
+    } else {
+        0.0
+    };
+    let ay_scaled = ay * (new_layout.viewport_h / old.viewport_h.max(1.0));
+    let next_sy = if new_layout.max_scroll_y > 0.5 {
+        (CANVAS_PAD_Y_PX + v * new_layout.display_h - ay_scaled).clamp(0.0, new_layout.max_scroll_y)
+    } else {
+        0.0
+    };
+
+    st.zoom = Some(next_clamped);
+    st.scroll_x = next_sx;
+    st.scroll_y = next_sy;
+}
+
+fn step_view_zoom(state_key: u64, natural_w: f32, natural_h: f32, direction: i8) {
+    update_view_state(state_key, |st| {
+        let layout = compute_canvas_layout(
+            st.viewport_width,
+            natural_w,
+            natural_h,
+            st.zoom,
+            st.scroll_x,
+            st.scroll_y,
+        );
+        let next = step_zoom(st.zoom, layout.fit_scale, direction);
+        apply_anchored_zoom(st, natural_w, natural_h, next, None);
+    });
+}
+
+fn begin_canvas_drag(
+    st: &mut MermaidViewState,
+    mouse_x: f32,
+    mouse_y: f32,
+    click_count: usize,
+    natural_w: f32,
+    natural_h: f32,
+) {
+    let layout = compute_canvas_layout(
+        st.viewport_width,
+        natural_w,
+        natural_h,
+        st.zoom,
+        st.scroll_x,
+        st.scroll_y,
+    );
+    st.scroll_x = layout.scroll_x;
+    st.scroll_y = layout.scroll_y;
+    let local_x = (mouse_x - st.viewport_origin_x).clamp(0.0, layout.viewport_w);
+    let local_y = (mouse_y - st.viewport_origin_y).clamp(0.0, layout.viewport_h);
+    st.drag = Some(MermaidDragState {
+        start_mouse_x: mouse_x,
+        start_mouse_y: mouse_y,
+        start_scroll_x: layout.scroll_x,
+        start_scroll_y: layout.scroll_y,
+        click_local_x: local_x,
+        click_local_y: local_y,
+        started_in_fit: st.zoom.is_none(),
+        moved: false,
+        click_count,
+    });
+}
+
+/// Applies pointer movement during an active press/drag session.
+/// Returns `true` when view state changed and requires a repaint.
+fn update_canvas_drag(
+    st: &mut MermaidViewState,
+    mouse_x: f32,
+    mouse_y: f32,
+    left_button_held: bool,
+    natural_w: f32,
+    natural_h: f32,
+) -> bool {
+    let Some(mut drag) = st.drag else {
+        return false;
+    };
+    if !left_button_held {
+        st.drag = None;
+        return true;
+    }
+
+    let dx = mouse_x - drag.start_mouse_x;
+    let dy = mouse_y - drag.start_mouse_y;
+
+    if !drag.moved {
+        if dx.hypot(dy) < DRAG_THRESHOLD_PX {
+            return false;
+        }
+        drag.moved = true;
+        if drag.started_in_fit {
+            let fit_layout = compute_canvas_layout(
+                st.viewport_width,
+                natural_w,
+                natural_h,
+                None,
+                0.0,
+                0.0,
+            );
+            let target_zoom = default_click_zoom_from_fit(fit_layout.fit_scale);
+            apply_anchored_zoom(
+                st,
+                natural_w,
+                natural_h,
+                Some(target_zoom),
+                Some((drag.click_local_x, drag.click_local_y)),
+            );
+            drag.started_in_fit = false;
+            drag.start_mouse_x = mouse_x;
+            drag.start_mouse_y = mouse_y;
+            drag.start_scroll_x = st.scroll_x;
+            drag.start_scroll_y = st.scroll_y;
+            st.drag = Some(drag);
+            return true;
+        }
+    }
+
+    let layout = compute_canvas_layout(
+        st.viewport_width,
+        natural_w,
+        natural_h,
+        st.zoom,
+        st.scroll_x,
+        st.scroll_y,
+    );
+    let next_sx = if layout.max_scroll_x > 0.5 {
+        (drag.start_scroll_x - (mouse_x - drag.start_mouse_x)).clamp(0.0, layout.max_scroll_x)
+    } else {
+        0.0
+    };
+    let next_sy = if layout.max_scroll_y > 0.5 {
+        (drag.start_scroll_y - (mouse_y - drag.start_mouse_y)).clamp(0.0, layout.max_scroll_y)
+    } else {
+        0.0
+    };
+
+    let changed = (next_sx - st.scroll_x).abs() > 0.25 || (next_sy - st.scroll_y).abs() > 0.25;
+    st.scroll_x = next_sx;
+    st.scroll_y = next_sy;
+    st.drag = Some(drag);
+    changed
+}
+
+/// Finishes an active press/drag session on left mouse release.
+/// Clean click in Fit mode zooms anchored at the click point; double-click in Zoomed mode resets to Fit.
+fn finish_canvas_drag(
+    st: &mut MermaidViewState,
+    natural_w: f32,
+    natural_h: f32,
+) -> bool {
+    let Some(drag) = st.drag.take() else {
+        return false;
+    };
+    if !drag.moved {
+        if st.zoom.is_none() {
+            let fit_layout = compute_canvas_layout(
+                st.viewport_width,
+                natural_w,
+                natural_h,
+                None,
+                0.0,
+                0.0,
+            );
+            let target = default_click_zoom_from_fit(fit_layout.fit_scale);
+            apply_anchored_zoom(
+                st,
+                natural_w,
+                natural_h,
+                Some(target),
+                Some((drag.click_local_x, drag.click_local_y)),
+            );
+        } else if drag.click_count >= 2 {
+            apply_anchored_zoom(st, natural_w, natural_h, None, None);
+        }
+    }
+    true
 }
 
 /// Renders an interactive Mermaid diagram card (with diagram/source toggle, zoom, and copy)
@@ -343,17 +732,26 @@ pub fn render_mermaid_card<V: 'static>(
         cx.drop_image(img, None);
     }
 
-    let state_key = hash_value(&(card_id.as_ref(), hash_value(&trimmed)));
+    let state_key = normalize_state_key(hash_value(&(card_id.as_ref(), hash_value(&trimmed))));
     let view_state = read_view_state(state_key);
     let is_copied = view_state
         .copied_until
         .is_some_and(|until| Instant::now() < until);
 
-    let (kind_label, render_error) = match &outcome {
-        MermaidRenderOutcome::Ready(r) => (Some(r.kind_label), None),
-        MermaidRenderOutcome::Failed(err) => (None, Some(err.clone())),
+    let (kind_label, natural_dims, render_error) = match &outcome {
+        MermaidRenderOutcome::Ready(r) => (Some(r.kind_label), Some((r.width, r.height)), None),
+        MermaidRenderOutcome::Failed(err) => (None, None, Some(err.clone())),
     };
     let showing_source = view_state.show_source || render_error.is_some();
+    let (natural_w, natural_h) = natural_dims.unwrap_or((480.0, 240.0));
+    let canvas_layout = compute_canvas_layout(
+        view_state.viewport_width,
+        natural_w,
+        natural_h,
+        view_state.zoom,
+        view_state.scroll_x,
+        view_state.scroll_y,
+    );
 
     let copy_text = trimmed.to_owned();
     let zoom_label = match view_state.zoom {
@@ -454,9 +852,7 @@ pub fn render_mermaid_card<V: 'static>(
                                     .hover(|s| s.bg(c(BG_HOVER)))
                                     .tooltip(tip("缩小"))
                                     .on_click(cx.listener(move |_, _, _, cx| {
-                                        update_view_state(state_key, |st| {
-                                            st.zoom = step_zoom(st.zoom, -1);
-                                        });
+                                        step_view_zoom(state_key, natural_w, natural_h, -1);
                                         cx.notify();
                                     }))
                                     .child(icon(IconName::Minus, 11.0).text_color(c(TEXT_SECONDARY))),
@@ -489,13 +885,18 @@ pub fn render_mermaid_card<V: 'static>(
                                     } else {
                                         c(TEXT_SECONDARY)
                                     })
-                                    .tooltip(tip("切换适应宽度 / 100% 原始比例"))
+                                    .tooltip(tip(if view_state.zoom.is_some() {
+                                        "恢复适应宽度"
+                                    } else {
+                                        "切换为 100% 原始比例"
+                                    }))
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         update_view_state(state_key, |st| {
-                                            st.zoom = match st.zoom {
+                                            let next = match st.zoom {
                                                 None => Some(1.0),
                                                 Some(_) => None,
                                             };
+                                            apply_anchored_zoom(st, natural_w, natural_h, next, None);
                                         });
                                         cx.notify();
                                     }))
@@ -514,9 +915,7 @@ pub fn render_mermaid_card<V: 'static>(
                                     .hover(|s| s.bg(c(BG_HOVER)))
                                     .tooltip(tip("放大"))
                                     .on_click(cx.listener(move |_, _, _, cx| {
-                                        update_view_state(state_key, |st| {
-                                            st.zoom = step_zoom(st.zoom, 1);
-                                        });
+                                        step_view_zoom(state_key, natural_w, natural_h, 1);
                                         cx.notify();
                                     }))
                                     .child(icon(IconName::Plus, 11.0).text_color(c(TEXT_SECONDARY))),
@@ -545,6 +944,9 @@ pub fn render_mermaid_card<V: 'static>(
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         update_view_state(state_key, |st| {
                                             st.show_source = !st.show_source;
+                                            if st.show_source && st.drag.take().is_some() {
+                                                clear_active_drag_key(state_key);
+                                            }
                                         });
                                         cx.notify();
                                     }))
@@ -620,48 +1022,312 @@ pub fn render_mermaid_card<V: 'static>(
         // Body: rendered diagram or source fallback
         .child(match (&outcome, showing_source) {
             (MermaidRenderOutcome::Ready(rendered), false) => {
-                let zoom = view_state.zoom;
-                let img_el = if let Some(scale) = zoom {
-                    gpui::img(rendered.image.clone())
-                        .w(px((rendered.width * scale).round().max(1.0)))
-                        .h(px((rendered.height * scale).round().max(1.0)))
-                        .flex_shrink_0()
-                        .object_fit(ObjectFit::Contain)
+                let is_dragging = view_state.drag.is_some();
+                let can_pan = canvas_layout.can_pan();
+                let cursor_style = if is_dragging {
+                    CursorStyle::ClosedHand
+                } else if can_pan {
+                    CursorStyle::OpenHand
                 } else {
-                    gpui::img(rendered.image.clone())
-                        .w_full()
-                        .max_w(px(rendered.width.round().max(1.0)))
-                        .max_h(px(FIT_MAX_HEIGHT_PX))
-                        .object_fit(ObjectFit::Contain)
+                    CursorStyle::PointingHand
+                };
+                let tooltip_text = if view_state.zoom.is_none() {
+                    if canvas_layout.fit_scale < 0.98 {
+                        "点击或拖拽以 100% 原始比例查看 · Ctrl+滚轮缩放"
+                    } else {
+                        "点击放大查看 · Ctrl+滚轮缩放"
+                    }
+                } else if can_pan {
+                    "按住左键拖拽平移 · 双击恢复适应 · Ctrl+滚轮缩放"
+                } else {
+                    "双击恢复适应 · Ctrl+滚轮缩放"
+                };
+
+                let weak_for_probe = cx.entity().downgrade();
+                let weak_for_drag = cx.entity().downgrade();
+
+                let track_bg = match mode {
+                    UiThemeMode::Dark => gpui::rgba(0xFFFFFF14),
+                    UiThemeMode::Light => gpui::rgba(0x0F172A14),
+                };
+                let thumb_bg = match (mode, is_dragging) {
+                    (UiThemeMode::Dark, true) => gpui::rgba(0x94A3B899),
+                    (UiThemeMode::Dark, false) => gpui::rgba(0x94A3B859),
+                    (UiThemeMode::Light, true) => gpui::rgba(0x47556999),
+                    (UiThemeMode::Light, false) => gpui::rgba(0x47556955),
+                };
+
+                let show_h_bar = canvas_layout.max_scroll_x > 0.5;
+                let show_v_bar = canvas_layout.max_scroll_y > 0.5;
+                let h_track_margin_right = if show_v_bar { 14.0 } else { 8.0 };
+                let h_track_w = (canvas_layout.viewport_w - 8.0 - h_track_margin_right).max(32.0);
+                let h_thumb_w = (h_track_w
+                    * (canvas_layout.viewport_w / canvas_layout.content_w.max(1.0)))
+                .clamp(28.0, h_track_w);
+                let h_thumb_left = if canvas_layout.max_scroll_x > 0.5 {
+                    (canvas_layout.scroll_x / canvas_layout.max_scroll_x)
+                        * (h_track_w - h_thumb_w)
+                } else {
+                    0.0
+                };
+
+                let v_track_margin_bottom = if show_h_bar { 14.0 } else { 8.0 };
+                let v_track_h = (canvas_layout.viewport_h - 8.0 - v_track_margin_bottom).max(32.0);
+                let v_thumb_h = (v_track_h
+                    * (canvas_layout.viewport_h / canvas_layout.content_h.max(1.0)))
+                .clamp(28.0, v_track_h);
+                let v_thumb_top = if canvas_layout.max_scroll_y > 0.5 {
+                    (canvas_layout.scroll_y / canvas_layout.max_scroll_y)
+                        * (v_track_h - v_thumb_h)
+                } else {
+                    0.0
                 };
 
                 div()
                     .id(SharedString::from(format!("{id_prefix}-canvas")))
+                    .relative()
                     .w_full()
                     .min_w_0()
+                    .h(px(canvas_layout.viewport_h))
                     .bg(diagram_surface_bg)
-                    .px_4()
-                    .py_3p5()
-                    .when(zoom.is_some(), |d| d.overflow_x_scroll())
-                    .flex()
-                    .when(zoom.is_none(), |d| d.justify_center())
-                    .items_center()
-                    .cursor_pointer()
-                    .tooltip(tip(if zoom.is_some() {
-                        "点击切换为适应宽度"
-                    } else {
-                        "点击切换为 100% 原始比例查看"
+                    .overflow_hidden()
+                    .cursor(cursor_style)
+                    .when(!is_dragging, |d| d.tooltip(tip(tooltip_text)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            ACTIVE_DRAG_KEY.store(state_key, Ordering::Relaxed);
+                            update_view_state(state_key, |st| {
+                                begin_canvas_drag(
+                                    st,
+                                    f32::from(ev.position.x),
+                                    f32::from(ev.position.y),
+                                    ev.click_count,
+                                    natural_w,
+                                    natural_h,
+                                );
+                            });
+                            cx.notify();
+                        }),
+                    )
+                    .on_scroll(cx.listener(move |_, ev: &ScrollEvent, _, cx| {
+                        let delta = ev.delta.pixel_delta(px(36.0));
+                        let dx = f32::from(delta.x);
+                        let dy = f32::from(delta.y);
+
+                        if (ev.modifiers.control || ev.modifiers.platform) && dy.abs() > 0.01 {
+                            cx.stop_propagation();
+                            update_view_state(state_key, |st| {
+                                let layout = compute_canvas_layout(
+                                    st.viewport_width,
+                                    natural_w,
+                                    natural_h,
+                                    st.zoom,
+                                    st.scroll_x,
+                                    st.scroll_y,
+                                );
+                                let local_x = (f32::from(ev.position.x) - st.viewport_origin_x)
+                                    .clamp(0.0, layout.viewport_w);
+                                let local_y = (f32::from(ev.position.y) - st.viewport_origin_y)
+                                    .clamp(0.0, layout.viewport_h);
+                                let next = compute_wheel_zoom(st.zoom, layout.fit_scale, dy);
+                                apply_anchored_zoom(
+                                    st,
+                                    natural_w,
+                                    natural_h,
+                                    next,
+                                    Some((local_x, local_y)),
+                                );
+                            });
+                            cx.notify();
+                            return;
+                        }
+
+                        // Shift+wheel or horizontal trackpad swipe pans horizontally when zoomed.
+                        let horiz = if ev.modifiers.shift && dy.abs() > 0.01 {
+                            -dy
+                        } else if dx.abs() > 0.01 && dx.abs() >= dy.abs() * 0.5 {
+                            -dx
+                        } else {
+                            0.0
+                        };
+                        if horiz.abs() > 0.01 {
+                            let mut consumed = false;
+                            update_view_state(state_key, |st| {
+                                if st.zoom.is_none() {
+                                    return;
+                                }
+                                let layout = compute_canvas_layout(
+                                    st.viewport_width,
+                                    natural_w,
+                                    natural_h,
+                                    st.zoom,
+                                    st.scroll_x,
+                                    st.scroll_y,
+                                );
+                                if layout.max_scroll_x > 0.5 {
+                                    let next_x =
+                                        (layout.scroll_x + horiz).clamp(0.0, layout.max_scroll_x);
+                                    if (next_x - st.scroll_x).abs() > 0.01 || ev.modifiers.shift {
+                                        st.scroll_x = next_x;
+                                        consumed = true;
+                                    }
+                                }
+                            });
+                            if consumed {
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        }
                     }))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        update_view_state(state_key, |st| {
-                            st.zoom = match st.zoom {
-                                None => Some(1.0),
-                                Some(_) => None,
-                            };
-                        });
-                        cx.notify();
-                    }))
-                    .child(img_el)
+                    // Bounds probe + window-level drag tracking so panning continues smoothly
+                    // even when the pointer temporarily leaves the card bounds.
+                    .child(
+                        gpui::canvas(
+                            move |bounds, window, _cx| {
+                                let ox = f32::from(bounds.origin.x);
+                                let oy = f32::from(bounds.origin.y);
+                                let w = f32::from(bounds.size.width);
+                                let mut width_changed = false;
+                                update_view_state(state_key, |st| {
+                                    st.viewport_origin_x = ox;
+                                    st.viewport_origin_y = oy;
+                                    if w > 60.0 && (w - st.viewport_width).abs() > 1.0 {
+                                        st.viewport_width = w;
+                                        let clamped = compute_canvas_layout(
+                                            w,
+                                            natural_w,
+                                            natural_h,
+                                            st.zoom,
+                                            st.scroll_x,
+                                            st.scroll_y,
+                                        );
+                                        st.scroll_x = clamped.scroll_x;
+                                        st.scroll_y = clamped.scroll_y;
+                                        width_changed = true;
+                                    }
+                                });
+                                if width_changed {
+                                    let weak = weak_for_probe.clone();
+                                    window.on_next_frame(move |_, cx| {
+                                        let _ = weak.update(cx, |_, cx| cx.notify());
+                                    });
+                                }
+                            },
+                            move |_bounds, _, window, _cx| {
+                                let weak_move = weak_for_drag.clone();
+                                window.on_mouse_event(
+                                    move |ev: &MouseMoveEvent, phase, _window, cx| {
+                                        if phase != DispatchPhase::Capture
+                                            || ACTIVE_DRAG_KEY.load(Ordering::Relaxed) != state_key
+                                        {
+                                            return;
+                                        }
+                                        let left_held =
+                                            ev.pressed_button == Some(MouseButton::Left);
+                                        let mut changed = false;
+                                        update_view_state(state_key, |st| {
+                                            changed = update_canvas_drag(
+                                                st,
+                                                f32::from(ev.position.x),
+                                                f32::from(ev.position.y),
+                                                left_held,
+                                                natural_w,
+                                                natural_h,
+                                            );
+                                        });
+                                        if !left_held {
+                                            clear_active_drag_key(state_key);
+                                        }
+                                        if changed {
+                                            let _ = weak_move.update(cx, |_, cx| cx.notify());
+                                        }
+                                    },
+                                );
+
+                                let weak_up = weak_for_drag.clone();
+                                window.on_mouse_event(
+                                    move |ev: &MouseUpEvent, phase, _window, cx| {
+                                        if phase != DispatchPhase::Capture
+                                            || ev.button != MouseButton::Left
+                                            || ACTIVE_DRAG_KEY.load(Ordering::Relaxed) != state_key
+                                        {
+                                            return;
+                                        }
+                                        clear_active_drag_key(state_key);
+                                        cx.stop_propagation();
+                                        let mut changed = false;
+                                        update_view_state(state_key, |st| {
+                                            changed =
+                                                finish_canvas_drag(st, natural_w, natural_h);
+                                        });
+                                        if changed {
+                                            let _ = weak_up.update(cx, |_, cx| cx.notify());
+                                        }
+                                    },
+                                );
+                            },
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    // Explicitly sized & positioned rasterized Mermaid diagram
+                    .child(
+                        gpui::img(rendered.image.clone())
+                            .absolute()
+                            .left(px(canvas_layout.img_left.round()))
+                            .top(px(canvas_layout.img_top.round()))
+                            .w(px(canvas_layout.display_w))
+                            .h(px(canvas_layout.display_h))
+                            .object_fit(ObjectFit::Contain),
+                    )
+                    // Subtle horizontal pan indicator when diagram overflows horizontally
+                    .when(show_h_bar, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left(px(8.0))
+                                .right(px(h_track_margin_right))
+                                .bottom(px(5.0))
+                                .h(px(4.0))
+                                .rounded(px(2.0))
+                                .bg(track_bg)
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .bottom_0()
+                                        .left(px(h_thumb_left.round()))
+                                        .w(px(h_thumb_w.round()))
+                                        .rounded(px(2.0))
+                                        .bg(thumb_bg),
+                                ),
+                        )
+                    })
+                    // Subtle vertical pan indicator when diagram overflows vertically
+                    .when(show_v_bar, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(px(8.0))
+                                .bottom(px(v_track_margin_bottom))
+                                .right(px(5.0))
+                                .w(px(4.0))
+                                .rounded(px(2.0))
+                                .bg(track_bg)
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .right_0()
+                                        .top(px(v_thumb_top.round()))
+                                        .h(px(v_thumb_h.round()))
+                                        .rounded(px(2.0))
+                                        .bg(thumb_bg),
+                                ),
+                        )
+                    })
                     .into_any_element()
             }
             _ => div()
@@ -756,5 +1422,116 @@ mod tests {
         ] {
             let _ = compile_mermaid_svg(malformed, UiThemeMode::Dark);
         }
+    }
+
+    #[test]
+    fn fit_mode_computes_exact_aspect_height_without_excess_letterboxing() {
+        // Wide 1600x520 diagram inside an 832px viewport (avail_w = 800px -> fit_scale = 0.5).
+        let layout = compute_canvas_layout(832.0, 1600.0, 520.0, None, 0.0, 0.0);
+        assert!((layout.fit_scale - 0.5).abs() < 1e-4);
+        assert!((layout.display_w - 800.0).abs() < 1.0);
+        assert!((layout.display_h - 260.0).abs() < 1.0);
+        assert!((layout.viewport_h - (260.0 + 2.0 * CANVAS_PAD_Y_PX)).abs() < 1.0);
+        assert!(!layout.can_pan());
+        assert_eq!(layout.max_scroll_x, 0.0);
+        assert_eq!(layout.max_scroll_y, 0.0);
+    }
+
+    #[test]
+    fn zoomed_mode_supports_2d_pan_clamping_and_double_click_reset() {
+        let mut st = MermaidViewState {
+            viewport_origin_x: 100.0,
+            viewport_origin_y: 200.0,
+            viewport_width: 832.0,
+            zoom: Some(2.0),
+            ..Default::default()
+        };
+        let nw = 1000.0;
+        let nh = 500.0;
+        // At 200%: display is 2000x1000 inside 832x640 -> overflows both X and Y.
+        let layout = compute_canvas_layout(st.viewport_width, nw, nh, st.zoom, 0.0, 0.0);
+        assert!(layout.max_scroll_x > 1100.0);
+        assert!(layout.max_scroll_y > 350.0);
+        assert!(layout.can_pan());
+
+        // Drag left by 300px and up by 120px -> scroll increases by (300, 120).
+        begin_canvas_drag(&mut st, 500.0, 400.0, 1, nw, nh);
+        assert!(update_canvas_drag(&mut st, 200.0, 280.0, true, nw, nh));
+        assert!((st.scroll_x - 300.0).abs() < 1.0);
+        assert!((st.scroll_y - 120.0).abs() < 1.0);
+
+        // Dragging past max clamps cleanly without overshooting.
+        assert!(update_canvas_drag(&mut st, -5000.0, -5000.0, true, nw, nh));
+        assert!((st.scroll_x - layout.max_scroll_x).abs() < 1.0);
+        assert!((st.scroll_y - layout.max_scroll_y).abs() < 1.0);
+
+        // Releasing after drag preserves zoom and scroll position.
+        assert!(finish_canvas_drag(&mut st, nw, nh));
+        assert_eq!(st.zoom, Some(2.0));
+        assert!((st.scroll_x - layout.max_scroll_x).abs() < 1.0);
+
+        // Single click in zoomed mode does NOT accidentally exit zoom.
+        begin_canvas_drag(&mut st, 400.0, 350.0, 1, nw, nh);
+        assert!(finish_canvas_drag(&mut st, nw, nh));
+        assert_eq!(st.zoom, Some(2.0));
+
+        // Double click in zoomed mode resets cleanly back to Fit.
+        begin_canvas_drag(&mut st, 400.0, 350.0, 2, nw, nh);
+        assert!(finish_canvas_drag(&mut st, nw, nh));
+        assert_eq!(st.zoom, None);
+        assert_eq!(st.scroll_x, 0.0);
+        assert_eq!(st.scroll_y, 0.0);
+    }
+
+    #[test]
+    fn dragging_or_clicking_wide_diagram_in_fit_mode_anchors_to_100_percent() {
+        let nw = 1600.0;
+        let nh = 500.0;
+        let mut st = MermaidViewState {
+            viewport_origin_x: 0.0,
+            viewport_origin_y: 0.0,
+            viewport_width: 832.0,
+            zoom: None,
+            ..Default::default()
+        };
+
+        // Click near the right side (x = 700) in Fit mode -> zooms to 100% scrolled toward right.
+        begin_canvas_drag(&mut st, 700.0, 140.0, 1, nw, nh);
+        assert!(finish_canvas_drag(&mut st, nw, nh));
+        assert_eq!(st.zoom, Some(1.0));
+        assert!(
+            st.scroll_x > 500.0,
+            "clicking right edge should anchor viewport near right half, got {}",
+            st.scroll_x
+        );
+
+        // Reset to Fit, then drag immediately without clicking first -> promotes seamlessly to 100% and pans.
+        st.zoom = None;
+        st.scroll_x = 0.0;
+        st.scroll_y = 0.0;
+        begin_canvas_drag(&mut st, 400.0, 140.0, 1, nw, nh);
+        // Crossing threshold promotes to 100%
+        assert!(update_canvas_drag(&mut st, 390.0, 140.0, true, nw, nh));
+        assert_eq!(st.zoom, Some(1.0));
+        let anchored_x = st.scroll_x;
+        // Continued drag pans further right
+        assert!(update_canvas_drag(&mut st, 290.0, 140.0, true, nw, nh));
+        assert!((st.scroll_x - (anchored_x + 100.0)).abs() < 1.0);
+        assert!(finish_canvas_drag(&mut st, nw, nh));
+        assert_eq!(st.zoom, Some(1.0));
+    }
+
+    #[test]
+    fn zoom_stepping_and_wheel_zoom_respect_fit_scale() {
+        // Wide diagram fitting at 50%
+        assert_eq!(step_zoom(None, 0.50, 1), Some(0.75));
+        assert_eq!(step_zoom(Some(0.75), 0.50, 1), Some(1.0));
+        // Zooming out from Fit mode must never zoom IN!
+        assert_eq!(step_zoom(None, 0.50, -1), None);
+        assert_eq!(step_zoom(Some(0.75), 0.50, -1), None);
+        // Wheel zoom in from Fit increases scale; wheel zoom out near Fit snaps cleanly to Fit.
+        let zoomed = compute_wheel_zoom(None, 0.50, 108.0).expect("zoom in");
+        assert!(zoomed > 0.55);
+        assert_eq!(compute_wheel_zoom(Some(0.55), 0.50, -108.0), None);
     }
 }
