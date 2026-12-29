@@ -1282,6 +1282,16 @@ impl AioApp {
             copied_key: None,
         };
 
+        let weak_for_mermaid = cx.entity().downgrade();
+        crate::views::mermaid::register_mermaid_lightbox_host(
+            move |source, initial_zoom, cx| {
+                let _ = weak_for_mermaid.update(cx, |app, cx| {
+                    app.open_mermaid_preview(source, initial_zoom, cx);
+                });
+            },
+            cx,
+        );
+
         app.refresh_current_agent(false);
         if let Some(sid) = app.selected_session_id.clone() {
             app.main_slot.timeline_list_state.scroll_to_end();
@@ -1525,11 +1535,15 @@ impl AioApp {
     }
 
     pub fn close_modal(&mut self, cx: &mut Context<Self>) {
+        let closing_mermaid = matches!(self.active_modal, Some(ActiveModal::MermaidPreview { .. }));
         self.editor.close_picker();
         self.extensions.close_editor();
         self.active_modal = None;
         self.ppt_preview_viewer = None;
         self.modal_error = None;
+        if closing_mermaid {
+            crate::views::mermaid::close_mermaid_modal(cx);
+        }
         cx.notify();
     }
 
@@ -1817,6 +1831,20 @@ impl AioApp {
             title,
             display_path,
         });
+        cx.notify();
+    }
+
+    pub fn open_mermaid_preview(
+        &mut self,
+        source: String,
+        initial_zoom: Option<f32>,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_machine_load_popover(cx);
+        self.modal_error = None;
+        self.ppt_preview_viewer = None;
+        crate::views::mermaid::prepare_mermaid_modal(&source, initial_zoom, cx);
+        self.active_modal = Some(ActiveModal::MermaidPreview { source });
         cx.notify();
     }
 

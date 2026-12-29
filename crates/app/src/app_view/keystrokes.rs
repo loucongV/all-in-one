@@ -153,11 +153,36 @@ impl AioApp {
         }
         if matches!(
             self.active_modal,
-            Some(ActiveModal::Shortcuts | ActiveModal::ImagePreview { .. } | ActiveModal::PptPreview { .. })
+            Some(
+                ActiveModal::Shortcuts
+                    | ActiveModal::ImagePreview { .. }
+                    | ActiveModal::PptPreview { .. }
+                    | ActiveModal::MermaidPreview { .. }
+            )
         ) && keystroke.key == "escape"
         {
             self.close_modal(cx);
             return true;
+        }
+        if matches!(self.active_modal, Some(ActiveModal::MermaidPreview { .. })) {
+            match keystroke.key.as_str() {
+                "+" | "=" => {
+                    crate::views::mermaid::step_modal_zoom(1);
+                    cx.notify();
+                    return true;
+                }
+                "-" => {
+                    crate::views::mermaid::step_modal_zoom(-1);
+                    cx.notify();
+                    return true;
+                }
+                "0" => {
+                    crate::views::mermaid::reset_modal_zoom();
+                    cx.notify();
+                    return true;
+                }
+                _ => {}
+            }
         }
         if matches!(self.active_modal, Some(ActiveModal::PptPreview { .. })) {
             if let Some(viewer) = self.ppt_preview_viewer.clone()

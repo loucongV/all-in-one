@@ -180,6 +180,9 @@ pub enum ActiveModal {
         title: String,
         display_path: String,
     },
+    MermaidPreview {
+        source: String,
+    },
     CliPicker,
     SessionAction { sid: String, dialog: CommandDialog },
     RenameProject { project_id: String },

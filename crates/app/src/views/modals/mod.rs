@@ -80,6 +80,25 @@ impl AioApp {
                     div().into_any_element()
                 }
             }
+            ActiveModal::MermaidPreview { source } => div()
+                .id("aio-mermaid-preview-modal")
+                .w(gpui::relative(0.92))
+                .h(gpui::relative(0.88))
+                .max_w(px(1480.0))
+                .max_h(px(940.0))
+                .rounded_xl()
+                .bg(c(BG_PANEL))
+                .border_1()
+                .border_color(c(BORDER_STRONG))
+                .shadow(modal_shadow())
+                .overflow_hidden()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(crate::views::mermaid::render_mermaid_modal(
+                    &source,
+                    |this: &mut AioApp, cx| this.close_modal(cx),
+                    cx,
+                ))
+                .into_any_element(),
             ActiveModal::RenameProject { .. } => self
                 .render_rename_modal("重命名项目", "项目名称", cx)
                 .into_any_element(),
