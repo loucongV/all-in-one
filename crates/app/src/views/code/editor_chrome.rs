@@ -102,10 +102,81 @@ pub(super) fn open_path_with_system_app(path: &Path, cx: &mut App) -> bool {
 /// Drag state & in-window preview chip for dragging workspace files/folders out to external apps
 /// (e.g. DingTalk, WeChat, Finder, Desktop) via GPUI's `external_drag_payload`.
 #[derive(Clone)]
-pub(super) struct DraggedCodePath {
+pub(crate) struct DraggedCodePath {
     pub path: PathBuf,
     pub is_dir: bool,
     pub display_name: String,
+    #[cfg(target_os = "windows")]
+    pub drag_origin: std::sync::OnceLock<(f32, f32)>,
+}
+
+impl DraggedCodePath {
+    pub(crate) fn new(path: PathBuf, is_dir: bool, display_name: String) -> Self {
+        Self {
+            path,
+            is_dir,
+            display_name,
+            #[cfg(target_os = "windows")]
+            drag_origin: std::sync::OnceLock::new(),
+        }
+    }
+}
+
+fn copy_file_success_toast() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "已复制文件，可在微信 / 钉钉中直接 ⌘V 粘贴"
+    } else {
+        "已复制文件，可在微信 / 钉钉中直接 Ctrl+V 粘贴"
+    }
+}
+
+impl CodeWorkbenchView {
+    /// Copies a real on-disk file or folder to the OS clipboard as a native file reference
+    /// (`CF_HDROP` on Windows with WSL local staging, `NSURL` on macOS, `text/uri-list` on Linux).
+    pub(super) fn copy_file_to_os_clipboard(
+        &mut self,
+        path: PathBuf,
+        is_dir: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(clean) = normalize_host_fs_path(&path) else {
+            self.set_notice("虚拟文件不支持复制到系统剪贴板", true);
+            cx.notify();
+            return;
+        };
+
+        #[cfg(target_os = "macos")]
+        {
+            match aio_platform::file_share::copy_file_to_os_clipboard(&clean, is_dir) {
+                Ok(()) => self.set_transient_notice(copy_file_success_toast(), 3, cx),
+                Err(err) => {
+                    self.set_notice(format!("复制文件失败：{err}"), true);
+                    cx.notify();
+                }
+            }
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            let runtime = self.runtime.clone();
+            cx.spawn(async move |this, cx| {
+                let res = runtime
+                    .spawn_blocking(move || {
+                        aio_platform::file_share::copy_file_to_os_clipboard(&clean, is_dir)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(anyhow::anyhow!("复制文件任务异常: {e}")));
+                let _ = this.update(cx, |view, cx| match res {
+                    Ok(()) => view.set_transient_notice(copy_file_success_toast(), 3, cx),
+                    Err(err) => {
+                        view.set_notice(format!("复制文件失败：{err}"), true);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
 }
 
 impl Render for DraggedCodePath {
@@ -236,6 +307,7 @@ pub(super) fn build_tree_row_context_menu(
     let p_primary = path.clone();
     let p_split = path.clone();
     let p_quote = path.clone();
+    let p_copy_file = path.clone();
     let p_reveal = path.clone();
     let p_open_sys = path.clone();
     let p_copy = path;
@@ -244,6 +316,7 @@ pub(super) fn build_tree_row_context_menu(
     let v_primary = view.clone();
     let v_split = view.clone();
     let v_quote = view.clone();
+    let v_copy_file = view.clone();
     let v_copy = view.clone();
     let v_refresh = view;
 
@@ -300,14 +373,25 @@ pub(super) fn build_tree_row_context_menu(
         .separator()
     };
 
-    let mut menu = menu.item(
-        PopupMenuItem::new(reveal_in_file_manager_label())
-            .icon(IconName::FolderOpen)
-            .disabled(!can_reveal)
-            .on_click(move |_, _, cx| {
-                reveal_path_in_file_manager(&p_reveal, cx);
-            }),
-    );
+    let mut menu = menu
+        .item(
+            PopupMenuItem::new("复制文件")
+                .icon(IconName::ClipboardCopy)
+                .disabled(!can_reveal)
+                .on_click(move |_, _, cx| {
+                    let _ = v_copy_file.update(cx, |this, cx| {
+                        this.copy_file_to_os_clipboard(p_copy_file.clone(), is_dir, cx);
+                    });
+                }),
+        )
+        .item(
+            PopupMenuItem::new(reveal_in_file_manager_label())
+                .icon(IconName::FolderOpen)
+                .disabled(!can_reveal)
+                .on_click(move |_, _, cx| {
+                    reveal_path_in_file_manager(&p_reveal, cx);
+                }),
+        );
     if !is_dir {
         menu = menu.item(
             PopupMenuItem::new("使用系统默认程序打开")
@@ -350,6 +434,7 @@ pub(super) fn build_tab_context_menu(
     let p_other = path.clone();
     let p_left = path.clone();
     let p_right = path.clone();
+    let p_copy_file = path.clone();
     let p_reveal = path.clone();
     let p_open_sys = path.clone();
     let p_copy = path.clone();
@@ -365,6 +450,7 @@ pub(super) fn build_tab_context_menu(
     let v_all = view.clone();
     let v_left = view.clone();
     let v_right = view.clone();
+    let v_copy_file = view.clone();
     let v_copy = view.clone();
     let v_quote = view.clone();
     let v_split_right = view.clone();
@@ -436,6 +522,16 @@ pub(super) fn build_tab_context_menu(
                 }),
         )
         .separator()
+        .item(
+            PopupMenuItem::new("复制文件")
+                .icon(IconName::ClipboardCopy)
+                .disabled(!can_reveal)
+                .on_click(move |_, _, cx| {
+                    let _ = v_copy_file.update(cx, |this, cx| {
+                        this.copy_file_to_os_clipboard(p_copy_file.clone(), false, cx);
+                    });
+                }),
+        )
         .item(
             PopupMenuItem::new(reveal_in_file_manager_label())
                 .icon(IconName::FolderOpen)
@@ -545,9 +641,11 @@ pub(super) fn build_code_area_context_menu(
 ) -> PopupMenu {
     let p_quote = path.clone();
     let p_reload = path.clone();
+    let p_copy_file = path.clone();
     let p_reveal = path.clone();
     let can_reveal = normalize_host_fs_path(&p_reveal).is_some();
     let v_quote = view.clone();
+    let v_copy_file = view.clone();
     let v_reload = view.clone();
 
     let menu = menu
@@ -557,6 +655,16 @@ pub(super) fn build_code_area_context_menu(
                 .on_click(move |_, _, cx| {
                     let _ = v_quote.update(cx, |this, cx| {
                         this.quote_file_to_agent(Some(p_quote.clone()), cx);
+                    });
+                }),
+        )
+        .item(
+            PopupMenuItem::new("复制文件")
+                .icon(IconName::ClipboardCopy)
+                .disabled(!can_reveal)
+                .on_click(move |_, _, cx| {
+                    let _ = v_copy_file.update(cx, |this, cx| {
+                        this.copy_file_to_os_clipboard(p_copy_file.clone(), false, cx);
                     });
                 }),
         )

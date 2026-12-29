@@ -1,5 +1,6 @@
 pub mod env;
 pub mod executables;
+pub mod file_share;
 pub mod logging;
 pub mod profile;
 pub mod secrets;

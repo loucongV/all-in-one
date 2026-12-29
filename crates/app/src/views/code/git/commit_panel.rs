@@ -1097,6 +1097,8 @@ impl CodeWorkbenchView {
         let drag_path = open_path.clone();
         let drag_label = entry.file_name().to_owned();
         let reveal_path = open_path.clone();
+        let copy_file_path = open_path.clone();
+        let menu_view = cx.entity().downgrade();
         let can_drag_or_reveal =
             kind != GitFileKind::Deleted && normalize_host_fs_path(&open_path).is_some();
         let rollback_repo = entry.repo_root.clone();
@@ -1131,11 +1133,7 @@ impl CodeWorkbenchView {
             }))
             .when(can_drag_or_reveal, |d| {
                 d.on_drag(
-                    DraggedCodePath {
-                        path: drag_path,
-                        is_dir: false,
-                        display_name: drag_label,
-                    },
+                    DraggedCodePath::new(drag_path, false, drag_label),
                     |drag, _, _, cx| cx.new(|_| drag.clone()),
                 )
                 .external_drag_payload(|drag: &DraggedCodePath, _, _| {
@@ -1143,8 +1141,20 @@ impl CodeWorkbenchView {
                 })
             })
             .context_menu(move |menu, _, _| {
+                let p_copy = copy_file_path.clone();
                 let p_reveal = reveal_path.clone();
+                let v_copy = menu_view.clone();
                 menu.item(
+                    PopupMenuItem::new("复制文件")
+                        .icon(IconName::ClipboardCopy)
+                        .disabled(!can_drag_or_reveal)
+                        .on_click(move |_, _, cx| {
+                            let _ = v_copy.update(cx, |this, cx| {
+                                this.copy_file_to_os_clipboard(p_copy.clone(), false, cx);
+                            });
+                        }),
+                )
+                .item(
                     PopupMenuItem::new(reveal_in_file_manager_label())
                         .icon(IconName::FolderOpen)
                         .disabled(!can_drag_or_reveal)

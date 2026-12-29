@@ -308,6 +308,8 @@ pub struct AioApp {
     pub inspector_tab: InspectorTab,
     pub preview: Option<PreviewContent>,
     pub ppt_preview_viewer: Option<Entity<crate::views::ppt_viewer::PptViewerView>>,
+    #[cfg(target_os = "windows")]
+    win_external_drag_in_flight: std::rc::Rc<std::cell::Cell<bool>>,
     pub preview_raw: bool,
     pub preview_soft_wrap: bool,
     pub preview_editor: Entity<EditorState>,
@@ -1262,6 +1264,8 @@ impl AioApp {
             inspector_tab: InspectorTab::Changes,
             preview: None,
             ppt_preview_viewer: None,
+            #[cfg(target_os = "windows")]
+            win_external_drag_in_flight: std::rc::Rc::new(std::cell::Cell::new(false)),
             preview_raw: false,
             preview_soft_wrap: true,
             preview_editor,
@@ -1667,6 +1671,90 @@ impl AioApp {
             zoom_percent: 100,
         });
         cx.notify();
+    }
+
+    #[cfg(target_os = "windows")]
+    fn maybe_promote_windows_file_drag(
+        &mut self,
+        event: &gpui::DragMoveEvent<crate::views::code::DraggedCodePath>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.event.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        if self.win_external_drag_in_flight.get() {
+            return;
+        }
+
+        let dragged = event.drag(cx);
+        let pos = event.event.position;
+        let viewport = gpui::Bounds::new(gpui::Point::default(), window.viewport_size());
+        let left_viewport = !viewport.contains(&pos);
+        let &(ox, oy) = dragged
+            .drag_origin
+            .get_or_init(|| (f32::from(pos.x), f32::from(pos.y)));
+        let dx = f32::from(pos.x) - ox;
+        let dy = f32::from(pos.y) - oy;
+        // Promote once the pointer leaves the window OR drags >= 16px inside the window so
+        // dragging onto Always-on-Top WeChat/DingTalk, Alt+Tab, taskbar, or side-by-side windows
+        // all work seamlessly while ignoring accidental sloppy clicks.
+        let moved_far = dx * dx + dy * dy >= 16.0 * 16.0;
+        if !left_viewport && !moved_far {
+            return;
+        }
+
+        let path = dragged.path.clone();
+        let is_dir = dragged.is_dir;
+
+        // Immediately clear GPUI's in-window drag pill before launching the Windows OLE drag loop.
+        self.win_external_drag_in_flight.set(true);
+        cx.stop_active_drag(window);
+
+        let in_flight = self.win_external_drag_in_flight.clone();
+        let runtime = self.service.runtime().clone();
+        cx.spawn(async move |this, cx| {
+            struct DragGuard(std::rc::Rc<std::cell::Cell<bool>>);
+            impl Drop for DragGuard {
+                fn drop(&mut self) {
+                    self.0.set(false);
+                }
+            }
+            let _guard = DragGuard(in_flight);
+
+            // Stage WSL files onto local Windows temp off the UI thread so 9P I/O never stalls UI.
+            let prepared = runtime
+                .spawn_blocking(move || {
+                    aio_platform::file_share::prepare_windows_shareable_path(&path, is_dir)
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("准备拖拽文件失败: {e}")));
+
+            let prepared_path = match prepared {
+                Ok(p) => p,
+                Err(err) => {
+                    tracing::warn!(%err, "failed to prepare file for Windows OLE drag");
+                    let _ = this.update(cx, |app, cx| {
+                        app.show_toast(format!("文件拖出失败：{err}"), cx);
+                    });
+                    return;
+                }
+            };
+
+            // Runs on the Win32 STA UI thread OUTSIDE any GPUI `App` / `Window` mutable borrow,
+            // so Shell `SHDoDragDrop`'s nested Win32 message loop never triggers re-entrant borrows.
+            if let Err(err) =
+                aio_platform::file_share::start_windows_ole_file_drag_prepared(&prepared_path)
+            {
+                tracing::warn!(%err, path = %prepared_path.display(), "Windows OLE SHDoDragDrop failed");
+                let _ = this.update(cx, |app, cx| {
+                    app.show_toast(format!("文件拖出失败：{err}"), cx);
+                });
+            } else {
+                let _ = this.update(cx, |_, cx| cx.notify());
+            }
+        })
+        .detach();
     }
 
     pub fn open_ppt_preview_for(
@@ -2990,7 +3078,7 @@ impl Render for AioApp {
         // outside `TextSelectionLayer`. Adding a second `window_border()` inside `AioApp`
         // swallows bubble-phase `MouseMoveEvent`s before `TextSelectionLayer` receives them,
         // breaking drag-selection across all `TextView`s.
-        div()
+        let root = div()
             .relative()
             .size_full()
             .overflow_hidden()
@@ -3001,7 +3089,14 @@ impl Render for AioApp {
             .bg(crate::theme::shell_background())
             .text_color(c(TEXT_PRIMARY))
             .flex()
-            .flex_col()
+            .flex_col();
+        #[cfg(target_os = "windows")]
+        let root = root.on_drag_move(cx.listener(
+            |this, event: &gpui::DragMoveEvent<crate::views::code::DraggedCodePath>, window, cx| {
+                this.maybe_promote_windows_file_drag(event, window, cx);
+            },
+        ));
+        root
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 let Some(target) = this.resizing else {
                     return;

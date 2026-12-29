@@ -1066,11 +1066,7 @@ impl CodeWorkbenchView {
                                     }))
                                     .when(can_drag_host, |d| {
                                         d.on_drag(
-                                            DraggedCodePath {
-                                                path: drag_path,
-                                                is_dir,
-                                                display_name: drag_label,
-                                            },
+                                            DraggedCodePath::new(drag_path, is_dir, drag_label),
                                             |drag, _, _, cx| cx.new(|_| drag.clone()),
                                         )
                                         .external_drag_payload(
@@ -1306,11 +1302,7 @@ impl CodeWorkbenchView {
                                 }))
                                 .when(can_drag_host, |d| {
                                     d.on_drag(
-                                        DraggedCodePath {
-                                            path: drag_path,
-                                            is_dir: false,
-                                            display_name: raw_name.clone(),
-                                        },
+                                        DraggedCodePath::new(drag_path, false, raw_name.clone()),
                                         |drag, _, _, cx| cx.new(|_| drag.clone()),
                                     )
                                     .external_drag_payload(|drag: &DraggedCodePath, _, _| {

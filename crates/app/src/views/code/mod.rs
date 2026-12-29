@@ -20,6 +20,8 @@ pub mod snippet;
 pub(crate) mod workspace_browser;
 
 use copy_path::CopyPathOption;
+#[cfg(target_os = "windows")]
+pub(crate) use editor_chrome::DraggedCodePath;
 pub use snippet::{
     CodeAgentSplitProps, CodeSnippetRef, compose_prompt_with_code_refs,
 };
