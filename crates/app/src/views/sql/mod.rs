@@ -21,8 +21,9 @@ use aio_db::ide_db::{
     DataSource, Databases, HistoryEntry, QueryResult, TableDetails, TableInfo,
 };
 use aio_db::{
-    ConnectionType, DbKernel, DbPreset, RedisDeployMode, RedisSource, ResultPaneDock,
-    SavedConsoleTab, SqlRisk, SqlWorkbenchStoreState, map_aio_host_to_ssh,
+    ConnectionType, DatabaseVisibility, DbKernel, DbPreset, RedisDeployMode, RedisSource,
+    ResultPaneDock, SavedConsoleTab, SqlRisk, SqlWorkbenchStoreState, is_system_database,
+    map_aio_host_to_ssh, resolve_visible_databases,
 };
 use aio_platform::Database;
 use aio_platform::ssh::Host as SshHost;
@@ -193,6 +194,13 @@ pub struct SqlTreeContextMenu {
     pub submenu: Option<SqlTreeSubmenu>,
 }
 
+/// IDEA / DataGrip-style inline floating database/schema visibility picker anchored to a source.
+#[derive(Debug, Clone)]
+pub struct SqlSchemaPicker {
+    pub source_id: String,
+    pub position: Point<Pixels>,
+}
+
 #[derive(Debug, Clone)]
 pub enum SqlOverlay {
     ConnectionForm(ConnectionFormState),
@@ -339,6 +347,8 @@ pub struct SqlWorkbenchView {
 
     pub(super) overlay: Option<SqlOverlay>,
     pub(super) tree_context_menu: Option<SqlTreeContextMenu>,
+    pub(super) schema_picker: Option<SqlSchemaPicker>,
+    pub(super) schema_picker_filter: Entity<InputState>,
     pub(super) form_inputs: ConnectionFormInputs,
 
     pub(super) notice: Option<(String, bool)>,
@@ -376,6 +386,17 @@ impl SqlWorkbenchView {
             cx.new(|cx| InputState::new(window, cx).placeholder("过滤历史 SQL..."));
         let sub_hist_filter = cx.subscribe_in(
             &f_history_filter,
+            window,
+            |_this, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
+        let schema_picker_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索数据库..."));
+        let sub_schema_filter = cx.subscribe_in(
+            &schema_picker_filter,
             window,
             |_this, _, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
@@ -428,11 +449,13 @@ impl SqlWorkbenchView {
             f_history_filter,
             overlay: None,
             tree_context_menu: None,
+            schema_picker: None,
+            schema_picker_filter,
             form_inputs,
             notice: None,
             notice_seq: 0,
             save_state: Arc::new(Mutex::new((None, false))),
-            _subscriptions: vec![sub_filter, sub_hist_filter, sub_tag],
+            _subscriptions: vec![sub_filter, sub_hist_filter, sub_schema_filter, sub_tag],
         };
 
         // Restore saved SQL console tabs when present.
@@ -464,7 +487,176 @@ impl SqlWorkbenchView {
     }
 
     pub fn has_overlay(&self) -> bool {
-        self.overlay.is_some() || self.tree_context_menu.is_some()
+        self.overlay.is_some()
+            || self.tree_context_menu.is_some()
+            || self.schema_picker.is_some()
+    }
+
+    pub(super) fn all_databases_for_source(&self, sid: &str) -> Vec<String> {
+        let Some(dbs) = self.databases_by_source.get(sid) else {
+            return Vec::new();
+        };
+        if dbs.names.is_empty() {
+            vec![dbs.current.clone()]
+        } else {
+            dbs.names.clone()
+        }
+    }
+
+    pub(super) fn visible_databases_for_source(&self, sid: &str) -> Vec<String> {
+        let all = self.all_databases_for_source(sid);
+        if all.is_empty() {
+            return Vec::new();
+        }
+        let Some(src) = self.source_by_id(sid) else {
+            return all;
+        };
+        resolve_visible_databases(
+            &all,
+            &src.database,
+            src.driver,
+            self.store.visible_databases_by_source.get(sid),
+        )
+    }
+
+    pub(super) fn open_schema_picker(
+        &mut self,
+        source_id: String,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tree_context_menu = None;
+        self.schema_picker_filter.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+            st.focus(window, cx);
+        });
+        self.schema_picker = Some(SqlSchemaPicker {
+            source_id: source_id.clone(),
+            position,
+        });
+        if !self.databases_by_source.contains_key(&source_id) {
+            self.expand_and_introspect_source(source_id, false, window, cx);
+        } else {
+            self.expanded_sources.insert(source_id);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_database_visibility(
+        &mut self,
+        sid: &str,
+        db_name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let mut visible = self.visible_databases_for_source(sid);
+        if let Some(pos) = visible.iter().position(|n| n == db_name) {
+            visible.remove(pos);
+            self.expanded_databases
+                .remove(&(sid.to_owned(), db_name.to_owned()));
+        } else {
+            visible.push(db_name.to_owned());
+        }
+        self.store.visible_databases_by_source.insert(
+            sid.to_owned(),
+            DatabaseVisibility::Selected { names: visible },
+        );
+        self.persist_state(cx);
+        cx.notify();
+    }
+
+    pub(super) fn hide_database_in_tree(
+        &mut self,
+        sid: &str,
+        db_name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let mut visible = self.visible_databases_for_source(sid);
+        visible.retain(|n| n != db_name);
+        self.expanded_databases
+            .remove(&(sid.to_owned(), db_name.to_owned()));
+        self.store.visible_databases_by_source.insert(
+            sid.to_owned(),
+            DatabaseVisibility::Selected { names: visible },
+        );
+        self.persist_state(cx);
+        self.set_transient_notice(
+            format!("已隐藏「{db_name}」，点击数据源旁数量徽标可随时恢复"),
+            3,
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(super) fn select_all_databases(
+        &mut self,
+        sid: &str,
+        matched: Option<&[String]>,
+        cx: &mut Context<Self>,
+    ) {
+        match matched {
+            None => {
+                self.store
+                    .visible_databases_by_source
+                    .insert(sid.to_owned(), DatabaseVisibility::All);
+            }
+            Some(subset) => {
+                let mut visible = self.visible_databases_for_source(sid);
+                for db in subset {
+                    if !visible.iter().any(|n| n == db) {
+                        visible.push(db.clone());
+                    }
+                }
+                self.store.visible_databases_by_source.insert(
+                    sid.to_owned(),
+                    DatabaseVisibility::Selected { names: visible },
+                );
+            }
+        }
+        self.persist_state(cx);
+        cx.notify();
+    }
+
+    pub(super) fn select_business_databases(&mut self, sid: &str, cx: &mut Context<Self>) {
+        let all = self.all_databases_for_source(sid);
+        let driver = self
+            .source_by_id(sid)
+            .map(|s| s.driver)
+            .unwrap_or(aio_db::ide_db::DbDriver::Mysql);
+        let business: Vec<String> = all
+            .into_iter()
+            .filter(|db| !is_system_database(driver, db))
+            .collect();
+        self.store.visible_databases_by_source.insert(
+            sid.to_owned(),
+            DatabaseVisibility::Selected { names: business },
+        );
+        self.persist_state(cx);
+        cx.notify();
+    }
+
+    pub(super) fn clear_visible_databases(
+        &mut self,
+        sid: &str,
+        matched: Option<&[String]>,
+        cx: &mut Context<Self>,
+    ) {
+        let next = match matched {
+            None => Vec::new(),
+            Some(subset) => {
+                let mut visible = self.visible_databases_for_source(sid);
+                visible.retain(|db| !subset.iter().any(|m| m == db));
+                visible
+            }
+        };
+        self.expanded_databases
+            .retain(|(s, db)| s != sid || next.iter().any(|keep| keep == db));
+        self.store.visible_databases_by_source.insert(
+            sid.to_owned(),
+            DatabaseVisibility::Selected { names: next },
+        );
+        self.persist_state(cx);
+        cx.notify();
     }
 
     pub(super) fn refresh_database_node(
@@ -1478,6 +1670,14 @@ impl SqlWorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> SqlKeyOutcome {
+        if self.schema_picker.is_some() {
+            if !ctrl && !alt && !shift && key == "escape" {
+                self.schema_picker = None;
+                cx.notify();
+                return SqlKeyOutcome::Handled;
+            }
+            return SqlKeyOutcome::Ignored;
+        }
         if self.tree_context_menu.is_some() {
             if !ctrl && !alt && !shift && key == "escape" {
                 self.tree_context_menu = None;

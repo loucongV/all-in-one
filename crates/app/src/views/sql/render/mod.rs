@@ -4,6 +4,7 @@ mod context_menu;
 mod dialogs;
 mod engine_icons;
 mod results;
+mod schema_picker;
 mod sidebar;
 
 use aio_db::ide_db::DbColor;
@@ -103,6 +104,9 @@ impl SqlWorkbenchView {
             })
             .when_some(self.tree_context_menu.clone(), |d, menu| {
                 d.child(self.render_tree_context_menu(menu, window, cx))
+            })
+            .when_some(self.schema_picker.clone(), |d, picker| {
+                d.child(self.render_schema_picker(picker, window, cx))
             })
             .when_some(self.overlay.clone(), |d, overlay| {
                 d.child(self.render_overlay(overlay, window, cx))
@@ -421,11 +425,16 @@ impl SqlWorkbenchView {
             .as_deref()
             .is_some_and(|id| self.manual_tx_sources.contains(id));
 
-        let available_dbs: Vec<String> = tab
+        let (available_dbs, total_db_count): (Vec<String>, usize) = tab
             .source_id
             .as_deref()
-            .and_then(|id| self.databases_by_source.get(id))
-            .map(|d| d.names.clone())
+            .filter(|id| self.databases_by_source.contains_key(*id))
+            .map(|id| {
+                (
+                    self.visible_databases_for_source(id),
+                    self.all_databases_for_source(id).len(),
+                )
+            })
             .unwrap_or_default();
 
         let cur_src_id = tab.source_id.clone();
@@ -947,7 +956,7 @@ impl SqlWorkbenchView {
                                                     .flex()
                                                     .flex_col()
                                                     .gap(px(2.0))
-                                                    .when(dbs_for_menu.is_empty(), |d| {
+                                                    .when(dbs_for_menu.is_empty() && total_db_count == 0, |d| {
                                                         let sid = cur_src_for_db_menu.clone();
                                                         let view = view_for_db.clone();
                                                         let pop = pop.clone();
@@ -1046,7 +1055,50 @@ impl SqlWorkbenchView {
                                                                 );
                                                             })
                                                         },
-                                                    )),
+                                                    ))
+                                                    .when(total_db_count > 1 || (total_db_count > 0 && dbs_for_menu.is_empty()), |d| {
+                                                        let sid = cur_src_for_db_menu.clone();
+                                                        let view = view_for_db.clone();
+                                                        let pop = pop.clone();
+                                                        let visible_count = dbs_for_menu.len();
+                                                        d.when(!dbs_for_menu.is_empty(), |d| {
+                                                            d.child(crate::ui::menu_divider())
+                                                        })
+                                                        .child(
+                                                            menu_item_row("sql-tb-db-configure", false)
+                                                                .child(
+                                                                    div()
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .gap_2()
+                                                                        .text_color(c(ACCENT_BLUE))
+                                                                        .child(icon(
+                                                                            IconName::ListTree,
+                                                                            13.0,
+                                                                        ))
+                                                                        .child(format!(
+                                                                            "选择显示的数据库 ({visible_count}/{total_db_count})..."
+                                                                        )),
+                                                                )
+                                                                .on_click(move |ev, window, cx| {
+                                                                    pop.update(cx, |st, cx| {
+                                                                        st.dismiss(window, cx)
+                                                                    });
+                                                                    if let Some(sid) = sid.clone() {
+                                                                        let pos = ev.position();
+                                                                        let _ = view.update(
+                                                                            cx,
+                                                                            |this, cx| {
+                                                                                this.open_schema_picker(
+                                                                                    sid, pos,
+                                                                                    window, cx,
+                                                                                );
+                                                                            },
+                                                                        );
+                                                                    }
+                                                                }),
+                                                        )
+                                                    }),
                                             ),
                                     )
                                 }),

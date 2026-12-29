@@ -311,6 +311,16 @@ impl SqlWorkbenchView {
             let sid_more = sid.clone();
             let sname_more = src.name.clone();
 
+            let all_dbs = self.all_databases_for_source(&sid);
+            let visible_dbs = self.visible_databases_for_source(&sid);
+            let show_db_badge = self.databases_by_source.contains_key(&sid)
+                && (all_dbs.len() > 1 || visible_dbs.len() != all_dbs.len());
+            let db_count_badge = show_db_badge.then_some((visible_dbs.len(), all_dbs.len()));
+            let schema_picker_open = self
+                .schema_picker
+                .as_ref()
+                .is_some_and(|p| p.source_id == sid);
+
             let mut child_rows = Vec::new();
             if expanded {
                 if let Some(err) = self.source_errors.get(&sid) {
@@ -324,13 +334,41 @@ impl SqlWorkbenchView {
                             .child(format!("连接失败: {err}"))
                             .into_any_element(),
                     );
-                } else if let Some(dbs) = self.databases_by_source.get(&sid) {
-                    let db_list: Vec<String> = if dbs.names.is_empty() {
-                        vec![dbs.current.clone()]
-                    } else {
-                        dbs.names.clone()
-                    };
-                    for db_name in db_list {
+                } else if self.databases_by_source.contains_key(&sid) {
+                    if visible_dbs.is_empty() && filter.is_empty() {
+                        let sid_empty = sid.clone();
+                        child_rows.push(
+                            div()
+                                .id(SharedString::from(format!("sql-db-empty-{sid}")))
+                                .h(px(25.0))
+                                .pl(px(22.0))
+                                .pr_2()
+                                .rounded(px(RADIUS_MD - 2.0))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_size(crate::theme::text_caption())
+                                .text_color(c(TEXT_MUTED))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        this.open_schema_picker(
+                                            sid_empty.clone(),
+                                            ev.position,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                                )
+                                .child(icon(IconName::ListTree, 12.0).text_color(c(ACCENT_BLUE)))
+                                .child("未选中任何数据库 · 点击选择")
+                                .into_any_element(),
+                        );
+                    }
+                    for db_name in visible_dbs {
                         let db_expanded = self
                             .expanded_databases
                             .contains(&(sid.clone(), db_name.clone()));
@@ -549,6 +587,8 @@ impl SqlWorkbenchView {
                     title,
                     read_only: src.read_only,
                     ssh_tag,
+                    db_count_badge,
+                    schema_picker_open,
                     badge_label: badge,
                     badge_bg: BG_CARD,
                     badge_fg: TEXT_SECONDARY,
@@ -612,6 +652,8 @@ impl SqlWorkbenchView {
                     title: rsrc.name.clone(),
                     read_only: rsrc.read_only,
                     ssh_tag: None,
+                    db_count_badge: None,
+                    schema_picker_open: false,
                     badge_label: badge,
                     badge_bg: ACCENT_RED_BG,
                     badge_fg: ACCENT_RED,
@@ -690,6 +732,65 @@ impl SqlWorkbenchView {
                         .text_size(crate::theme::text_micro())
                         .text_color(c(ACCENT_BLUE))
                         .child(label),
+                )
+            })
+            .when_some(spec.db_count_badge, |d, (vis, total)| {
+                let is_filtered = vis < total;
+                let active = spec.schema_picker_open;
+                let sid_pick = spec.source_id.to_owned();
+                let pill_id = SharedString::from(format!(
+                    "{}-src-dbs-{}",
+                    spec.id_prefix, spec.source_id
+                ));
+                d.child(
+                    div()
+                        .id(pill_id)
+                        .flex_shrink_0()
+                        .px_1p5()
+                        .py(px(1.0))
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .font_family("JetBrains Mono")
+                        .text_size(crate::theme::text_micro())
+                        .bg(c(if active || is_filtered {
+                            ACCENT_BLUE_BG
+                        } else {
+                            BG_CARD
+                        }))
+                        .text_color(c(if active || is_filtered {
+                            ACCENT_BLUE
+                        } else {
+                            TEXT_MUTED
+                        }))
+                        .hover(|s| s.bg(c(ACCENT_BLUE_BG)).text_color(c(ACCENT_BLUE)))
+                        .tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(format!(
+                                "已显示 {vis} / {total} 个数据库（点击选择）"
+                            ))
+                            .build(window, cx)
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                if this
+                                    .schema_picker
+                                    .as_ref()
+                                    .is_some_and(|p| p.source_id == sid_pick)
+                                {
+                                    this.schema_picker = None;
+                                    cx.notify();
+                                } else {
+                                    this.open_schema_picker(
+                                        sid_pick.clone(),
+                                        ev.position,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }),
+                        )
+                        .child(format!("{vis}/{total}")),
                 )
             })
             .child(
@@ -923,6 +1024,8 @@ struct SourceTreeRowSpec<'a> {
     title: String,
     read_only: bool,
     ssh_tag: Option<&'static str>,
+    db_count_badge: Option<(usize, usize)>,
+    schema_picker_open: bool,
     badge_label: &'static str,
     badge_bg: u32,
     badge_fg: u32,

@@ -945,11 +945,19 @@ impl SqlWorkbenchView {
                 view.sources = next_sources;
                 view.store.ssh_host_links.remove(&source_id);
                 view.store.tags_by_source.remove(&source_id);
+                view.store.visible_databases_by_source.remove(&source_id);
                 view.store.saved_password_ids.remove(&source_id);
                 view.expanded_sources.remove(&source_id);
                 view.connected_sources.remove(&source_id);
                 view.databases_by_source.remove(&source_id);
                 view.source_errors.remove(&source_id);
+                if view
+                    .schema_picker
+                    .as_ref()
+                    .is_some_and(|p| p.source_id == source_id)
+                {
+                    view.schema_picker = None;
+                }
                 view.overlay = None;
                 view.persist_state(cx);
                 view.set_transient_notice("已删除数据源", 3, cx);
