@@ -12,12 +12,11 @@ use gpui::{
 use gpui_base::input::{GutterColumn, InputHitArea};
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::Editor;
-use gpui_component::menu::ContextMenuExt as _;
 
 use super::editor_chrome::{
-    DraggedCodePath, build_code_area_context_menu, build_tab_context_menu,
-    build_tree_row_context_menu, byte_offset_to_utf16_line_col, external_drag_payload_for_path,
-    normalize_host_fs_path, selection_chip_label_fast, selection_toolbar_position,
+    CodeContextMenuTarget, DraggedCodePath, byte_offset_to_utf16_line_col,
+    external_drag_payload_for_path, normalize_host_fs_path, selection_chip_label_fast,
+    selection_toolbar_position,
 };
 use super::git::{CodeSideTool, GitLogDockSide};
 use super::icons::{
@@ -293,6 +292,9 @@ impl CodeWorkbenchView {
             )
             .when_some(self.overlay.clone(), |d, overlay| {
                 d.child(self.render_overlay(overlay, window, cx))
+            })
+            .when_some(self.context_menu.clone(), |d, menu| {
+                d.child(self.render_code_context_menu(menu, window, cx))
             })
     }
 
@@ -973,7 +975,6 @@ impl CodeWorkbenchView {
                     self.tree_rows.len(),
                     cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
                         let active_file = this.active_file().cloned();
-                        let tree_view = cx.entity().downgrade();
                         range
                             .filter_map(|ix| this.tree_rows.get(ix).map(|row| (ix, row.clone())))
                             .map(|(ix, row)| {
@@ -982,7 +983,6 @@ impl CodeWorkbenchView {
                                 let drag_label = row.display_name.clone();
                                 let can_drag_host = normalize_host_fs_path(&drag_path).is_some();
                                 let menu_path = row.path.clone();
-                                let menu_view = tree_view.clone();
                                 let is_dir = row.is_dir;
                                 let is_expanded = row.expanded;
                                 let is_selected =
@@ -1100,17 +1100,21 @@ impl CodeWorkbenchView {
                                             .truncate()
                                             .child(row.display_name.clone()),
                                     )
-                                    .context_menu(move |menu, window, cx| {
-                                        build_tree_row_context_menu(
-                                            menu,
-                                            menu_path.clone(),
-                                            is_dir,
-                                            is_expanded,
-                                            menu_view.clone(),
-                                            window,
-                                            cx,
-                                        )
-                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.open_context_menu(
+                                                ev.position,
+                                                CodeContextMenuTarget::TreeRow {
+                                                    path: menu_path.clone(),
+                                                    is_dir,
+                                                    expanded: is_expanded,
+                                                },
+                                                cx,
+                                            );
+                                        }),
+                                    )
                             })
                             .collect()
                     }),
@@ -1231,7 +1235,6 @@ impl CodeWorkbenchView {
                             let is_virtual = buf.is_some_and(|b| b.virtual_uri.is_some());
                             let can_drag_host =
                                 !is_virtual && normalize_host_fs_path(&drag_path).is_some();
-                            let tab_view = cx.entity().downgrade();
                             let has_left = ix > 0;
                             let has_right = ix + 1 < tab_count;
                             let has_others = tab_count > 1;
@@ -1350,19 +1353,23 @@ impl CodeWorkbenchView {
                                         }))
                                         .child(icon(IconName::X, 10.0).text_color(c(TEXT_MUTED))),
                                 )
-                                .context_menu(move |menu, window, cx| {
-                                    build_tab_context_menu(
-                                        menu,
-                                        menu_path.clone(),
-                                        pane,
-                                        has_others,
-                                        has_left,
-                                        has_right,
-                                        tab_view.clone(),
-                                        window,
-                                        cx,
-                                    )
-                                })
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.open_context_menu(
+                                            ev.position,
+                                            CodeContextMenuTarget::Tab {
+                                                path: menu_path.clone(),
+                                                pane,
+                                                has_others,
+                                                has_left,
+                                                has_right,
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                )
                         })),
                 )
                 .when_some(
@@ -1569,7 +1576,6 @@ impl CodeWorkbenchView {
                             let menu_path = editor_path.clone();
                             let menu_editor = buf.editor.clone();
                             let menu_readonly = buf.readonly;
-                            let menu_view = cx.entity().downgrade();
                             div()
                                 .id(SharedString::from(format!("code-editor-area-{pane:?}")))
                                 .relative()
@@ -1754,17 +1760,21 @@ impl CodeWorkbenchView {
                                         ),
                                     )
                                 })
-                                .context_menu(move |menu, window, cx| {
-                                    build_code_area_context_menu(
-                                        menu,
-                                        menu_path.clone(),
-                                        Some(menu_editor.clone()),
-                                        menu_readonly,
-                                        menu_view.clone(),
-                                        window,
-                                        cx,
-                                    )
-                                })
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.open_context_menu(
+                                            ev.position,
+                                            CodeContextMenuTarget::CodeArea {
+                                                path: menu_path.clone(),
+                                                editor: Some(menu_editor.clone()),
+                                                readonly: menu_readonly,
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                )
                         };
 
                         match md_mode {
@@ -1815,7 +1825,6 @@ impl CodeWorkbenchView {
     ) -> gpui::AnyElement {
         let base_dir = path.parent().map(Path::to_path_buf);
         let view = cx.entity().downgrade();
-        let menu_view = view.clone();
         let menu_path = path.to_path_buf();
         let sel_path = path.to_path_buf();
         let scroll_id = SharedString::from(format!("code-md-scroll-{pane:?}-{}", path.display()));
@@ -1911,17 +1920,21 @@ impl CodeWorkbenchView {
                     .overflow_y_scroll()
                     .px_6()
                     .py_5()
-                    .context_menu(move |menu, window, cx| {
-                        build_code_area_context_menu(
-                            menu,
-                            menu_path.clone(),
-                            None,
-                            true,
-                            menu_view.clone(),
-                            window,
-                            cx,
-                        )
-                    })
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.open_context_menu(
+                                ev.position,
+                                CodeContextMenuTarget::CodeArea {
+                                    path: menu_path.clone(),
+                                    editor: None,
+                                    readonly: true,
+                                },
+                                cx,
+                            );
+                        }),
+                    )
                     .child(
                         div()
                             .w_full()

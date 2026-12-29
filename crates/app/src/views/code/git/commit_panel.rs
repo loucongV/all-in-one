@@ -5,13 +5,12 @@ use std::path::PathBuf;
 use aio_code::{GitChangeEntry, GitFileKind, GitRepoSnapshot};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AppContext as _, Anchor, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px,
+    AppContext as _, Anchor, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use gpui_component::{Disableable as _, Sizable as _};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Textarea;
-use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::popover::Popover;
 
 use super::branches_modal::repo_swatch_color;
@@ -23,8 +22,8 @@ use crate::theme::{
     TREE_ROW_SELECTED_BG, c, compact_button, icon, primary_button, tip,
 };
 use crate::views::code::editor_chrome::{
-    DraggedCodePath, external_drag_payload_for_path, normalize_host_fs_path,
-    reveal_in_file_manager_label, reveal_path_in_file_manager,
+    CodeContextMenuTarget, DraggedCodePath, external_drag_payload_for_path,
+    normalize_host_fs_path,
 };
 use crate::views::code::{CodePanelResizeTarget, CodeWorkbenchView, EditorPane};
 use crate::views::workspace_sidebar::SidebarLayout;
@@ -1097,8 +1096,6 @@ impl CodeWorkbenchView {
         let drag_path = open_path.clone();
         let drag_label = entry.file_name().to_owned();
         let reveal_path = open_path.clone();
-        let copy_file_path = open_path.clone();
-        let menu_view = cx.entity().downgrade();
         let can_drag_or_reveal =
             kind != GitFileKind::Deleted && normalize_host_fs_path(&open_path).is_some();
         let rollback_repo = entry.repo_root.clone();
@@ -1140,29 +1137,20 @@ impl CodeWorkbenchView {
                     external_drag_payload_for_path(&drag.path, drag.is_dir)
                 })
             })
-            .context_menu(move |menu, _, _| {
-                let p_copy = copy_file_path.clone();
-                let p_reveal = reveal_path.clone();
-                let v_copy = menu_view.clone();
-                menu.item(
-                    PopupMenuItem::new("复制文件")
-                        .icon(IconName::ClipboardCopy)
-                        .disabled(!can_drag_or_reveal)
-                        .on_click(move |_, _, cx| {
-                            let _ = v_copy.update(cx, |this, cx| {
-                                this.copy_file_to_os_clipboard(p_copy.clone(), false, cx);
-                            });
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(reveal_in_file_manager_label())
-                        .icon(IconName::FolderOpen)
-                        .disabled(!can_drag_or_reveal)
-                        .on_click(move |_, _, cx| {
-                            reveal_path_in_file_manager(&p_reveal, cx);
-                        }),
-                )
-            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_context_menu(
+                        ev.position,
+                        CodeContextMenuTarget::CommitFile {
+                            path: reveal_path.clone(),
+                            can_reveal: can_drag_or_reveal,
+                        },
+                        cx,
+                    );
+                }),
+            )
             .child(self.render_git_checkbox(
                 SharedString::from(format!("code-git-chk-{repo_idx}-{group}-{ix}")),
                 checked,

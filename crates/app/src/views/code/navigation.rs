@@ -641,6 +641,12 @@ impl CodeWorkbenchView {
         }
         self.double_shift.reset();
 
+        if self.context_menu.is_some() && key == "escape" {
+            self.context_menu = None;
+            cx.notify();
+            return CodeKeyOutcome::Handled;
+        }
+
         // Overlay navigation takes priority when a popup is open.
         if let Some(overlay) = &self.overlay {
             if key == "escape" {

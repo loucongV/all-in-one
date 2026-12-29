@@ -332,6 +332,7 @@ pub struct CodeWorkbenchView {
     pub(super) failed_install_tool: Option<(String, String)>,
 
     pub(super) overlay: Option<CodeOverlay>,
+    context_menu: Option<editor_chrome::CodeContextMenu>,
     pub(super) workspace_browser: Entity<crate::views::dir_browser_view::DirBrowserView>,
     pub(super) wsl_distros: Vec<String>,
     pub(super) search_input: Entity<InputState>,
@@ -591,6 +592,7 @@ impl CodeWorkbenchView {
             auto_install_attempted: HashSet::new(),
             failed_install_tool: None,
             overlay: None,
+            context_menu: None,
             workspace_browser,
             wsl_distros: Vec::new(),
             search_input,
