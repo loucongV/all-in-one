@@ -207,7 +207,7 @@ pub(super) fn build_tab_context_menu(
                         div()
                             .text_size(crate::theme::text_caption())
                             .text_color(c(TEXT_MUTED))
-                            .child("Ctrl+F4"),
+                            .child("Ctrl+W"),
                     )
             })
             .on_click(move |_, w, cx| {

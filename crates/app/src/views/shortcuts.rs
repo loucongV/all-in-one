@@ -247,7 +247,7 @@ pub const SHORTCUT_CATALOG: &[ShortcutEntry] = &[
         category: ShortcutCategory::Code,
         title: "智能扩展 / 收缩选区",
         description: "沿语法树结构逐层扩大或缩小当前代码选中范围",
-        keys: &["Ctrl+W", "Ctrl+Shift+W"],
+        keys: &["Alt+Shift+→", "Alt+Shift+←"],
     },
     ShortcutEntry {
         category: ShortcutCategory::Code,
@@ -294,8 +294,8 @@ pub const SHORTCUT_CATALOG: &[ShortcutEntry] = &[
     ShortcutEntry {
         category: ShortcutCategory::Code,
         title: "关闭当前文件标签",
-        description: "关闭当前聚焦的代码编辑器标签页",
-        keys: &["Ctrl+F4"],
+        description: "关闭当前聚焦的代码编辑器标签页（打开 Diff 时关闭对比视图）",
+        keys: &["Ctrl+W", "Ctrl+F4"],
     },
     ShortcutEntry {
         category: ShortcutCategory::Code,

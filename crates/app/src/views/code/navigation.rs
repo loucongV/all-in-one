@@ -570,6 +570,20 @@ impl CodeWorkbenchView {
         true
     }
 
+    fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let other_pane = if self.active_pane == EditorPane::Primary {
+            EditorPane::Split
+        } else {
+            EditorPane::Primary
+        };
+        for pane in [self.active_pane, other_pane] {
+            if let Some(path) = self.active_file_in_pane(pane).cloned() {
+                self.close_tab(&path, pane, window, cx);
+                return;
+            }
+        }
+    }
+
     fn step_active_editor_search(
         &mut self,
         forward: bool,
@@ -694,9 +708,12 @@ impl CodeWorkbenchView {
             return CodeKeyOutcome::Ignored;
         }
 
-        // Active Diff view shortcuts: Escape closes, F7 / Alt+Down next diff, Shift+F7 / Alt+Up prev diff.
+        // Active Diff view shortcuts: Escape / Ctrl+W / Ctrl+F4 closes, F7 / Alt+Down next diff,
+        // Shift+F7 / Alt+Up prev diff.
         if self.git.active_diff.is_some() {
-            if !ctrl && !alt && !shift && key == "escape" {
+            if (!ctrl && !alt && !shift && key == "escape")
+                || (ctrl && !alt && !shift && (key.eq_ignore_ascii_case("w") || key == "f4"))
+            {
                 self.close_diff_view(cx);
                 return CodeKeyOutcome::Handled;
             }
@@ -869,21 +886,19 @@ impl CodeWorkbenchView {
             return CodeKeyOutcome::Handled;
         }
 
-        // Ctrl+W / Ctrl+Shift+W: AST smart expand / shrink selection.
-        if ctrl && !alt && !shift && key == "w" {
-            self.expand_selection(cx);
-            return CodeKeyOutcome::Handled;
-        }
-        if ctrl && !alt && shift && key == "w" {
-            self.shrink_selection(cx);
+        // Ctrl+W / Ctrl+F4: Close current file tab.
+        if ctrl && !alt && !shift && (key.eq_ignore_ascii_case("w") || key == "f4") {
+            self.close_active_tab(window, cx);
             return CodeKeyOutcome::Handled;
         }
 
-        // Ctrl+F4: Close current tab (IDEA standard).
-        if ctrl && !alt && !shift && key == "f4" {
-            if let Some(path) = self.active_file().cloned() {
-                self.close_tab(&path, self.active_pane, window, cx);
-            }
+        // Alt+Shift+Right / Alt+Shift+Left: AST smart expand / shrink selection.
+        if !ctrl && alt && shift && key == "right" && self.has_editor_focus(window, cx) {
+            self.expand_selection(cx);
+            return CodeKeyOutcome::Handled;
+        }
+        if !ctrl && alt && shift && key == "left" && self.has_editor_focus(window, cx) {
+            self.shrink_selection(cx);
             return CodeKeyOutcome::Handled;
         }
 

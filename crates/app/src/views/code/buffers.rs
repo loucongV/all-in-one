@@ -904,7 +904,7 @@ impl CodeWorkbenchView {
         }
     }
 
-    /// IDEA `Ctrl+W`: expands selection along OpenIDEA's Tree-sitter AST ranges.
+    /// `Alt+Shift+Right`: expands selection along OpenIDEA's Tree-sitter AST ranges.
     pub fn expand_selection(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.active_file().cloned() else {
             return;
@@ -939,7 +939,7 @@ impl CodeWorkbenchView {
         }
     }
 
-    /// IDEA `Ctrl+Shift+W`: shrinks selection back to the previous step.
+    /// `Alt+Shift+Left`: shrinks selection back to the previous step.
     pub fn shrink_selection(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.active_file().cloned() else {
             return;
