@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use aio_code::{
-    DiffOptions, GitChangeEntry, GitFileKind, GitRepoInfo, ParsedDiff, discover_git_repos,
+    DiffOptions, GitChangeEntry, GitFileKind, GitRepoInfo, GitRepoSnapshot, ParsedDiff,
+    discover_git_repos,
 };
 use gpui::{Context, ListOffset, ScrollStrategy, Window, px};
 use gpui_component::Theme;
@@ -255,32 +256,140 @@ impl CodeWorkbenchView {
         }
     }
 
-    pub fn diff_jump_hunk(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let Some(hunk_count) = self
-            .git
-            .active_diff
-            .as_ref()
-            .and_then(|d| d.rendered.as_ref())
-            .map(|r| r.hunks.len())
-            .filter(|&n| n > 0)
-        else {
-            return;
+    pub(super) fn diff_file_nav_count(&self) -> usize {
+        let Some(active) = self.git.active_diff.as_ref() else {
+            return 0;
         };
-        let cur = self.git.active_diff.as_ref().and_then(|d| d.active_hunk);
-        let next = match cur {
-            None => {
-                if delta >= 0 {
-                    0
+        self.diff_sibling_files(active).len()
+    }
+
+    fn diff_sibling_files(&self, active: &ActiveDiffView) -> Vec<DiffFileEntry> {
+        match &active.source {
+            DiffSource::WorkingTree { kind } => collect_working_diff_files(
+                &self.git.snapshots,
+                self.git.show_unversioned,
+                *kind == GitFileKind::Untracked,
+            ),
+            DiffSource::Stash { stash_ref } => self
+                .git
+                .stash_files_cache
+                .get(&(active.repo_root.clone(), stash_ref.clone()))
+                .map(|files| {
+                    files
+                        .iter()
+                        .map(|f| DiffFileEntry {
+                            repo_root: active.repo_root.clone(),
+                            rel_path: f.rel_path.clone(),
+                            source: DiffSource::Stash {
+                                stash_ref: stash_ref.clone(),
+                            },
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            DiffSource::Commit { hash, short_hash } => {
+                if self.git.selected_commit_hash.as_deref() == Some(hash.as_str()) {
+                    self.git
+                        .selected_commit_files
+                        .iter()
+                        .map(|f| DiffFileEntry {
+                            repo_root: active.repo_root.clone(),
+                            rel_path: f.rel_path.clone(),
+                            source: DiffSource::Commit {
+                                hash: hash.clone(),
+                                short_hash: short_hash.clone(),
+                            },
+                        })
+                        .collect()
                 } else {
-                    hunk_count - 1
+                    Vec::new()
                 }
             }
-            Some(idx) => {
-                let n = hunk_count as isize;
-                ((idx as isize + delta).rem_euclid(n)) as usize
-            }
+        }
+    }
+
+    pub fn diff_jump_hunk(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if delta == 0 {
+            return;
+        }
+        let Some(active) = self.git.active_diff.as_ref() else {
+            return;
         };
-        self.diff_scroll_to_hunk(next, cx);
+        if active.loading {
+            return;
+        }
+        let hunk_count = active
+            .rendered
+            .as_ref()
+            .map_or(0, |r| r.hunks.len());
+        let cur = active.active_hunk;
+        let files = self.diff_sibling_files(active);
+        let current_file_idx = files
+            .iter()
+            .position(|f| f.repo_root == active.repo_root && f.rel_path == active.rel_path);
+        let navigable_files = if current_file_idx.is_some() {
+            files.len()
+        } else {
+            0
+        };
+
+        match resolve_hunk_step(cur, hunk_count, delta, navigable_files) {
+            HunkStepOutcome::StayHunk(next_hunk) => {
+                self.diff_scroll_to_hunk(next_hunk, cx);
+            }
+            HunkStepOutcome::SwitchFile {
+                file_delta,
+                landing,
+            } => {
+                if let Some(cur_idx) = current_file_idx
+                    && !files.is_empty()
+                {
+                    let n = files.len() as isize;
+                    let next_idx = ((cur_idx as isize + file_delta).rem_euclid(n)) as usize;
+                    if let Some(target) = files.get(next_idx).cloned() {
+                        self.open_diff_file_entry(target, landing, cx);
+                    }
+                }
+            }
+            HunkStepOutcome::Noop => {}
+        }
+    }
+
+    fn open_diff_file_entry(
+        &mut self,
+        entry: DiffFileEntry,
+        landing: DiffInitialHunk,
+        cx: &mut Context<Self>,
+    ) {
+        match entry.source {
+            DiffSource::WorkingTree { kind } => {
+                let repo = self
+                    .git
+                    .repo_by_root(&entry.repo_root)
+                    .cloned()
+                    .unwrap_or_else(|| GitRepoInfo::from_host_root(entry.repo_root));
+                self.open_working_diff_for_repo(repo, entry.rel_path, kind, landing, cx);
+            }
+            DiffSource::Stash { stash_ref } => {
+                self.open_stash_diff_with_landing(
+                    entry.repo_root,
+                    stash_ref,
+                    entry.rel_path,
+                    landing,
+                    cx,
+                );
+            }
+            DiffSource::Commit { hash, short_hash } => {
+                self.open_commit_diff_with_landing(
+                    entry.repo_root,
+                    hash,
+                    short_hash,
+                    entry.rel_path,
+                    landing,
+                    cx,
+                );
+            }
+        }
     }
 
     pub fn diff_scroll_to_hunk(&mut self, hunk_idx: usize, cx: &mut Context<Self>) {
@@ -648,7 +757,8 @@ impl CodeWorkbenchView {
         self.git.commit_tab = CommitPanelTab::Commit;
         cx.emit(CodeWorkbenchEvent::EnsureSidebarOpen);
         self.refresh_git(cx);
-        self.open_working_diff_for_repo(repo, rel_path, kind, target_line, cx);
+        let landing = target_line.map_or(DiffInitialHunk::First, DiffInitialHunk::NearestLine);
+        self.open_working_diff_for_repo(repo, rel_path, kind, landing, cx);
     }
 
     pub fn open_working_diff_with_target_line(
@@ -664,7 +774,8 @@ impl CodeWorkbenchView {
             .repo_by_root(&repo_root)
             .cloned()
             .unwrap_or_else(|| GitRepoInfo::from_host_root(repo_root));
-        self.open_working_diff_for_repo(repo, rel_path, kind, target_line, cx);
+        let landing = target_line.map_or(DiffInitialHunk::First, DiffInitialHunk::NearestLine);
+        self.open_working_diff_for_repo(repo, rel_path, kind, landing, cx);
     }
 
     fn open_working_diff_for_repo(
@@ -672,7 +783,7 @@ impl CodeWorkbenchView {
         repo: GitRepoInfo,
         rel_path: String,
         kind: GitFileKind,
-        target_line: Option<u32>,
+        landing: DiffInitialHunk,
         cx: &mut Context<Self>,
     ) {
         let opts = DiffOptions {
@@ -714,8 +825,10 @@ impl CodeWorkbenchView {
                     view.loading = false;
                     match res {
                         Ok(Ok((diff, rendered))) => {
-                            if rendered.as_ref().is_some_and(|r| !r.hunks.is_empty()) {
-                                target_hunk = Some(find_hunk_index_for_line(&diff, target_line));
+                            if let Some(ref r) = rendered
+                                && !r.hunks.is_empty()
+                            {
+                                target_hunk = Some(resolve_initial_hunk(&diff, r.hunks.len(), landing));
                             }
                             view.diff = Arc::new(diff);
                             view.rendered = rendered;
@@ -740,6 +853,23 @@ impl CodeWorkbenchView {
         repo_root: PathBuf,
         stash_ref: String,
         rel_path: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_stash_diff_with_landing(
+            repo_root,
+            stash_ref,
+            rel_path,
+            DiffInitialHunk::First,
+            cx,
+        );
+    }
+
+    fn open_stash_diff_with_landing(
+        &mut self,
+        repo_root: PathBuf,
+        stash_ref: String,
+        rel_path: String,
+        landing: DiffInitialHunk,
         cx: &mut Context<Self>,
     ) {
         let Some(repo) = self.git.repo_by_root(&repo_root).cloned() else {
@@ -781,14 +911,16 @@ impl CodeWorkbenchView {
                 if this.git.diff_seq != seq {
                     return;
                 }
-                let mut jump_first = false;
+                let mut target_hunk = None;
                 if let Some(ref mut view) = this.git.active_diff {
                     view.loading = false;
                     match res {
                         Ok(Ok((diff, rendered))) => {
-                            jump_first = rendered
-                                .as_ref()
-                                .is_some_and(|r| !r.hunks.is_empty());
+                            if let Some(ref r) = rendered
+                                && !r.hunks.is_empty()
+                            {
+                                target_hunk = Some(resolve_initial_hunk(&diff, r.hunks.len(), landing));
+                            }
                             view.diff = Arc::new(diff);
                             view.rendered = rendered;
                         }
@@ -797,8 +929,8 @@ impl CodeWorkbenchView {
                     }
                 }
                 this.sync_diff_wrap_list_counts(false);
-                if jump_first {
-                    this.diff_scroll_to_hunk(0, cx);
+                if let Some(hunk_idx) = target_hunk {
+                    this.diff_scroll_to_hunk(hunk_idx, cx);
                 } else {
                     cx.notify();
                 }
@@ -813,6 +945,25 @@ impl CodeWorkbenchView {
         hash: String,
         short_hash: String,
         rel_path: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_commit_diff_with_landing(
+            repo_root,
+            hash,
+            short_hash,
+            rel_path,
+            DiffInitialHunk::First,
+            cx,
+        );
+    }
+
+    fn open_commit_diff_with_landing(
+        &mut self,
+        repo_root: PathBuf,
+        hash: String,
+        short_hash: String,
+        rel_path: String,
+        landing: DiffInitialHunk,
         cx: &mut Context<Self>,
     ) {
         let Some(repo) = self.git.repo_by_root(&repo_root).cloned() else {
@@ -855,14 +1006,16 @@ impl CodeWorkbenchView {
                 if this.git.diff_seq != seq {
                     return;
                 }
-                let mut jump_first = false;
+                let mut target_hunk = None;
                 if let Some(ref mut view) = this.git.active_diff {
                     view.loading = false;
                     match res {
                         Ok(Ok((diff, rendered))) => {
-                            jump_first = rendered
-                                .as_ref()
-                                .is_some_and(|r| !r.hunks.is_empty());
+                            if let Some(ref r) = rendered
+                                && !r.hunks.is_empty()
+                            {
+                                target_hunk = Some(resolve_initial_hunk(&diff, r.hunks.len(), landing));
+                            }
                             view.diff = Arc::new(diff);
                             view.rendered = rendered;
                         }
@@ -871,8 +1024,8 @@ impl CodeWorkbenchView {
                     }
                 }
                 this.sync_diff_wrap_list_counts(false);
-                if jump_first {
-                    this.diff_scroll_to_hunk(0, cx);
+                if let Some(hunk_idx) = target_hunk {
+                    this.diff_scroll_to_hunk(hunk_idx, cx);
                 } else {
                     cx.notify();
                 }
@@ -1807,6 +1960,140 @@ fn find_repo_for_host_path(
     })
 }
 
+#[derive(Debug, Clone)]
+struct DiffFileEntry {
+    repo_root: PathBuf,
+    rel_path: String,
+    source: DiffSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffInitialHunk {
+    First,
+    Last,
+    NearestLine(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HunkStepOutcome {
+    StayHunk(usize),
+    SwitchFile {
+        file_delta: isize,
+        landing: DiffInitialHunk,
+    },
+    Noop,
+}
+
+/// Resolves a diff hunk navigation step (`+1` next / `-1` prev):
+/// - Advances within the current file when more hunks remain in that direction.
+/// - At the last hunk going forward (or first hunk going backward) — or in a 0-hunk file —
+///   jumps directly into the adjacent changed file when multiple files exist.
+/// - Falls back to wrapping within the current file only when it is the sole file.
+fn resolve_hunk_step(
+    active_hunk: Option<usize>,
+    hunk_count: usize,
+    delta: isize,
+    file_count: usize,
+) -> HunkStepOutcome {
+    if delta == 0 {
+        return HunkStepOutcome::Noop;
+    }
+    let forward = delta > 0;
+    let has_other_files = file_count > 1;
+
+    if hunk_count == 0 {
+        return if has_other_files {
+            HunkStepOutcome::SwitchFile {
+                file_delta: if forward { 1 } else { -1 },
+                landing: if forward {
+                    DiffInitialHunk::First
+                } else {
+                    DiffInitialHunk::Last
+                },
+            }
+        } else {
+            HunkStepOutcome::Noop
+        };
+    }
+
+    match active_hunk {
+        None => HunkStepOutcome::StayHunk(if forward { 0 } else { hunk_count - 1 }),
+        Some(idx) => {
+            if forward {
+                if idx + 1 < hunk_count {
+                    HunkStepOutcome::StayHunk(idx + 1)
+                } else if has_other_files {
+                    HunkStepOutcome::SwitchFile {
+                        file_delta: 1,
+                        landing: DiffInitialHunk::First,
+                    }
+                } else {
+                    HunkStepOutcome::StayHunk(0)
+                }
+            } else if idx > 0 {
+                HunkStepOutcome::StayHunk(idx - 1)
+            } else if has_other_files {
+                HunkStepOutcome::SwitchFile {
+                    file_delta: -1,
+                    landing: DiffInitialHunk::Last,
+                }
+            } else {
+                HunkStepOutcome::StayHunk(hunk_count - 1)
+            }
+        }
+    }
+}
+
+/// Collects working-tree changed files in the exact top-to-bottom order shown in the Commit panel:
+/// tracked `Changes` across repos first, followed by `Unversioned Files` when visible (or active).
+fn collect_working_diff_files(
+    snapshots: &[GitRepoSnapshot],
+    show_unversioned: bool,
+    current_is_untracked: bool,
+) -> Vec<DiffFileEntry> {
+    let mut files = Vec::new();
+    for snap in snapshots {
+        for entry in &snap.changes {
+            let kind = entry.primary_kind();
+            if kind != GitFileKind::Untracked {
+                files.push(DiffFileEntry {
+                    repo_root: snap.repo.host_root.clone(),
+                    rel_path: entry.rel_path.clone(),
+                    source: DiffSource::WorkingTree { kind },
+                });
+            }
+        }
+    }
+    if show_unversioned || current_is_untracked {
+        for snap in snapshots {
+            for entry in &snap.changes {
+                let kind = entry.primary_kind();
+                if kind == GitFileKind::Untracked {
+                    files.push(DiffFileEntry {
+                        repo_root: snap.repo.host_root.clone(),
+                        rel_path: entry.rel_path.clone(),
+                        source: DiffSource::WorkingTree { kind },
+                    });
+                }
+            }
+        }
+    }
+    files
+}
+
+fn resolve_initial_hunk(diff: &ParsedDiff, hunk_count: usize, landing: DiffInitialHunk) -> usize {
+    if hunk_count == 0 {
+        return 0;
+    }
+    match landing {
+        DiffInitialHunk::First => 0,
+        DiffInitialHunk::Last => hunk_count - 1,
+        DiffInitialHunk::NearestLine(line) => {
+            find_hunk_index_for_line(diff, Some(line)).min(hunk_count - 1)
+        }
+    }
+}
+
 /// Picks the hunk index closest to a 1-based `target_line` (e.g. from `#L200-L206`),
 /// defaulting to hunk `0` when no target line is provided.
 fn find_hunk_index_for_line(diff: &ParsedDiff, target_line: Option<u32>) -> usize {
@@ -1832,4 +2119,60 @@ fn find_hunk_index_for_line(diff: &ParsedDiff, target_line: Option<u32>) -> usiz
         })
         .map(|(idx, _)| idx)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod diff_nav_tests {
+    use super::*;
+
+    #[test]
+    fn hunk_step_advances_into_next_and_prev_files_at_boundaries() {
+        // Within current file
+        assert_eq!(
+            resolve_hunk_step(Some(1), 4, 1, 3),
+            HunkStepOutcome::StayHunk(2)
+        );
+        assert_eq!(
+            resolve_hunk_step(Some(2), 4, -1, 3),
+            HunkStepOutcome::StayHunk(1)
+        );
+
+        // Last hunk + forward -> jump to next file's first hunk
+        assert_eq!(
+            resolve_hunk_step(Some(3), 4, 1, 3),
+            HunkStepOutcome::SwitchFile {
+                file_delta: 1,
+                landing: DiffInitialHunk::First,
+            }
+        );
+
+        // First hunk + backward -> jump to previous file's last hunk
+        assert_eq!(
+            resolve_hunk_step(Some(0), 4, -1, 3),
+            HunkStepOutcome::SwitchFile {
+                file_delta: -1,
+                landing: DiffInitialHunk::Last,
+            }
+        );
+
+        // Single file still wraps cleanly within that file
+        assert_eq!(
+            resolve_hunk_step(Some(3), 4, 1, 1),
+            HunkStepOutcome::StayHunk(0)
+        );
+        assert_eq!(
+            resolve_hunk_step(Some(0), 4, -1, 1),
+            HunkStepOutcome::StayHunk(3)
+        );
+
+        // Zero-hunk (binary/empty) file skips directly to adjacent file when multiple exist
+        assert_eq!(
+            resolve_hunk_step(None, 0, 1, 3),
+            HunkStepOutcome::SwitchFile {
+                file_delta: 1,
+                landing: DiffInitialHunk::First,
+            }
+        );
+        assert_eq!(resolve_hunk_step(None, 0, 1, 1), HunkStepOutcome::Noop);
+    }
 }

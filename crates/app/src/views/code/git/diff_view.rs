@@ -825,7 +825,22 @@ impl CodeWorkbenchView {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(
+                    .child({
+                        let has_other_files = self.diff_file_nav_count() > 1;
+                        let can_nav_hunk = hunk_count > 0 || has_other_files;
+                        let at_first_hunk = active.active_hunk == Some(0) || hunk_count == 0;
+                        let at_last_hunk = hunk_count == 0
+                            || active.active_hunk.is_some_and(|i| i + 1 >= hunk_count);
+                        let prev_tip = if at_first_hunk && has_other_files {
+                            "上一处差异 · 跳至上一文件 (Shift+F7 / Alt+↑)"
+                        } else {
+                            "上一处差异 (Shift+F7 / Alt+↑)"
+                        };
+                        let next_tip = if at_last_hunk && has_other_files {
+                            "下一处差异 · 跳至下一文件 (F7 / Alt+↓)"
+                        } else {
+                            "下一处差异 (F7 / Alt+↓)"
+                        };
                         // Left: Prev/Next Difference + compact monospace counter
                         div()
                             .flex()
@@ -837,12 +852,12 @@ impl CodeWorkbenchView {
                                     .w(px(26.0))
                                     .h(px(26.0))
                                     .justify_center()
-                                    .tooltip(tip("上一处差异 (Shift+F7 / Alt+↑)"))
+                                    .tooltip(tip(prev_tip))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.diff_jump_hunk(-1, cx);
                                     }))
                                     .child(icon(IconName::ArrowUp, 14.0).text_color(c(
-                                        if hunk_count > 0 {
+                                        if can_nav_hunk {
                                             TEXT_PRIMARY
                                         } else {
                                             TEXT_MUTED
@@ -854,12 +869,12 @@ impl CodeWorkbenchView {
                                     .w(px(26.0))
                                     .h(px(26.0))
                                     .justify_center()
-                                    .tooltip(tip("下一处差异 (F7 / Alt+↓)"))
+                                    .tooltip(tip(next_tip))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.diff_jump_hunk(1, cx);
                                     }))
                                     .child(icon(IconName::ArrowDown, 14.0).text_color(c(
-                                        if hunk_count > 0 {
+                                        if can_nav_hunk {
                                             TEXT_PRIMARY
                                         } else {
                                             TEXT_MUTED
@@ -876,8 +891,8 @@ impl CodeWorkbenchView {
                                         .whitespace_nowrap()
                                         .child(diff_counter_text),
                                 )
-                            }),
-                    )
+                            })
+                    })
                     .child(
                         // Right: +A -D stats + unified compact action capsule + Close
                         div()
