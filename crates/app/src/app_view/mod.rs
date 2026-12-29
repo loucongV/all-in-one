@@ -310,6 +310,7 @@ pub struct AioApp {
     pub inspector_tab: InspectorTab,
     pub preview: Option<PreviewContent>,
     pub ppt_preview_viewer: Option<Entity<crate::views::ppt_viewer::PptViewerView>>,
+    pub mermaid_preview_viewer: Option<Entity<crate::views::mermaid::MermaidModalView>>,
     #[cfg(target_os = "windows")]
     win_external_drag_in_flight: std::rc::Rc<std::cell::Cell<bool>>,
     pub preview_raw: bool,
@@ -1267,6 +1268,7 @@ impl AioApp {
             inspector_tab: InspectorTab::Changes,
             preview: None,
             ppt_preview_viewer: None,
+            mermaid_preview_viewer: None,
             #[cfg(target_os = "windows")]
             win_external_drag_in_flight: std::rc::Rc::new(std::cell::Cell::new(false)),
             preview_raw: false,
@@ -1543,6 +1545,7 @@ impl AioApp {
         self.extensions.close_editor();
         self.active_modal = None;
         self.ppt_preview_viewer = None;
+        self.mermaid_preview_viewer = None;
         self.modal_error = None;
         if closing_mermaid {
             crate::views::mermaid::close_mermaid_modal(cx);
@@ -1847,6 +1850,17 @@ impl AioApp {
         self.modal_error = None;
         self.ppt_preview_viewer = None;
         crate::views::mermaid::prepare_mermaid_modal(&source, initial_zoom, cx);
+        let weak = cx.entity().downgrade();
+        let viewer_source = source.clone();
+        let viewer = cx.new(|_| {
+            crate::views::mermaid::MermaidModalView::new(viewer_source, move |cx| {
+                let weak = weak.clone();
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |app, cx| app.close_modal(cx));
+                });
+            })
+        });
+        self.mermaid_preview_viewer = Some(viewer);
         self.active_modal = Some(ActiveModal::MermaidPreview { source });
         cx.notify();
     }

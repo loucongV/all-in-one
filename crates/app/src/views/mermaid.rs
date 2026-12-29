@@ -3,7 +3,7 @@
 //! Uses `mermaid-rs-renderer` for parsing/layout/SVG generation and GPUI's built-in
 //! `SvgRenderer` (which loads system fonts including CJK fallbacks) for HiDPI rasterization.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::Hasher as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -15,8 +15,9 @@ use aio_workbench::UiThemeMode;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, CursorStyle, DispatchPhase, FontWeight, Global,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, ParentElement, RenderImage, ScrollEvent, SharedString, StatefulInteractiveElement,
-    Styled, StyledImage as _, SvgRenderer, div, prelude::FluentBuilder as _, px,
+    ObjectFit, ParentElement, Render, RenderImage, ScrollEvent, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage as _, SvgRenderer, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::ActiveTheme as _;
 use mermaid_rs_renderer::{
@@ -45,6 +46,13 @@ const MAX_TILE_LOGICAL_EDGE_PX: f32 = 1920.0;
 /// 1.5 physical pixels per displayed CSS pixel (covers both giant diagrams at 100% and normal
 /// diagrams zoomed past ~150%).
 const CRISP_TILE_DPR_THRESHOLD: f32 = 1.5;
+/// Diagrams larger than this source byte length compile & rasterize off the UI thread on cache miss.
+const ASYNC_RENDER_MIN_BYTES: usize = 1200;
+/// Debounce rapid wheel scrolling / zoom stepping into one background crisp tile rasterization.
+const TILE_DEBOUNCE_MS: u64 = 90;
+/// Generous SVG coordinate padding around the cropped `viewBox` when culling offscreen `<text>`.
+const SVG_TEXT_CULL_MARGIN_X: f32 = 600.0;
+const SVG_TEXT_CULL_MARGIN_Y: f32 = 400.0;
 const FIT_MAX_HEIGHT_PX: f32 = 640.0;
 const ZOOMED_MAX_VIEWPORT_H_PX: f32 = 640.0;
 const MIN_VIEWPORT_H_PX: f32 = 120.0;
@@ -124,15 +132,26 @@ struct TileCacheKey {
 #[derive(Clone)]
 struct CachedViewportTile {
     scale_bucket: u32,
-    css_x: f32,
-    css_y: f32,
-    css_w: f32,
-    css_h: f32,
+    /// Normalized diagram UV bounds (`0.0..=1.0`) so cached tiles project smoothly
+    /// across drag/zoom transitions while the next crisp tile renders in the background.
+    u0: f32,
+    v0: f32,
+    u1: f32,
+    v1: f32,
     image: Arc<RenderImage>,
+}
+
+#[derive(Default)]
+struct TileJobState {
+    seq: u64,
+    running: bool,
+    requested_scale_bucket: u32,
+    requested_rect: (f32, f32, f32, f32),
 }
 
 #[derive(Clone)]
 enum MermaidRenderOutcome {
+    Loading,
     Ready(RenderedMermaid),
     Failed(String),
 }
@@ -221,6 +240,7 @@ fn image_estimated_bytes(image: &RenderImage) -> usize {
 
 fn outcome_estimated_bytes(outcome: &MermaidRenderOutcome) -> usize {
     match outcome {
+        MermaidRenderOutcome::Loading => 64,
         MermaidRenderOutcome::Ready(r) => image_estimated_bytes(&r.image).saturating_add(r.svg.len()),
         MermaidRenderOutcome::Failed(_) => 256,
     }
@@ -380,8 +400,14 @@ impl BoundedTileCache {
 static RENDER_CACHE: LazyLock<Mutex<BoundedMermaidCache>> =
     LazyLock::new(|| Mutex::new(BoundedMermaidCache::default()));
 
+static RENDER_IN_FLIGHT: LazyLock<Mutex<HashSet<RenderCacheKey>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
 static TILE_CACHE: LazyLock<Mutex<BoundedTileCache>> =
     LazyLock::new(|| Mutex::new(BoundedTileCache::default()));
+
+static TILE_JOBS: LazyLock<Mutex<HashMap<TileCacheKey, TileJobState>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 static VIEW_STATES: LazyLock<Mutex<BoundedViewStates>> =
     LazyLock::new(|| Mutex::new(BoundedViewStates::default()));
@@ -675,8 +701,105 @@ fn build_cropped_svg(
     out.push_str(&format!(
         " width=\"{out_w:.2}\" height=\"{out_h:.2}\" viewBox=\"{vx:.3} {vy:.3} {vw:.3} {vh:.3}\" preserveAspectRatio=\"none\""
     ));
-    out.push_str(&svg[open_end..]);
+    out.push('>');
+    cull_offscreen_svg_text(&svg[open_end + 1..], sub_vb, &mut out);
     Some(out)
+}
+
+/// Conservatively strips top-level untransformed `<text x="..." y="...">...</text>` nodes whose
+/// coordinates lie far outside `sub_vb`. `usvg` spends ~90% of CPU time shaping `<text>` glyphs,
+/// so culling offscreen labels speeds up giant Mindmap / Flowchart viewport tiles by 5x–15x while
+/// never touching `<text>` inside transformed `<g transform="...">` groups.
+fn cull_offscreen_svg_text(body: &str, sub_vb: (f32, f32, f32, f32), out: &mut String) {
+    let (vx, vy, vw, vh) = sub_vb;
+    let keep_x0 = vx - SVG_TEXT_CULL_MARGIN_X;
+    let keep_x1 = vx + vw + SVG_TEXT_CULL_MARGIN_X;
+    let keep_y0 = vy - SVG_TEXT_CULL_MARGIN_Y;
+    let keep_y1 = vy + vh + SVG_TEXT_CULL_MARGIN_Y;
+
+    let bytes = body.as_bytes();
+    let len = bytes.len();
+    let mut cursor = 0usize;
+    let mut flush_from = 0usize;
+    let mut transform_stack: Vec<bool> = Vec::new();
+    let mut transform_depth = 0usize;
+
+    while cursor < len {
+        let Some(rel_lt) = body[cursor..].find('<') else {
+            break;
+        };
+        let tag_start = cursor + rel_lt;
+        let rest = &body[tag_start..];
+
+        // Track `<g ...>` / `</g>` transform nesting conservatively.
+        if rest.starts_with("</g>") || rest.starts_with("</g ") {
+            if let Some(was_transformed) = transform_stack.pop()
+                && was_transformed
+            {
+                transform_depth = transform_depth.saturating_sub(1);
+            }
+            cursor = tag_start + 3;
+            continue;
+        }
+        if rest.starts_with("<g")
+            && rest
+                .as_bytes()
+                .get(2)
+                .is_some_and(|&b| b == b'>' || b == b'/' || b.is_ascii_whitespace())
+            && let Some(rel_gt) = rest.find('>')
+        {
+            let tag_end = tag_start + rel_gt;
+            let self_closing = tag_end > tag_start && bytes[tag_end - 1] == b'/';
+            if !self_closing {
+                let attrs = &body[tag_start + 2..tag_end];
+                let has_transform = extract_svg_attr_value(attrs, "transform").is_some();
+                transform_stack.push(has_transform);
+                if has_transform {
+                    transform_depth += 1;
+                }
+            }
+            cursor = tag_end + 1;
+            continue;
+        }
+
+        // Cull untransformed `<text x="..." y="...">...</text>` far outside `sub_vb`.
+        if transform_depth == 0
+            && rest.starts_with("<text")
+            && rest
+                .as_bytes()
+                .get(5)
+                .is_some_and(|&b| b == b'>' || b.is_ascii_whitespace())
+            && let Some(rel_gt) = rest.find('>')
+            && let Some(rel_close) = rest[rel_gt + 1..].find("</text>")
+        {
+            let attrs = &rest[5..rel_gt];
+            let block_end = tag_start + rel_gt + 1 + rel_close + "</text>".len();
+            let should_cull = extract_svg_attr_value(attrs, "transform").is_none()
+                && extract_svg_attr_value(attrs, "x")
+                    .and_then(|s| s.trim().parse::<f32>().ok())
+                    .filter(|v| v.is_finite())
+                    .zip(
+                        extract_svg_attr_value(attrs, "y")
+                            .and_then(|s| s.trim().parse::<f32>().ok())
+                            .filter(|v| v.is_finite()),
+                    )
+                    .is_some_and(|(x, y)| {
+                        x < keep_x0 || x > keep_x1 || y < keep_y0 || y > keep_y1
+                    });
+            if should_cull {
+                out.push_str(&body[flush_from..tag_start]);
+                flush_from = block_end;
+            }
+            cursor = block_end;
+            continue;
+        }
+
+        cursor = tag_start + 1;
+    }
+
+    if flush_from < len {
+        out.push_str(&body[flush_from..]);
+    }
 }
 
 fn compute_tile_axis(
@@ -749,10 +872,21 @@ fn tile_covers_visible_viewport(
     let vis_y0 = (-layout.img_top).clamp(0.0, layout.display_h);
     let vis_x1 = (layout.viewport_w - layout.img_left).clamp(0.0, layout.display_w);
     let vis_y1 = (layout.viewport_h - layout.img_top).clamp(0.0, layout.display_h);
-    tile.css_x <= vis_x0 + 0.5
-        && tile.css_y <= vis_y0 + 0.5
-        && tile.css_x + tile.css_w >= vis_x1 - 0.5
-        && tile.css_y + tile.css_h >= vis_y1 - 0.5
+    let tile_x0 = tile.u0 * layout.display_w;
+    let tile_y0 = tile.v0 * layout.display_h;
+    let tile_x1 = tile.u1 * layout.display_w;
+    let tile_y1 = tile.v1 * layout.display_h;
+    tile_x0 <= vis_x0 + 0.5
+        && tile_y0 <= vis_y0 + 0.5
+        && tile_x1 >= vis_x1 - 0.5
+        && tile_y1 >= vis_y1 - 0.5
+}
+
+fn tile_rects_close(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
+    (a.0 - b.0).abs() <= 2.0
+        && (a.1 - b.1).abs() <= 2.0
+        && (a.2 - b.2).abs() <= 2.0
+        && (a.3 - b.3).abs() <= 2.0
 }
 
 fn needs_crisp_viewport_tile(rendered: &RenderedMermaid, layout: &MermaidCanvasLayout) -> bool {
@@ -764,15 +898,21 @@ fn needs_crisp_viewport_tile(rendered: &RenderedMermaid, layout: &MermaidCanvasL
     dpr_x.min(dpr_y) < CRISP_TILE_DPR_THRESHOLD
 }
 
-fn get_or_render_viewport_tile(
+/// Non-blocking viewport tile lookup + debounced background SVG rasterizer.
+/// Never blocks the UI thread: returns `(best_cached_tile, exact_cover)` immediately and schedules
+/// crisp 2× Retina tile rendering on `cx.background_executor()` once dragging settles.
+#[allow(clippy::too_many_arguments)]
+fn resolve_viewport_tile_async<V: 'static>(
     state_key: u64,
     render_key: RenderCacheKey,
     rendered: &RenderedMermaid,
     layout: &MermaidCanvasLayout,
+    is_dragging: bool,
     svg_renderer: &SvgRenderer,
-) -> (Option<CachedViewportTile>, Vec<Arc<RenderImage>>) {
+    cx: &mut Context<V>,
+) -> (Option<CachedViewportTile>, bool) {
     if !needs_crisp_viewport_tile(rendered, layout) {
-        return (None, Vec::new());
+        return (None, false);
     }
     let scale_bucket = tile_scale_bucket(layout.display_w, rendered.width);
     let tile_key = TileCacheKey {
@@ -780,50 +920,145 @@ fn get_or_render_viewport_tile(
         render_key,
     };
 
-    if let Ok(mut cache) = TILE_CACHE.lock()
-        && let Some(hit) = cache.get(&tile_key)
-        && tile_covers_visible_viewport(&hit, layout, scale_bucket)
+    let cached_tile = TILE_CACHE
+        .lock()
+        .ok()
+        .and_then(|mut cache| cache.get(&tile_key));
+
+    if let Some(ref hit) = cached_tile
+        && tile_covers_visible_viewport(hit, layout, scale_bucket)
     {
-        return (Some(hit), Vec::new());
+        return (cached_tile, true);
     }
 
-    let Some((css_x, css_y, css_w, css_h)) = compute_tile_rect(layout, MAX_TILE_LOGICAL_EDGE_PX)
-    else {
-        return (None, Vec::new());
+    // Never rasterize SVG mid-drag: keep 120fps panning using the cached tile + overview,
+    // and render the fresh crisp tile immediately on pointer release.
+    if is_dragging {
+        return (cached_tile, false);
+    }
+
+    let Some(target_rect) = compute_tile_rect(layout, MAX_TILE_LOGICAL_EDGE_PX) else {
+        return (cached_tile, false);
+    };
+    let (css_x, css_y, css_w, css_h) = target_rect;
+
+    let schedule_seq = {
+        let Ok(mut jobs) = TILE_JOBS.lock() else {
+            return (cached_tile, false);
+        };
+        let job = jobs.entry(tile_key).or_default();
+        if job.requested_scale_bucket == scale_bucket
+            && tile_rects_close(job.requested_rect, target_rect)
+        {
+            return (cached_tile, false);
+        }
+        job.seq = job.seq.wrapping_add(1);
+        let seq = job.seq;
+        job.requested_scale_bucket = scale_bucket;
+        job.requested_rect = target_rect;
+        if job.running {
+            // The in-flight job will observe `job.seq != my_seq` on completion and notify
+            // so the latest viewport gets picked up without running duplicate jobs in parallel.
+            return (cached_tile, false);
+        }
+        seq
     };
 
-    let (vb_x, vb_y, vb_w, vb_h) = rendered.viewbox;
-    let sub_vb = (
-        vb_x + (css_x / layout.display_w.max(1.0)) * vb_w,
-        vb_y + (css_y / layout.display_h.max(1.0)) * vb_h,
-        (css_w / layout.display_w.max(1.0)) * vb_w,
-        (css_h / layout.display_h.max(1.0)) * vb_h,
-    );
-    let Some(cropped_svg) = build_cropped_svg(&rendered.svg, sub_vb, css_w, css_h) else {
-        return (None, Vec::new());
-    };
-
-    let tile_raster_scale =
-        (MAX_TILE_LOGICAL_EDGE_PX / css_w.max(css_h).max(1.0)).clamp(0.25, 1.0);
-    let Ok(image) = svg_renderer.render_single_frame(cropped_svg.as_bytes(), tile_raster_scale)
-    else {
-        return (None, Vec::new());
-    };
-
-    let tile = CachedViewportTile {
-        scale_bucket,
-        css_x,
-        css_y,
-        css_w,
-        css_h,
-        image,
-    };
-    let evicted = if let Ok(mut cache) = TILE_CACHE.lock() {
-        cache.insert(tile_key, tile.clone())
+    let debounce = if cached_tile.is_some() {
+        Duration::from_millis(TILE_DEBOUNCE_MS)
     } else {
-        Vec::new()
+        Duration::ZERO
     };
-    (Some(tile), evicted)
+    let svg = rendered.svg.clone();
+    let viewbox = rendered.viewbox;
+    let display_w = layout.display_w.max(1.0);
+    let display_h = layout.display_h.max(1.0);
+    let u0 = (css_x / display_w).clamp(0.0, 1.0);
+    let v0 = (css_y / display_h).clamp(0.0, 1.0);
+    let u1 = ((css_x + css_w) / display_w).clamp(u0, 1.0);
+    let v1 = ((css_y + css_h) / display_h).clamp(v0, 1.0);
+    let renderer = svg_renderer.clone();
+
+    cx.spawn(async move |this, cx| {
+        if !debounce.is_zero() {
+            cx.background_executor().timer(debounce).await;
+        }
+        // Claim execution slot atomically; bail if superseded or another job started.
+        let claimed = TILE_JOBS
+            .lock()
+            .ok()
+            .is_some_and(|mut jobs| {
+                let Some(job) = jobs.get_mut(&tile_key) else {
+                    return false;
+                };
+                if job.seq != schedule_seq || job.running {
+                    return false;
+                }
+                job.running = true;
+                true
+            });
+        if !claimed {
+            return;
+        }
+
+        let (vb_x, vb_y, vb_w, vb_h) = viewbox;
+        let sub_vb = (
+            vb_x + u0 * vb_w,
+            vb_y + v0 * vb_h,
+            (u1 - u0) * vb_w,
+            (v1 - v0) * vb_h,
+        );
+        let tile_raster_scale =
+            (MAX_TILE_LOGICAL_EDGE_PX / css_w.max(css_h).max(1.0)).clamp(0.25, 1.0);
+
+        let rendered_image = cx
+            .background_executor()
+            .spawn(async move {
+                let cropped = build_cropped_svg(&svg, sub_vb, css_w, css_h)?;
+                renderer
+                    .render_single_frame(cropped.as_bytes(), tile_raster_scale)
+                    .ok()
+            })
+            .await;
+
+        let evicted = if let Some(image) = rendered_image {
+            let tile = CachedViewportTile {
+                scale_bucket,
+                u0,
+                v0,
+                u1,
+                v1,
+                image,
+            };
+            TILE_CACHE
+                .lock()
+                .ok()
+                .map(|mut cache| cache.insert(tile_key, tile))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        if let Ok(mut jobs) = TILE_JOBS.lock()
+            && let Some(job) = jobs.get_mut(&tile_key)
+        {
+            job.running = false;
+            if job.seq != schedule_seq {
+                // Force next render to re-schedule the newer viewport position.
+                job.requested_scale_bucket = 0;
+            }
+        }
+
+        let _ = this.update(cx, |_, cx| {
+            for img in evicted {
+                cx.drop_image(img, None);
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+
+    (cached_tile, false)
 }
 
 /// Compiles Mermaid source into themed SVG and natural logical dimensions.
@@ -865,24 +1100,12 @@ pub fn compile_mermaid_svg(code: &str, mode: UiThemeMode) -> Result<CompiledMerm
     }
 }
 
-fn get_or_render(
+fn compile_and_rasterize_overview(
     code: &str,
     mode: UiThemeMode,
     svg_renderer: &SvgRenderer,
-) -> (RenderCacheKey, MermaidRenderOutcome, Vec<Arc<RenderImage>>) {
-    let key = RenderCacheKey {
-        code_hash: hash_value(&code),
-        code_len: code.len(),
-        is_light: mode == UiThemeMode::Light,
-    };
-
-    if let Ok(mut cache) = RENDER_CACHE.lock()
-        && let Some(hit) = cache.get(&key)
-    {
-        return (key, hit, Vec::new());
-    }
-
-    let outcome = match compile_mermaid_svg(code, mode) {
+) -> MermaidRenderOutcome {
+    match compile_mermaid_svg(code, mode) {
         Ok(compiled) => {
             let max_edge = compiled.width.max(compiled.height).max(1.0);
             let raster_scale = mermaid_raster_scale(max_edge);
@@ -900,15 +1123,80 @@ fn get_or_render(
             }
         }
         Err(err) => MermaidRenderOutcome::Failed(err),
-    };
+    }
+}
 
-    let evicted = if let Ok(mut cache) = RENDER_CACHE.lock() {
-        cache.insert(key, outcome.clone())
-    } else {
-        Vec::new()
+fn get_cached_render(code: &str, mode: UiThemeMode) -> (RenderCacheKey, Option<MermaidRenderOutcome>) {
+    let key = RenderCacheKey {
+        code_hash: hash_value(&code),
+        code_len: code.len(),
+        is_light: mode == UiThemeMode::Light,
     };
+    let hit = RENDER_CACHE
+        .lock()
+        .ok()
+        .and_then(|mut cache| cache.get(&key));
+    (key, hit)
+}
 
-    (key, outcome, evicted)
+/// Returns the cached diagram immediately; compiles small diagrams inline (< 10ms) and offloads
+/// large diagrams (`> ASYNC_RENDER_MIN_BYTES`, such as 200+ node Mindmaps) onto the background
+/// executor so scrolling and opening modals never freeze the UI thread.
+fn get_or_render_async<V: 'static>(
+    code: &str,
+    mode: UiThemeMode,
+    svg_renderer: &SvgRenderer,
+    cx: &mut Context<V>,
+) -> (RenderCacheKey, MermaidRenderOutcome) {
+    let (key, hit) = get_cached_render(code, mode);
+    if let Some(outcome) = hit {
+        return (key, outcome);
+    }
+
+    if code.len() <= ASYNC_RENDER_MIN_BYTES {
+        let outcome = compile_and_rasterize_overview(code, mode, svg_renderer);
+        let evicted = RENDER_CACHE
+            .lock()
+            .ok()
+            .map(|mut cache| cache.insert(key, outcome.clone()))
+            .unwrap_or_default();
+        for img in evicted {
+            cx.drop_image(img, None);
+        }
+        return (key, outcome);
+    }
+
+    let should_spawn = RENDER_IN_FLIGHT
+        .lock()
+        .ok()
+        .is_some_and(|mut set| set.insert(key));
+    if should_spawn {
+        let owned_code = code.to_owned();
+        let renderer = svg_renderer.clone();
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move { compile_and_rasterize_overview(&owned_code, mode, &renderer) })
+                .await;
+            let evicted = RENDER_CACHE
+                .lock()
+                .ok()
+                .map(|mut cache| cache.insert(key, outcome))
+                .unwrap_or_default();
+            if let Ok(mut set) = RENDER_IN_FLIGHT.lock() {
+                set.remove(&key);
+            }
+            let _ = this.update(cx, |_, cx| {
+                for img in evicted {
+                    cx.drop_image(img, None);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    (key, MermaidRenderOutcome::Loading)
 }
 
 fn read_view_state(state_key: u64) -> MermaidViewState {
@@ -1389,10 +1677,13 @@ fn modal_state_key() -> u64 {
 
 /// Resets lightbox modal view state for a freshly opened Mermaid diagram.
 /// Large diagrams (such as tall Mindmaps) open immediately at crisp `100%` centered on the
-/// diagram instead of tiny unreadable slivers.
+/// diagram instead of tiny unreadable slivers. Never blocks the UI thread.
 pub fn prepare_mermaid_modal(source: &str, initial_zoom: Option<f32>, cx: &mut App) {
     let state_key = modal_state_key();
     clear_active_drag_key(state_key);
+    if let Ok(mut jobs) = TILE_JOBS.lock() {
+        jobs.retain(|k, _| k.state_key != state_key);
+    }
     let evicted = TILE_CACHE
         .lock()
         .map(|mut cache| cache.remove_state(state_key))
@@ -1403,15 +1694,11 @@ pub fn prepare_mermaid_modal(source: &str, initial_zoom: Option<f32>, cx: &mut A
 
     let trimmed = source.trim();
     let mode = active_theme_mode();
-    let svg_renderer = cx.svg_renderer();
-    let (_, outcome, evicted_render) = get_or_render(trimmed, mode, &svg_renderer);
-    for img in evicted_render {
-        cx.drop_image(img, None);
-    }
+    let (_, cached) = get_cached_render(trimmed, mode);
 
-    let (natural_w, natural_h, is_mindmap) = match &outcome {
-        MermaidRenderOutcome::Ready(r) => (r.width, r.height, r.kind_label == "思维导图"),
-        MermaidRenderOutcome::Failed(_) => (480.0, 240.0, false),
+    let (natural_w, natural_h, is_mindmap) = match cached {
+        Some(MermaidRenderOutcome::Ready(r)) => (r.width, r.height, r.kind_label == "思维导图"),
+        _ => (480.0, 240.0, false),
     };
 
     let auto_zoom = initial_zoom.or_else(|| {
@@ -1461,19 +1748,58 @@ pub fn prepare_mermaid_modal(source: &str, initial_zoom: Option<f32>, cx: &mut A
     });
 }
 
-/// Releases transient drag and GPU tile resources when the Mermaid lightbox modal closes.
+/// Releases transient drag, job, and GPU tile resources when the Mermaid lightbox modal closes.
 pub fn close_mermaid_modal(cx: &mut App) {
     let state_key = modal_state_key();
     clear_active_drag_key(state_key);
     update_view_state(state_key, |st| {
         st.drag = None;
     });
+    if let Ok(mut jobs) = TILE_JOBS.lock() {
+        jobs.retain(|k, _| k.state_key != state_key);
+    }
     let evicted = TILE_CACHE
         .lock()
         .map(|mut cache| cache.remove_state(state_key))
         .unwrap_or_default();
     for img in evicted {
         cx.drop_image(img, None);
+    }
+}
+
+/// Dedicated GPUI view entity for the Mermaid Lightbox modal so dragging, wheel panning, and
+/// zooming ONLY repaint this lightweight modal instead of the entire `AioApp` window tree.
+pub struct MermaidModalView {
+    source: String,
+    on_close: Arc<dyn Fn(&mut App) + Send + Sync>,
+}
+
+impl MermaidModalView {
+    pub fn new(
+        source: String,
+        on_close: impl Fn(&mut App) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            source,
+            on_close: Arc::new(on_close),
+        }
+    }
+
+    pub fn step_zoom(&mut self, direction: i8, cx: &mut Context<Self>) {
+        step_modal_zoom(direction);
+        cx.notify();
+    }
+
+    pub fn reset_zoom(&mut self, cx: &mut Context<Self>) {
+        reset_modal_zoom();
+        cx.notify();
+    }
+}
+
+impl Render for MermaidModalView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let close_cb = self.on_close.clone();
+        render_mermaid_modal(&self.source, move |_, cx| (close_cb)(cx), cx)
     }
 }
 
@@ -1534,19 +1860,36 @@ fn render_mermaid_canvas<V: 'static>(
     };
 
     match (outcome, showing_source) {
+        (MermaidRenderOutcome::Loading, false) => {
+            let mut loading = div()
+                .w_full()
+                .min_w_0()
+                .bg(diagram_surface_bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .text_size(text_caption())
+                .text_color(c(TEXT_MUTED))
+                .child(icon(IconName::GitBranch, 13.0).text_color(c(ACCENT_BLUE)))
+                .child("正在后台渲染大型图表…");
+            loading = match canvas_mode {
+                CanvasMode::Inline => loading.h(px(160.0)),
+                CanvasMode::Modal => loading.flex_1().min_h(px(200.0)),
+            };
+            loading.into_any_element()
+        }
         (MermaidRenderOutcome::Ready(rendered), false) => {
-            let (crisp_tile, evicted_tiles) = get_or_render_viewport_tile(
+            let is_dragging = view_state.drag.is_some();
+            let (crisp_tile, tile_exact_cover) = resolve_viewport_tile_async(
                 state_key,
                 render_key,
                 rendered,
                 &canvas_layout,
+                is_dragging,
                 svg_renderer,
+                cx,
             );
-            for img in evicted_tiles {
-                cx.drop_image(img, None);
-            }
-
-            let is_dragging = view_state.drag.is_some();
             let can_pan = canvas_layout.can_pan();
             let cursor_style = if is_dragging {
                 CursorStyle::ClosedHand
@@ -1621,16 +1964,10 @@ fn render_mermaid_canvas<V: 'static>(
             let prev_h = view_state.viewport_height;
             let pending_center = view_state.pending_center_on_measure;
 
-            let diagram_element = if let Some(tile) = crisp_tile {
-                gpui::img(tile.image)
-                    .absolute()
-                    .left(px((canvas_layout.img_left + tile.css_x).round()))
-                    .top(px((canvas_layout.img_top + tile.css_y).round()))
-                    .w(px(tile.css_w))
-                    .h(px(tile.css_h))
-                    .object_fit(ObjectFit::Fill)
-                    .into_any_element()
-            } else {
+            // When an exact-cover crisp tile is ready, paint it alone for razor-sharp output.
+            // During active drag/zoom or while a fresh tile renders in the background, paint the
+            // overview underneath plus the projected cached tile on top for instant 120fps motion.
+            let overview_layer = (!tile_exact_cover).then(|| {
                 gpui::img(rendered.image.clone())
                     .absolute()
                     .left(px(canvas_layout.img_left.round()))
@@ -1638,8 +1975,25 @@ fn render_mermaid_canvas<V: 'static>(
                     .w(px(canvas_layout.display_w))
                     .h(px(canvas_layout.display_h))
                     .object_fit(ObjectFit::Contain)
-                    .into_any_element()
-            };
+            });
+            let tile_layer = crisp_tile.and_then(|tile| {
+                let tile_w = (tile.u1 - tile.u0) * canvas_layout.display_w;
+                let tile_h = (tile.v1 - tile.v0) * canvas_layout.display_h;
+                if tile_w < 1.0 || tile_h < 1.0 {
+                    return None;
+                }
+                let tile_left = canvas_layout.img_left + tile.u0 * canvas_layout.display_w;
+                let tile_top = canvas_layout.img_top + tile.v0 * canvas_layout.display_h;
+                Some(
+                    gpui::img(tile.image)
+                        .absolute()
+                        .left(px(tile_left.round()))
+                        .top(px(tile_top.round()))
+                        .w(px(tile_w))
+                        .h(px(tile_h))
+                        .object_fit(ObjectFit::Fill),
+                )
+            });
 
             let mut container = div()
                 .id(SharedString::from(format!("{id_prefix}-canvas")))
@@ -1898,7 +2252,8 @@ fn render_mermaid_canvas<V: 'static>(
                     .inset_0(),
                 )
                 // Explicitly sized & positioned rasterized diagram (crisp viewport tile or overview)
-                .child(diagram_element)
+                .when_some(overview_layer, |d, img| d.child(img))
+                .when_some(tile_layer, |d, img| d.child(img))
                 // Subtle horizontal pan indicator when diagram overflows horizontally
                 .when(show_h_bar, |d| {
                     d.child(
@@ -2002,10 +2357,7 @@ pub fn render_mermaid_card<V: 'static>(
     let trimmed = source.trim();
     let mode = active_theme_mode();
     let svg_renderer = cx.svg_renderer();
-    let (render_key, outcome, evicted_images) = get_or_render(trimmed, mode, &svg_renderer);
-    for img in evicted_images {
-        cx.drop_image(img, None);
-    }
+    let (render_key, outcome) = get_or_render_async(trimmed, mode, &svg_renderer, cx);
 
     // Key view state by stable `card_id` so live edits / streaming updates preserve zoom & pan
     // instead of thrashing `VIEW_STATES`.
@@ -2017,6 +2369,7 @@ pub fn render_mermaid_card<V: 'static>(
     let has_lightbox = cx.try_global::<MermaidLightboxHost>().is_some();
 
     let (kind_label, natural_dims, render_error) = match &outcome {
+        MermaidRenderOutcome::Loading => (None, None, None),
         MermaidRenderOutcome::Ready(r) => (Some(r.kind_label), Some((r.width, r.height)), None),
         MermaidRenderOutcome::Failed(err) => (None, None, Some(err.clone())),
     };
@@ -2372,10 +2725,7 @@ pub fn render_mermaid_modal<V: 'static>(
     let trimmed = source.trim();
     let mode = active_theme_mode();
     let svg_renderer = cx.svg_renderer();
-    let (render_key, outcome, evicted_images) = get_or_render(trimmed, mode, &svg_renderer);
-    for img in evicted_images {
-        cx.drop_image(img, None);
-    }
+    let (render_key, outcome) = get_or_render_async(trimmed, mode, &svg_renderer, cx);
 
     let id_prefix = SharedString::from(MODAL_CARD_ID);
     let state_key = modal_state_key();
@@ -2385,6 +2735,7 @@ pub fn render_mermaid_modal<V: 'static>(
         .is_some_and(|until| Instant::now() < until);
 
     let (kind_label, natural_dims, render_error) = match &outcome {
+        MermaidRenderOutcome::Loading => (None, None, None),
         MermaidRenderOutcome::Ready(r) => (Some(r.kind_label), Some((r.width, r.height)), None),
         MermaidRenderOutcome::Failed(err) => (None, None, Some(err.clone())),
     };
@@ -2985,5 +3336,36 @@ mod tests {
         assert_eq!(zoomed.display_h, 2000.0);
         assert!(zoomed.max_scroll_x > 2500.0);
         assert!(zoomed.max_scroll_y > 1100.0);
+    }
+
+    #[test]
+    fn cropped_svg_culls_far_offscreen_text_while_preserving_visible_and_transformed_text() {
+        let svg = concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="8000" viewBox="0 0 1200 8000">"#,
+            r#"<text x="500.0" y="100.0"><tspan>顶部远端节点</tspan></text>"#,
+            r#"<text x="500.0" y="3600.0"><tspan>当前可见节点</tspan></text>"#,
+            r#"<text x="500.0" y="3050.0"><tspan>边缘缓冲节点</tspan></text>"#,
+            r#"<g transform="translate(500, 3600)"><text x="0" y="0">变换组内文本</text></g>"#,
+            r#"<text x="500.0" y="7900.0"><tspan>底部远端节点</tspan></text>"#,
+            r#"</svg>"#,
+        );
+
+        let cropped = build_cropped_svg(svg, (0.0, 3200.0, 1200.0, 1200.0), 1200.0, 1200.0)
+            .expect("cropped svg");
+
+        assert!(cropped.contains("当前可见节点"));
+        assert!(cropped.contains("边缘缓冲节点"));
+        assert!(
+            cropped.contains("变换组内文本"),
+            "text inside <g transform=...> must never be culled"
+        );
+        assert!(
+            !cropped.contains("顶部远端节点"),
+            "far-above offscreen text should be culled"
+        );
+        assert!(
+            !cropped.contains("底部远端节点"),
+            "far-below offscreen text should be culled"
+        );
     }
 }

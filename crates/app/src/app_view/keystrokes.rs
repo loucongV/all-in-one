@@ -165,24 +165,24 @@ impl AioApp {
             return true;
         }
         if matches!(self.active_modal, Some(ActiveModal::MermaidPreview { .. })) {
-            match keystroke.key.as_str() {
-                "+" | "=" => {
-                    crate::views::mermaid::step_modal_zoom(1);
-                    cx.notify();
-                    return true;
+            if let Some(viewer) = self.mermaid_preview_viewer.clone() {
+                match keystroke.key.as_str() {
+                    "+" | "=" => {
+                        viewer.update(cx, |v, cx| v.step_zoom(1, cx));
+                        return true;
+                    }
+                    "-" => {
+                        viewer.update(cx, |v, cx| v.step_zoom(-1, cx));
+                        return true;
+                    }
+                    "0" => {
+                        viewer.update(cx, |v, cx| v.reset_zoom(cx));
+                        return true;
+                    }
+                    _ => {}
                 }
-                "-" => {
-                    crate::views::mermaid::step_modal_zoom(-1);
-                    cx.notify();
-                    return true;
-                }
-                "0" => {
-                    crate::views::mermaid::reset_modal_zoom();
-                    cx.notify();
-                    return true;
-                }
-                _ => {}
             }
+            return false;
         }
         if matches!(self.active_modal, Some(ActiveModal::PptPreview { .. })) {
             if let Some(viewer) = self.ppt_preview_viewer.clone()
