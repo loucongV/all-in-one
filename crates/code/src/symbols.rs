@@ -742,7 +742,7 @@ pub fn navigable_identifier_on_line(
     }
 
     let start_utf16 = line_text[..start_byte].encode_utf16().count();
-    if utf16_col_in_comment_or_string(line_text, start_utf16) {
+    if utf16_col_in_comment_or_string_for_lang(line_text, start_utf16, language) {
         return None;
     }
 
@@ -1078,7 +1078,7 @@ fn is_language_keyword(language: &LanguageId, ident: &str) -> bool {
         return true;
     }
     match language.as_str() {
-        "java" | "kotlin" => matches!(
+        "java" | "kotlin" | "csharp" => matches!(
             ident,
             "boolean"
                 | "byte"
@@ -1109,6 +1109,21 @@ fn is_language_keyword(language: &LanguageId, ident: &str) -> bool {
                 | "is"
                 | "in"
                 | "as"
+                | "string"
+                | "bool"
+                | "decimal"
+                | "namespace"
+                | "using"
+                | "readonly"
+                | "virtual"
+                | "async"
+                | "await"
+                | "struct"
+                | "foreach"
+                | "base"
+                | "out"
+                | "ref"
+                | "params"
         ),
         "rust" => matches!(
             ident,
@@ -1583,7 +1598,8 @@ fn find_whole_word(haystack: &str, word: &str) -> Option<usize> {
         if before_ok && after_ok {
             return Some(start);
         }
-        offset = start + 1;
+        let step = haystack[start..].chars().next().map_or(1, char::len_utf8);
+        offset = start + step;
     }
     None
 }
@@ -1674,8 +1690,11 @@ fn utf16_col_followed_by_open_paren(line: &str, end_u16: u32) -> bool {
         .is_some_and(|rest| rest.trim_start().starts_with('('))
 }
 
-fn collect_code_braces(line: &str) -> Vec<char> {
-    let mut braces = Vec::new();
+/// Scans code braces (`{`, `}`) on a single line outside string literals and comments without
+/// heap allocations, returning `(unmatched_leading_closes, unmatched_trailing_opens)`.
+fn scan_line_brace_summary(line: &str) -> (i32, i32) {
+    let mut leading_closes = 0i32;
+    let mut trailing_opens = 0i32;
     let mut in_double = false;
     let mut in_single = false;
     let mut escaped = false;
@@ -1703,7 +1722,12 @@ fn collect_code_braces(line: &str) -> Vec<char> {
         }
         match ch {
             '"' => in_double = true,
-            '\'' => in_single = true,
+            '\'' => {
+                // Skip Rust lifetime tokens (`'a`, `'static`, `'_`) so they don't open a char literal.
+                if !is_rust_lifetime_start(&chars) {
+                    in_single = true;
+                }
+            }
             '/' if chars.peek() == Some(&'/') => break,
             '/' if chars.peek() == Some(&'*') => {
                 chars.next();
@@ -1715,39 +1739,55 @@ fn collect_code_braces(line: &str) -> Vec<char> {
                     prev_star = c == '*';
                 }
             }
-            '{' | '}' => braces.push(ch),
-            _ => {}
-        }
-    }
-    braces
-}
-
-fn apply_line_braces_backward(line: &str, brace_balance: &mut i32, enclosing_depth: &mut usize) {
-    for ch in collect_code_braces(line).into_iter().rev() {
-        match ch {
-            '}' => *brace_balance += 1,
-            '{' => {
-                if *brace_balance > 0 {
-                    *brace_balance -= 1;
+            '{' => trailing_opens += 1,
+            '}' => {
+                if trailing_opens > 0 {
+                    trailing_opens -= 1;
                 } else {
-                    *enclosing_depth += 1;
+                    leading_closes += 1;
                 }
             }
             _ => {}
         }
     }
+    (leading_closes, trailing_opens)
+}
+
+/// Returns `true` when `'` is followed by a Rust lifetime identifier (`'a`, `'static`, `'_`)
+/// rather than a character literal (`'a'`, `'\n'`).
+fn is_rust_lifetime_start(chars: &std::iter::Peekable<std::str::Chars<'_>>) -> bool {
+    let mut look = chars.clone();
+    let Some(first) = look.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    match look.next() {
+        Some('\'') => false, // `'a'` char literal
+        _ => true,           // `'a`, `'static`, `'_`
+    }
+}
+
+fn apply_line_braces_backward(line: &str, brace_balance: &mut i32, enclosing_depth: &mut usize) {
+    let (leading_closes, trailing_opens) = scan_line_brace_summary(line);
+    // Walking backward: first apply trailing `{`s (exiting blocks or stepping into outer scope),
+    // then apply leading `}`s (entering closed sibling blocks).
+    if trailing_opens > 0 {
+        if *brace_balance >= trailing_opens {
+            *brace_balance -= trailing_opens;
+        } else {
+            let overflow = (trailing_opens - *brace_balance) as usize;
+            *brace_balance = 0;
+            *enclosing_depth += overflow;
+        }
+    }
+    *brace_balance += leading_closes;
 }
 
 fn line_brace_net_delta(line: &str) -> i32 {
-    let mut delta = 0i32;
-    for ch in collect_code_braces(line) {
-        match ch {
-            '{' => delta += 1,
-            '}' => delta -= 1,
-            _ => {}
-        }
-    }
-    delta
+    let (leading_closes, trailing_opens) = scan_line_brace_summary(line);
+    trailing_opens - leading_closes
 }
 
 fn is_likely_field_decl_line(trimmed: &str, ident: &str, language: &LanguageId) -> bool {
@@ -2071,6 +2111,7 @@ fn find_value_decl_col_on_line(
 fn language_usage_file_masks(language: &LanguageId) -> Vec<String> {
     let masks: &[&str] = match language.as_str() {
         "java" | "kotlin" => &["*.java", "*.kt"],
+        "csharp" => &["*.cs"],
         "rust" => &["*.rs"],
         "typescript" | "tsx" | "javascript" | "jsx" => {
             &["*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.vue"]
@@ -2084,8 +2125,27 @@ fn language_usage_file_masks(language: &LanguageId) -> Vec<String> {
 }
 
 /// Lightweight single-line lexer check returning true when UTF-16 column `target_col`
-/// falls inside a double/single-quoted string literal or trailing line comment (`//`).
+/// falls inside a string literal or trailing line comment (`//`, or `#` in Python/shell/YAML).
 fn utf16_col_in_comment_or_string(line: &str, target_col: usize) -> bool {
+    utf16_col_in_comment_or_string_impl(line, target_col, false, true)
+}
+
+fn utf16_col_in_comment_or_string_for_lang(
+    line: &str,
+    target_col: usize,
+    language: &LanguageId,
+) -> bool {
+    let hash_comments = matches!(language.as_str(), "python" | "bash" | "sh" | "yaml" | "toml");
+    let rust_lifetimes = language.as_str() == "rust";
+    utf16_col_in_comment_or_string_impl(line, target_col, hash_comments, rust_lifetimes)
+}
+
+fn utf16_col_in_comment_or_string_impl(
+    line: &str,
+    target_col: usize,
+    hash_comments: bool,
+    rust_lifetimes: bool,
+) -> bool {
     let mut col = 0usize;
     let mut in_double = false;
     let mut in_single = false;
@@ -2112,7 +2172,12 @@ fn utf16_col_in_comment_or_string(line: &str, target_col: usize) -> bool {
         } else {
             match ch {
                 '"' => in_double = true,
-                '\'' => in_single = true,
+                '\'' => {
+                    if !(rust_lifetimes && is_rust_lifetime_start(&chars)) {
+                        in_single = true;
+                    }
+                }
+                '#' if hash_comments => return true,
                 '/' if matches!(chars.peek(), Some('/' | '*')) => return true,
                 _ => {}
             }
@@ -2145,7 +2210,11 @@ fn usage_line_rank(trimmed_line: &str, ident: &str) -> u8 {
                 best_rank = best_rank.min(1);
             }
         }
-        search_from = start + 1;
+        let step = trimmed_line[start..]
+            .chars()
+            .next()
+            .map_or(1, char::len_utf8);
+        search_from = start + step;
     }
     best_rank
 }
@@ -2587,5 +2656,26 @@ public class DeepfakeService {
         let loc_py =
             find_in_file_value_declaration(Path::new("/a.py"), &py, py_src, 4, 13).unwrap();
         assert_eq!(loc_py.range.start.line, 3);
+    }
+
+    #[test]
+    fn non_ascii_whole_word_and_rust_lifetimes_never_panic_or_misparsed() {
+        // Non-ASCII prefix matching inside a longer identifier must advance by UTF-8 char length.
+        assert_eq!(find_whole_word("中文名变量 = 中文名", "中文名"), Some("中文名变量 = ".len()));
+        assert_eq!(usage_line_rank("中文名变量.中文名()", "中文名"), 0);
+
+        // Rust lifetimes `'a` / `'static` must not swallow subsequent identifiers as char literals.
+        let rust = LanguageId::new("rust");
+        let line = "fn parse<'a>(input: &'a str, target: &'static MyType) -> usize {";
+        let col = line[..line.find("MyType").unwrap()].chars().count() as u32;
+        let span = navigable_identifier_on_line(line, col, &rust).expect("MyType must be navigable");
+        let s: String = line.chars().skip(span.0 as usize).take((span.1 - span.0) as usize).collect();
+        assert_eq!(s, "MyType");
+
+        // Python trailing `#` comments must not be navigable.
+        let py = LanguageId::new("python");
+        let py_line = "x = compute() # fakeSymbol";
+        let py_col = py_line[..py_line.find("fakeSymbol").unwrap()].chars().count() as u32;
+        assert_eq!(navigable_identifier_on_line(py_line, py_col, &py), None);
     }
 }

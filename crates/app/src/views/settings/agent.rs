@@ -472,29 +472,31 @@ impl AioApp {
                 let enabled = settings.agents[&agent].enabled;
                 let selected = kind == agent;
                 let is_default_agent = settings.default == agent;
-                let other_report;
-                let rpt: &AgentReport = if selected {
-                    &report
-                } else {
-                    other_report = self.service.agent_report_for_env(agent, &env);
-                    &other_report
-                };
                 let (status, dot_col) = if !enabled {
                     ("已停用", TEXT_MUTED)
-                } else if rpt.probing {
-                    ("检测中", ACCENT_BLUE)
-                } else if rpt.health.error.is_some() {
-                    if rpt.health.installed {
-                        ("连接异常", ACCENT_RED)
-                    } else {
-                        ("未安装", TEXT_MUTED)
-                    }
-                } else if rpt.health.signed_in == Some(false) {
-                    ("未登录", ACCENT_AMBER)
-                } else if rpt.health.installed {
-                    ("已就绪", ACCENT_GREEN)
                 } else {
-                    ("未检测", TEXT_MUTED)
+                    let other_report;
+                    let rpt: &AgentReport = if selected {
+                        &report
+                    } else {
+                        other_report = self.service.agent_report_for_env(agent, &env);
+                        &other_report
+                    };
+                    if rpt.probing {
+                        ("检测中", ACCENT_BLUE)
+                    } else if rpt.health.error.is_some() {
+                        if rpt.health.installed {
+                            ("连接异常", ACCENT_RED)
+                        } else {
+                            ("未安装", TEXT_MUTED)
+                        }
+                    } else if rpt.health.signed_in == Some(false) {
+                        ("未登录", ACCENT_AMBER)
+                    } else if rpt.health.installed {
+                        ("已就绪", ACCENT_GREEN)
+                    } else {
+                        ("未检测", TEXT_MUTED)
+                    }
                 };
                 div()
                     .id(SharedString::from(format!("provider-card-{}", agent.id())))

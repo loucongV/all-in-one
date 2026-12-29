@@ -245,6 +245,14 @@ impl AioApp {
             return false;
         }
         if matches!(self.active_modal, Some(ActiveModal::ExtensionEditor)) {
+            if keystroke.key == "escape"
+                && !keystroke.modifiers.control
+                && !keystroke.modifiers.platform
+                && !keystroke.modifiers.alt
+            {
+                self.close_modal(cx);
+                return true;
+            }
             if keystroke.key == "c"
                 && (keystroke.modifiers.control || keystroke.modifiers.platform)
                 && !keystroke.modifiers.shift

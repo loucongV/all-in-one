@@ -156,6 +156,7 @@ pub(crate) fn utf8_byte_to_utf16_col(line: &str, byte_col: usize) -> u32 {
 }
 
 /// Converts a UTF-16 column range `[start_u16, end_u16)` within a single line into a UTF-8 byte range.
+#[cfg(test)]
 pub(crate) fn utf16_range_to_utf8_bytes(
     line: &str,
     start_u16: u32,
@@ -410,15 +411,42 @@ pub(crate) fn hover_symbol_at_byte(
     if display_text.is_empty() || byte_idx >= display_text.len() {
         return None;
     }
-    let u16_col = utf8_byte_to_utf16_col(display_text, byte_idx);
-    let (start_u16, end_u16) =
-        navigable_identifier_on_line(display_text, u16_col, &rendered.language)?;
-    let byte_range = utf16_range_to_utf8_bytes(display_text, start_u16, end_u16)?;
+    let safe_byte = clamp_char_boundary(display_text, byte_idx);
+    let char_col = display_text[..safe_byte].chars().count() as u32;
+    let (start_char, end_char) =
+        navigable_identifier_on_line(display_text, char_col, &rendered.language)?;
+    let byte_range = char_range_to_utf8_bytes(display_text, start_char, end_char)?;
     Some(DiffHoveredSymbol {
         side,
         row_ix,
         byte_range,
     })
+}
+
+fn char_range_to_utf8_bytes(
+    text: &str,
+    start_char: u32,
+    end_char: u32,
+) -> Option<std::ops::Range<usize>> {
+    if end_char <= start_char {
+        return None;
+    }
+    let start_idx = start_char as usize;
+    let end_idx = end_char as usize;
+    let mut start_byte = None;
+    let mut end_byte = None;
+    for (c_idx, (b_idx, ch)) in text.char_indices().enumerate() {
+        if c_idx == start_idx {
+            start_byte = Some(b_idx);
+        }
+        if c_idx + 1 == end_idx {
+            end_byte = Some(b_idx + ch.len_utf8());
+            break;
+        }
+    }
+    let s = start_byte?;
+    let e = end_byte.unwrap_or(text.len());
+    (e > s && e <= text.len()).then_some(s..e)
 }
 
 fn diff_code_line_at(

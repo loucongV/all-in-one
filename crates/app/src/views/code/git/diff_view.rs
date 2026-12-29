@@ -547,14 +547,10 @@ fn slice_spans_for_line(
 }
 
 /// Expands `\t` to spaces aligned on `tab_size` columns and returns `(expanded_text, offset_map)`
-/// where `offset_map[raw_byte]` gives the corresponding byte index in `expanded_text`.
-fn expand_tabs_with_map(raw: &str, tab_size: usize) -> (String, Vec<usize>) {
+/// where `offset_map` is `None` (zero allocation identity mapping) when `raw` has no tabs.
+fn expand_tabs_with_map(raw: &str, tab_size: usize) -> (String, Option<Vec<usize>>) {
     if !raw.contains('\t') {
-        let mut map = Vec::with_capacity(raw.len() + 1);
-        for i in 0..=raw.len() {
-            map.push(i);
-        }
-        return (raw.to_owned(), map);
+        return (raw.to_owned(), None);
     }
     let mut expanded = String::with_capacity(raw.len() + 16);
     let mut map = vec![0usize; raw.len() + 1];
@@ -575,7 +571,7 @@ fn expand_tabs_with_map(raw: &str, tab_size: usize) -> (String, Vec<usize>) {
         }
     }
     map[raw.len()] = expanded.len();
-    (expanded, map)
+    (expanded, Some(map))
 }
 
 /// Builds a `RenderedCodeLine` by expanding tabs and merging syntax foreground styles
@@ -599,8 +595,10 @@ fn render_highlighted_line(
     }
 
     let map_range = |r: &Range<usize>| -> Option<Range<usize>> {
-        let s = *offset_map.get(r.start)?;
-        let e = *offset_map.get(r.end)?;
+        let (s, e) = match offset_map.as_deref() {
+            Some(map) => (*map.get(r.start)?, *map.get(r.end)?),
+            None => (r.start, r.end),
+        };
         (e > s && e <= expanded.len()).then_some(s..e)
     };
 
@@ -846,18 +844,8 @@ impl CodeWorkbenchView {
         } else {
             active.rel_path.clone()
         };
-        let can_revert_hunk = matches!(
-            active.source,
-            DiffSource::WorkingTree {
-                kind: GitFileKind::Modified | GitFileKind::Added | GitFileKind::Deleted | GitFileKind::Renamed | GitFileKind::Copied
-            }
-        );
-        let is_deleted = matches!(
-            active.source,
-            DiffSource::WorkingTree {
-                kind: GitFileKind::Deleted
-            }
-        );
+        let can_revert_hunk = active.source.can_revert_hunk();
+        let is_deleted = active.source.is_deleted();
         let rollback_entry = matches!(active.source, DiffSource::WorkingTree { .. })
             .then(|| self.git.find_change(&active.repo_root, &active.rel_path).cloned())
             .flatten();
@@ -1462,10 +1450,10 @@ impl CodeWorkbenchView {
                                 .child(display_path.to_owned()),
                         ),
                 )
-                // Center spine spacer matching `36px + 16px + 36px = 88px`
+                // Center spine spacer matching `DIFF_SBS_SPINE_WIDTH` (`44px + 16px + 44px = 104px`)
                 .child(
                     div()
-                        .w(px(88.0))
+                        .w(px(DIFF_SBS_SPINE_WIDTH))
                         .h_full()
                         .flex_shrink_0()
                         .bg(c(DIFF_SPINE_BG))
@@ -1504,8 +1492,8 @@ impl CodeWorkbenchView {
                                 .child(display_path.to_owned()),
                         ),
                 )
-                // Minimap spacer (`10px`)
-                .child(div().w(px(10.0)).flex_shrink_0())
+                // Minimap spacer matching `DIFF_MINIMAP_WIDTH`
+                .child(div().w(px(DIFF_MINIMAP_WIDTH)).flex_shrink_0())
                 .into_any_element(),
             DiffViewMode::Unified => div()
                 .id("code-diff-rev-unified")
@@ -2126,7 +2114,7 @@ impl CodeWorkbenchView {
     ) -> AnyElement {
         let total = total_rows.max(1) as f32;
         div()
-            .w(px(10.0))
+            .w(px(DIFF_MINIMAP_WIDTH))
             .h_full()
             .flex_shrink_0()
             .relative()
@@ -2145,7 +2133,7 @@ impl CodeWorkbenchView {
                 let is_active = active_hunk == Some(h.id);
                 let hid = h.id;
                 div()
-                    .id(SharedString::from(format!("diff-minimap-hunk-{hid}")))
+                    .id(("diff-minimap-hunk", hid))
                     .absolute()
                     .left(px(1.0))
                     .right(px(1.0))
@@ -2205,12 +2193,15 @@ fn build_interactive_code_text(
         .filter(|h| h.side == side && h.row_ix == row_ix)
         .map(|h| h.byte_range.clone());
     let has_hover = hov_range.is_some();
-    let highlights = if sel_range.is_some() || hov_range.is_some() {
-        apply_diff_overlay_highlights(&code.text, &code.highlights, sel_range, hov_range)
+    let styled = if sel_range.is_some() || hov_range.is_some() {
+        let highlights =
+            apply_diff_overlay_highlights(&code.text, &code.highlights, sel_range, hov_range);
+        StyledText::new(code.text.clone()).with_highlights(highlights)
+    } else if code.highlights.is_empty() {
+        StyledText::new(code.text.clone())
     } else {
-        code.highlights.clone()
+        StyledText::new(code.text.clone()).with_highlights(code.highlights.iter().cloned())
     };
-    let styled = StyledText::new(code.text.clone()).with_highlights(highlights);
     let layout = styled.layout().clone();
     (styled.into_any_element(), layout, has_hover)
 }
@@ -2326,6 +2317,12 @@ fn attach_diff_cell_interactions(
             });
         })
         .on_mouse_move(move |ev: &MouseMoveEvent, _window, cx| {
+            let ctrl_only = (ev.modifiers.control || ev.modifiers.platform)
+                && !ev.modifiers.alt
+                && !ev.modifiers.shift;
+            if ev.pressed_button != Some(MouseButton::Left) && !ctrl_only && !has_hover {
+                return;
+            }
             let _ = weak_move.update(cx, |this, cx| {
                 let dragging_side = this
                     .git

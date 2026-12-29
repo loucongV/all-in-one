@@ -61,7 +61,9 @@ pub struct CachedReplyMeta {
     /// True once non-streaming inline image & PPT path checks have all resolved (no in-flight probes).
     pub inline_images_checked: bool,
     pub shell_blocks: Vec<String>,
+    pub shell_blocks_checked: bool,
     pub normalized_markdown: String,
+    pub has_mermaid_fence: bool,
     pub interactive_checked: bool,
     pub interactive_prompt: Option<crate::views::agent_stage::InteractiveChoicePrompt>,
     pub interactive_markdown: Option<String>,

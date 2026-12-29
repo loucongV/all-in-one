@@ -686,6 +686,101 @@ impl ExecutionEnv {
         self.detect_system_proxy_config().await.1
     }
 
+    /// Checks whether a regular file exists inside the target environment (following symlinks).
+    pub async fn file_exists(&self, env_path: &str) -> bool {
+        if self.is_wsl() && !cfg!(windows) {
+            return self
+                .exec("test", &["-f", env_path], None)
+                .await
+                .is_ok_and(|out| out.success());
+        }
+        let mut host_path = self.to_host_path(env_path);
+        match tokio::fs::metadata(&host_path).await {
+            Ok(meta) => meta.is_file(),
+            Err(_) if self.is_wsl() => {
+                if let Ok(out) = self.exec("readlink", &["-f", "--", env_path], None).await
+                    && out.success()
+                {
+                    let resolved = out.stdout.trim();
+                    if !resolved.is_empty() {
+                        host_path = self.to_host_path(resolved);
+                        return tokio::fs::metadata(&host_path)
+                            .await
+                            .is_ok_and(|meta| meta.is_file());
+                    }
+                }
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Reads at most `max_bytes` from the start of a regular file inside the target environment,
+    /// truncating cleanly when the file is larger than `max_bytes` without returning an error.
+    pub async fn read_file_prefix(&self, env_path: &str, max_bytes: usize) -> Result<Vec<u8>> {
+        use tokio::io::AsyncReadExt as _;
+
+        if max_bytes == 0 {
+            if !self.file_exists(env_path).await {
+                return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+            }
+            return Ok(Vec::new());
+        }
+
+        if self.is_wsl() && !cfg!(windows) {
+            if !self.file_exists(env_path).await {
+                return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+            }
+            let limit = max_bytes.to_string();
+            let output = self
+                .build_command("head", &["-c", &limit, "--", env_path], None)
+                .kill_on_drop(true)
+                .stdin(Stdio::null())
+                .output()
+                .await?;
+            if !output.status.success() {
+                bail!("无法从 {} 读取文件", self.label());
+            }
+            return Ok(output.stdout);
+        }
+
+        let mut host_path = self.to_host_path(env_path);
+        let meta = match tokio::fs::metadata(&host_path).await {
+            Ok(m) => m,
+            Err(first_err) if self.is_wsl() => {
+                if let Ok(out) = self.exec("readlink", &["-f", "--", env_path], None).await
+                    && out.success()
+                {
+                    let resolved = out.stdout.trim();
+                    if !resolved.is_empty() {
+                        host_path = self.to_host_path(resolved);
+                    }
+                }
+                tokio::fs::metadata(&host_path)
+                    .await
+                    .with_context(|| format!("cannot stat '{}': {first_err}", host_path.display()))?
+            }
+            Err(err) => {
+                return Err(err)
+                    .with_context(|| format!("cannot stat '{}'", host_path.display()));
+            }
+        };
+        anyhow::ensure!(
+            meta.is_file(),
+            "path '{}' is not a regular file",
+            env_path
+        );
+        let file = tokio::fs::File::open(&host_path)
+            .await
+            .with_context(|| format!("cannot open '{}'", host_path.display()))?;
+        let mut buf = Vec::with_capacity((meta.len() as usize).min(max_bytes).min(64 * 1024));
+        file.take(max_bytes as u64)
+            .read_to_end(&mut buf)
+            .await
+            .with_context(|| format!("cannot read '{}'", host_path.display()))?;
+        Ok(buf)
+    }
+
     /// Reads up to `max_bytes` from a file inside the target environment for preview/image display.
     pub async fn read_file_bytes(&self, env_path: &str, max_bytes: usize) -> Result<Vec<u8>> {
         // A Linux host can drive another WSL distribution. Its /home is not ours.
@@ -1360,23 +1455,100 @@ pub fn list_windows_drives() -> Vec<String> {
     }
 }
 
+/// Configures a synchronous `std::process::Command` so it never flashes a Windows console window.
+pub fn configure_hidden_command(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
+/// Strips Windows verbatim extended-length prefixes (`\\?\`, `\\?\UNC\`, case-insensitive)
+/// so Shell, Clipboard, and path comparison APIs receive standard paths (`C:\...` or `\\server\...`).
+pub fn strip_windows_verbatim_str(raw: &str) -> std::borrow::Cow<'_, str> {
+    if raw
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\UNC\"))
+    {
+        return std::borrow::Cow::Owned(format!(r"\\{}", &raw[8..]));
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        return std::borrow::Cow::Borrowed(rest);
+    }
+    std::borrow::Cow::Borrowed(raw)
+}
+
+/// Strips Windows verbatim extended-length prefixes (`\\?\`, `\\?\UNC\`, case-insensitive) from a `Path`.
+pub fn strip_windows_verbatim(path: &Path) -> PathBuf {
+    let Some(raw) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    match strip_windows_verbatim_str(raw) {
+        std::borrow::Cow::Borrowed(s) => PathBuf::from(s),
+        std::borrow::Cow::Owned(s) => PathBuf::from(s),
+    }
+}
+
+/// Parses a Windows WSL UNC path (`\\wsl.localhost\<distro>\...`, `\\wsl$\<distro>\...`, or
+/// canonicalized `\\?\UNC\wsl.localhost\<distro>\...`, case-insensitive) into `(distro, posix_path)`.
+pub fn parse_wsl_unc_path(path: &Path) -> Option<(String, String)> {
+    let raw = path.to_string_lossy();
+    let normalized = strip_windows_verbatim_str(&raw);
+    let after_host = if normalized
+        .get(..16)
+        .is_some_and(|p| p.eq_ignore_ascii_case(r"\\wsl.localhost\"))
+    {
+        &normalized[16..]
+    } else if normalized
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case(r"\\wsl$\"))
+    {
+        &normalized[7..]
+    } else {
+        return None;
+    };
+    let (distro, tail) = match after_host.find(['\\', '/']) {
+        Some(idx) => (&after_host[..idx], &after_host[idx + 1..]),
+        None => (after_host, ""),
+    };
+    if distro.is_empty() {
+        return None;
+    }
+    let posix = if tail.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/{}", tail.replace('\\', "/"))
+    };
+    Some((distro.to_owned(), posix))
+}
+
+/// Joins a relative subpath onto an environment-native base path using the appropriate separator.
+pub fn join_env_path(base: &str, relative: &str) -> String {
+    let rel = relative.trim_start_matches(['/', '\\']);
+    if rel.is_empty() {
+        return base.to_owned();
+    }
+    let use_backslash = is_windows_host_path(base);
+    let sep = if use_backslash { '\\' } else { '/' };
+    let clean_base = base.trim_end_matches(['/', '\\']);
+    let clean_rel = if use_backslash {
+        rel.replace('/', "\\")
+    } else {
+        rel.replace('\\', "/")
+    };
+    format!("{clean_base}{sep}{clean_rel}")
+}
+
 /// Infers whether a host-side path points into a WSL UNC share (`\\wsl.localhost\<distro>\...`,
 /// `\\wsl$\<distro>\...`, or canonicalized `\\?\UNC\wsl.localhost\<distro>\...`).
 pub fn detect_wsl_env_from_host_path(path: &Path) -> ExecutionEnv {
-    let raw = path.to_string_lossy();
-    let normalized = raw
-        .strip_prefix(r"\\?\UNC\")
-        .map(|rest| format!(r"\\{rest}"))
-        .unwrap_or_else(|| raw.into_owned());
-    let rest = normalized
-        .strip_prefix(r"\\wsl.localhost\")
-        .or_else(|| normalized.strip_prefix(r"\\wsl$\"));
-    if let Some(after) = rest
-        && let Some(distro) = after.split('\\').next().filter(|s| !s.is_empty())
-    {
-        return ExecutionEnv::Wsl {
-            distro: distro.to_owned(),
-        };
+    if let Some((distro, _)) = parse_wsl_unc_path(path) {
+        return ExecutionEnv::Wsl { distro };
     }
     ExecutionEnv::Local
 }
@@ -1396,28 +1568,12 @@ pub fn map_wsl_to_host_path(distro: &str, env_path: &str, is_windows_host: bool)
 }
 
 pub fn map_host_to_wsl_path(distro: &str, host_path: &str) -> String {
-    let normalized = host_path
-        .strip_prefix(r"\\?\UNC\")
-        .map(|rest| format!(r"\\{rest}"))
-        .unwrap_or_else(|| host_path.to_owned());
-    let bare_roots = [
-        format!(r"\\wsl.localhost\{distro}"),
-        format!(r"\\wsl$\{distro}"),
-    ];
-    for root in &bare_roots {
-        if normalized.eq_ignore_ascii_case(root) {
-            return "/".to_owned();
-        }
+    if let Some((parsed_distro, posix)) = parse_wsl_unc_path(Path::new(host_path))
+        && parsed_distro.eq_ignore_ascii_case(distro)
+    {
+        return posix;
     }
-    let prefixes = [
-        format!(r"\\wsl.localhost\{distro}\"),
-        format!(r"\\wsl$\{distro}\"),
-    ];
-    for prefix in &prefixes {
-        if let Some(rest) = normalized.strip_prefix(prefix) {
-            return format!("/{}", rest.replace('\\', "/"));
-        }
-    }
+    let normalized = strip_windows_verbatim_str(host_path);
     let bytes = normalized.as_bytes();
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         let drive = (bytes[0] as char).to_ascii_lowercase();
@@ -1430,40 +1586,61 @@ pub fn map_host_to_wsl_path(distro: &str, host_path: &str) -> String {
     normalized.replace('\\', "/")
 }
 
-static WSL_SYMLINK_CACHE: OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, PathBuf>>> =
-    OnceLock::new();
+#[derive(Debug, Clone)]
+struct CachedWslSymlink {
+    target: PathBuf,
+    /// `Some(true)` = directory, `Some(false)` = non-directory file, `None` = broken/unresolvable.
+    is_dir: Option<bool>,
+    expires_at: std::time::Instant,
+}
 
-fn wsl_symlink_cache() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, PathBuf>> {
+const WSL_SYMLINK_POSITIVE_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+const WSL_SYMLINK_NEGATIVE_TTL: std::time::Duration = std::time::Duration::from_secs(3);
+const WSL_SYMLINK_BATCH_MAX_PATHS: usize = 64;
+const WSL_SYMLINK_BATCH_MAX_BYTES: usize = 8 * 1024;
+
+static WSL_SYMLINK_CACHE: OnceLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, CachedWslSymlink>>,
+> = OnceLock::new();
+
+fn wsl_symlink_cache()
+-> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, CachedWslSymlink>> {
     WSL_SYMLINK_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
 /// Resolves a host-OS path that points to a Linux symlink over Windows' WSL 9P share
 /// (`\\wsl.localhost\<distro>\...` or `\\?\UNC\wsl.localhost\<distro>\...`).
 ///
-/// Fast-paths immediately via in-memory cache or when `std::fs::metadata(path)` succeeds,
+/// Fast-paths immediately via TTL cache or when `std::fs::metadata(path)` succeeds,
 /// so normal files and previously resolved symlinks pay zero subprocess overhead.
 pub fn resolve_wsl_symlink_host_path(path: &Path) -> PathBuf {
+    let now = std::time::Instant::now();
     if let Ok(cache) = wsl_symlink_cache().lock()
         && let Some(hit) = cache.get(path)
+        && hit.expires_at > now
     {
-        return hit.clone();
+        return hit.target.clone();
     }
     if std::fs::metadata(path).is_ok() {
         return path.to_path_buf();
     }
-    if !matches!(detect_wsl_env_from_host_path(path), ExecutionEnv::Wsl { .. }) {
+    if parse_wsl_unc_path(path).is_none() {
         return path.to_path_buf();
     }
-    let batch = resolve_wsl_symlinks_batch(&[path.to_path_buf()]);
-    batch.get(path).cloned().unwrap_or_else(|| path.to_path_buf())
+    let batch = resolve_wsl_symlinks_batch_meta(&[path.to_path_buf()]);
+    batch
+        .get(path)
+        .map(|(resolved, _)| resolved.clone())
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
-/// Resolves multiple WSL symlink host paths in a single batched `wsl.exe` invocation per distro
-/// and caches every result in memory, avoiding N × subprocess latency when expanding symlinked
-/// directories over Windows 9P.
-pub fn resolve_wsl_symlinks_batch(
+/// Resolves multiple WSL symlink host paths in chunked, NUL-delimited `wsl.exe` invocations per
+/// distro and caches results with short TTLs. Returns `(resolved_host_path, Option<is_dir>)` so
+/// directory tree callers do not need a redundant `fs::metadata` call per symlink.
+pub fn resolve_wsl_symlinks_batch_meta(
     paths: &[PathBuf],
-) -> std::collections::HashMap<PathBuf, PathBuf> {
+) -> std::collections::HashMap<PathBuf, (PathBuf, Option<bool>)> {
+    let now = std::time::Instant::now();
     let mut out = std::collections::HashMap::with_capacity(paths.len());
     let mut by_distro: std::collections::HashMap<String, Vec<(PathBuf, String)>> =
         std::collections::HashMap::new();
@@ -1472,8 +1649,10 @@ pub fn resolve_wsl_symlinks_batch(
     {
         let cache = wsl_symlink_cache().lock().ok();
         for p in paths {
-            if let Some(hit) = cache.as_ref().and_then(|c| c.get(p)) {
-                out.insert(p.clone(), hit.clone());
+            if let Some(hit) = cache.as_ref().and_then(|c| c.get(p))
+                && hit.expires_at > now
+            {
+                out.insert(p.clone(), (hit.target.clone(), hit.is_dir));
             } else {
                 uncached.push(p);
             }
@@ -1482,81 +1661,137 @@ pub fn resolve_wsl_symlinks_batch(
 
     // Perform blocking filesystem metadata probes outside the global cache mutex.
     for p in uncached {
-        if std::fs::metadata(p).is_ok() {
-            out.insert(p.clone(), p.clone());
+        if let Ok(meta) = std::fs::metadata(p) {
+            out.insert(p.clone(), (p.clone(), Some(meta.is_dir())));
             continue;
         }
-        if let ExecutionEnv::Wsl { distro } = detect_wsl_env_from_host_path(p) {
-            let posix = map_host_to_wsl_path(&distro, &p.to_string_lossy());
+        if let Some((distro, posix)) = parse_wsl_unc_path(p) {
             by_distro.entry(distro).or_default().push((p.clone(), posix));
         } else {
-            out.insert(p.clone(), p.clone());
+            out.insert(p.clone(), (p.clone(), None));
         }
     }
 
     for (distro, items) in by_distro {
-        // Resolve every uncached symlink in this distro in one subprocess call.
-        let mut cmd = std::process::Command::new("wsl.exe");
-        cmd.arg("-d")
-            .arg(&distro)
-            .arg("--exec")
-            .arg("sh")
-            .arg("-c")
-            .arg(r#"for p in "$@"; do readlink -f -- "$p" 2>/dev/null || printf '\n'; done"#)
-            .arg("_");
-        for (_, posix) in &items {
-            cmd.arg(posix);
-        }
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt as _;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-
-        let resolved_lines: Vec<String> = match cmd.output() {
-            Ok(res) if res.status.success() => String::from_utf8_lossy(&res.stdout)
-                .lines()
-                .map(|l| l.trim().to_owned())
-                .collect(),
-            _ => Vec::new(),
-        };
-
-        // Probe existence outside the cache mutex so only verified live symlink targets are
-        // cached; broken symlinks or transient `wsl.exe` failures stay retriable.
-        let mut cacheable: Vec<(PathBuf, PathBuf)> = Vec::new();
-        for (idx, (orig, _)) in items.into_iter().enumerate() {
-            let resolved = resolved_lines
-                .get(idx)
-                .filter(|s| !s.is_empty())
-                .map(|s| map_wsl_to_host_path(&distro, s, cfg!(windows)));
-            let mapped = match resolved {
-                Some(target) => {
-                    if std::fs::metadata(&target).is_ok() {
-                        cacheable.push((orig.clone(), target.clone()));
-                    }
-                    target
+        let mut cacheable: Vec<(PathBuf, CachedWslSymlink)> = Vec::new();
+        let mut cursor = 0usize;
+        while cursor < items.len() {
+            let start = cursor;
+            let mut arg_bytes = 0usize;
+            while cursor < items.len() && (cursor - start) < WSL_SYMLINK_BATCH_MAX_PATHS {
+                let next_len = items[cursor].1.len() + 1;
+                if cursor > start && arg_bytes + next_len > WSL_SYMLINK_BATCH_MAX_BYTES {
+                    break;
                 }
-                None => orig.clone(),
+                arg_bytes += next_len;
+                cursor += 1;
+            }
+            let chunk = &items[start..cursor];
+
+            // NUL-delimited output handles arbitrary POSIX filenames including embedded newlines.
+            let mut cmd = std::process::Command::new("wsl.exe");
+            cmd.arg("-d")
+                .arg(&distro)
+                .arg("--exec")
+                .arg("sh")
+                .arg("-c")
+                .arg(r#"for p in "$@"; do t=$(readlink -f -- "$p" 2>/dev/null || true); printf '%s\0' "$t"; done"#)
+                .arg("_");
+            for (_, posix) in chunk {
+                cmd.arg(posix);
+            }
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            configure_hidden_command(&mut cmd);
+
+            let resolved_entries: Vec<String> = match cmd.output() {
+                Ok(res) if res.status.success() => res
+                    .stdout
+                    .split(|&b| b == 0)
+                    .take(chunk.len())
+                    .map(|slice| String::from_utf8_lossy(slice).into_owned())
+                    .collect(),
+                _ => Vec::new(),
             };
-            out.insert(orig, mapped);
+
+            let batch_now = std::time::Instant::now();
+            for (idx, (orig, _)) in chunk.iter().enumerate() {
+                let resolved = resolved_entries
+                    .get(idx)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| map_wsl_to_host_path(&distro, s, cfg!(windows)));
+                let (mapped, is_dir) = match resolved {
+                    Some(target) => match std::fs::metadata(&target) {
+                        Ok(meta) => {
+                            let dir_flag = Some(meta.is_dir());
+                            cacheable.push((
+                                orig.clone(),
+                                CachedWslSymlink {
+                                    target: target.clone(),
+                                    is_dir: dir_flag,
+                                    expires_at: batch_now + WSL_SYMLINK_POSITIVE_TTL,
+                                },
+                            ));
+                            (target, dir_flag)
+                        }
+                        Err(_) => {
+                            cacheable.push((
+                                orig.clone(),
+                                CachedWslSymlink {
+                                    target: target.clone(),
+                                    is_dir: None,
+                                    expires_at: batch_now + WSL_SYMLINK_NEGATIVE_TTL,
+                                },
+                            ));
+                            (target, None)
+                        }
+                    },
+                    None => {
+                        cacheable.push((
+                            orig.clone(),
+                            CachedWslSymlink {
+                                target: orig.clone(),
+                                is_dir: None,
+                                expires_at: batch_now + WSL_SYMLINK_NEGATIVE_TTL,
+                            },
+                        ));
+                        (orig.clone(), None)
+                    }
+                };
+                out.insert(orig.clone(), (mapped, is_dir));
+            }
         }
 
         if !cacheable.is_empty()
             && let Ok(mut cache) = wsl_symlink_cache().lock()
         {
             if cache.len() > 4_096 {
-                cache.clear();
+                let prune_now = std::time::Instant::now();
+                cache.retain(|_, v| v.expires_at > prune_now);
+                if cache.len() > 4_096 {
+                    cache.clear();
+                }
             }
-            for (orig, target) in cacheable {
-                cache.insert(orig, target);
+            for (orig, entry) in cacheable {
+                cache.insert(orig, entry);
             }
         }
     }
 
     out
+}
+
+/// Resolves multiple WSL symlink host paths in a single batched `wsl.exe` invocation per distro
+/// and caches every result in memory, avoiding N × subprocess latency when expanding symlinked
+/// directories over Windows 9P.
+pub fn resolve_wsl_symlinks_batch(
+    paths: &[PathBuf],
+) -> std::collections::HashMap<PathBuf, PathBuf> {
+    resolve_wsl_symlinks_batch_meta(paths)
+        .into_iter()
+        .map(|(k, (v, _))| (k, v))
+        .collect()
 }
 
 pub fn parse_wsl_list_output(raw: &[u8]) -> Vec<String> {
@@ -2003,5 +2238,34 @@ mod tests {
         let mut simple = EnvOverlay::default();
         simple.set.push(("AIO_MCP_TOKEN_0_0".into(), "tok".into()));
         assert!(!needs_wsl_posix_env_trampoline(&simple));
+    }
+
+    #[tokio::test]
+    async fn file_exists_and_read_file_prefix_handle_large_files_without_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("transcript.jsonl");
+        let payload = "a".repeat(4096);
+        std::fs::write(&file, &payload).unwrap();
+        let path_str = file.to_string_lossy().into_owned();
+
+        let env = ExecutionEnv::Local;
+        assert!(env.file_exists(&path_str).await);
+        assert!(!env.file_exists(&dir.path().to_string_lossy()).await);
+        assert!(!env.file_exists(&dir.path().join("missing").to_string_lossy()).await);
+
+        // Unlike `read_file_bytes`, `read_file_prefix` cleanly truncates files larger than max_bytes.
+        let prefix = env.read_file_prefix(&path_str, 128).await.unwrap();
+        assert_eq!(prefix.len(), 128);
+        assert!(env.read_file_bytes(&path_str, 128).await.is_err());
+
+        // Case-insensitive WSL UNC parsing (`\\?\unc\` and `\\WSL$\`).
+        assert_eq!(
+            parse_wsl_unc_path(Path::new(r"\\?\unc\WSL.LOCALHOST\Ubuntu-24.04\home\dev\a.rs")),
+            Some(("Ubuntu-24.04".to_owned(), "/home/dev/a.rs".to_owned()))
+        );
+        assert_eq!(
+            parse_wsl_unc_path(Path::new(r"\\WSL$\Ubuntu\tmp\x")),
+            Some(("Ubuntu".to_owned(), "/tmp/x".to_owned()))
+        );
     }
 }

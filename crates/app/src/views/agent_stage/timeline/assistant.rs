@@ -156,7 +156,7 @@ impl AioApp {
         let text_ptr = text.as_ptr() as usize;
         let rev = rctx.timeline_revision;
 
-        {
+        let text_hash = {
             let cache = self.assistant_reply_cache.borrow();
             // O(1) fast path: unchanged immutable snapshot buffer skips hashing long replies on hover/scroll.
             if let Some(hit) = cache.get(&key).and_then(|entry| {
@@ -164,17 +164,17 @@ impl AioApp {
                     && entry.text_ptr.get() == text_ptr
                     && entry.timeline_revision.get() == rev
                     && (!allow_interactive_choices || entry.interactive_checked)
-                    && (is_streaming || entry.inline_images_checked))
+                    && (is_streaming || (entry.inline_images_checked && entry.shell_blocks_checked)))
                     .then(|| Rc::clone(entry))
             }) {
                 return hit;
             }
 
-            let text_hash = hash_reply_text(text);
+            let hash = hash_reply_text(text);
             if let Some(hit) = cache.get(&key).and_then(|entry| {
-                (reply_cache_matches(entry, text_len, text_hash)
+                (reply_cache_matches(entry, text_len, hash)
                     && (!allow_interactive_choices || entry.interactive_checked)
-                    && (is_streaming || entry.inline_images_checked))
+                    && (is_streaming || (entry.inline_images_checked && entry.shell_blocks_checked)))
                     .then(|| Rc::clone(entry))
             }) {
                 // Refresh pointer/revision in-place via Cell so historical messages never
@@ -183,9 +183,9 @@ impl AioApp {
                 hit.timeline_revision.set(rev);
                 return hit;
             }
-        }
+            hash
+        };
 
-        let text_hash = hash_reply_text(text);
         let prev_same_content = {
             let mut cache = self.assistant_reply_cache.borrow_mut();
             if cache.len() >= 512 {
@@ -196,28 +196,51 @@ impl AioApp {
                 .filter(|entry| reply_cache_matches(entry, text_len, text_hash))
                 .cloned()
         };
-        let ((inline_images, inline_ppts, inline_images_checked), shell_blocks, normalized_markdown) =
-            if let Some(prev) = prev_same_content {
-                (
-                    if !is_streaming && !prev.inline_images_checked {
-                        self.resolve_inline_media_async(text, rctx, is_streaming, &key, cx)
-                    } else {
-                        (
-                            prev.inline_images.clone(),
-                            prev.inline_ppts.clone(),
-                            prev.inline_images_checked,
-                        )
-                    },
-                    prev.shell_blocks.clone(),
-                    prev.normalized_markdown.clone(),
-                )
+        let (
+            (inline_images, inline_ppts, inline_images_checked),
+            (shell_blocks, shell_blocks_checked),
+            normalized_markdown,
+            has_mermaid_fence,
+        ) = if let Some(prev) = prev_same_content {
+            let media = if !is_streaming && !prev.inline_images_checked {
+                self.resolve_inline_media_async(text, rctx, is_streaming, &key, cx)
             } else {
                 (
-                    self.resolve_inline_media_async(text, rctx, is_streaming, &key, cx),
-                    crate::views::terminal::shell_blocks(text),
-                    crate::views::markdown::normalize_cjk_markdown_emphasis(text),
+                    prev.inline_images.clone(),
+                    prev.inline_ppts.clone(),
+                    prev.inline_images_checked,
                 )
             };
+            let shells = if !is_streaming && !prev.shell_blocks_checked {
+                (crate::views::terminal::shell_blocks(text), true)
+            } else {
+                (prev.shell_blocks.clone(), prev.shell_blocks_checked)
+            };
+            (
+                media,
+                shells,
+                prev.normalized_markdown.clone(),
+                prev.has_mermaid_fence,
+            )
+        } else {
+            let norm = crate::views::markdown::normalize_cjk_markdown_emphasis(text);
+            let has_mermaid = norm.contains("```mermaid")
+                || norm.contains("```Mermaid")
+                || norm.contains("~~~mermaid")
+                || norm.contains("~~~Mermaid");
+            // Defer shell-block scanning while streaming so partial chunks skip fence scans.
+            let shells = if is_streaming {
+                (Vec::new(), false)
+            } else {
+                (crate::views::terminal::shell_blocks(text), true)
+            };
+            (
+                self.resolve_inline_media_async(text, rctx, is_streaming, &key, cx),
+                shells,
+                norm,
+                has_mermaid,
+            )
+        };
         // Skip interactive-choice parsing while streaming or on historical turns.
         let (interactive_prompt, interactive_markdown) = if allow_interactive_choices {
             let parsed_prompt = parse_interactive_choices(text);
@@ -246,7 +269,9 @@ impl AioApp {
             inline_ppts,
             inline_images_checked,
             shell_blocks,
+            shell_blocks_checked,
             normalized_markdown,
+            has_mermaid_fence,
             interactive_checked: allow_interactive_choices,
             interactive_prompt,
             interactive_markdown,
@@ -334,8 +359,13 @@ impl AioApp {
                 col.child(super::render_agent_speaker_header(kind).px_0())
             })
             .when(!markdown_body.trim().is_empty(), |d| {
-                let segments =
-                    crate::views::markdown::split_markdown_mermaid_segments(markdown_body);
+                let segments = if meta.has_mermaid_fence {
+                    crate::views::markdown::split_markdown_mermaid_segments(markdown_body)
+                } else {
+                    vec![crate::views::markdown::MarkdownSegment::Prose(
+                        markdown_body,
+                    )]
+                };
                 if segments.len() == 1
                     && let crate::views::markdown::MarkdownSegment::Prose(prose) = segments[0]
                 {
@@ -1265,7 +1295,9 @@ mod tests {
             inline_ppts: Vec::new(),
             inline_images_checked: true,
             shell_blocks: Vec::new(),
+            shell_blocks_checked: true,
             normalized_markdown: a.to_owned(),
+            has_mermaid_fence: false,
             interactive_checked: false,
             interactive_prompt: None,
             interactive_markdown: None,

@@ -10,7 +10,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aio_agent::stdio_rpc::StdioProcess;
-use aio_agent::{AgentEvent, McpServerInjection, McpServerInjectionTransport, Target};
+use aio_agent::{
+    AgentEvent, McpServerInjection, McpServerInjectionTransport, SessionConfigState, Target,
+    filter_mcp_injections, is_valid_http_header,
+};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -21,13 +24,52 @@ type Reply = oneshot::Sender<Result<Value>>;
 
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(45);
 
+/// RAII guard for the host-side `--mcp-config` temp file (which may contain OAuth Bearer tokens).
+/// Ensures cleanup on spawn failure, early drop, or normal shutdown.
+struct TempMcpConfig(PathBuf);
+
+impl TempMcpConfig {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempMcpConfig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+struct PendingGuard<'a> {
+    pending: &'a Mutex<HashMap<String, Reply>>,
+    request_id: String,
+    active: bool,
+}
+
+impl<'a> PendingGuard<'a> {
+    fn disarm(mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for PendingGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.request_id);
+        }
+    }
+}
+
 pub struct ClaudeProcess {
     process: Arc<StdioProcess>,
     pending: Mutex<HashMap<String, Reply>>,
     pub stream: Mutex<Stream>,
     pub events: mpsc::UnboundedSender<AgentEvent>,
-    /// Host-side temp file holding injected MCP servers; removed on shutdown.
-    mcp_config: Option<PathBuf>,
+    /// Host-side temp file holding injected MCP servers; removed on shutdown and drop.
+    mcp_config: Mutex<Option<TempMcpConfig>>,
 }
 
 /// Command-line arguments every session process needs for bidirectional streaming with
@@ -56,16 +98,17 @@ impl ClaudeProcess {
         target: &Target<'_>,
         resume: Option<&str>,
         awaiting_session_id: bool,
+        config: Arc<Mutex<SessionConfigState>>,
         events: mpsc::UnboundedSender<AgentEvent>,
     ) -> Result<Arc<Self>> {
         let mut owned_args = base_args();
         let mcp_config = if target.mcp_servers.is_empty() {
             None
         } else {
-            let path = write_mcp_config(target.mcp_servers).await?;
+            let temp = TempMcpConfig(write_mcp_config(target.mcp_servers).await?);
             owned_args.push("--mcp-config".into());
-            owned_args.push(target.env.to_env_path(&path));
-            Some(path)
+            owned_args.push(target.env.to_env_path(temp.path()));
+            Some(temp)
         };
         if let Some(id) = resume.filter(|id| !id.is_empty()) {
             owned_args.push("--resume".into());
@@ -82,9 +125,9 @@ impl ClaudeProcess {
         let rpc = Arc::new(Self {
             process,
             pending: Mutex::default(),
-            stream: Mutex::new(Stream::new(awaiting_session_id)),
+            stream: Mutex::new(Stream::new(awaiting_session_id, config)),
             events,
-            mcp_config,
+            mcp_config: Mutex::new(mcp_config),
         });
         let weak = Arc::downgrade(&rpc);
         let stderr_process = Arc::clone(&rpc.process);
@@ -103,7 +146,11 @@ impl ClaudeProcess {
                             .as_str()
                             .map(str::to_owned)
                             .unwrap_or_default();
-                        let outcome = rpc.stream.lock().unwrap().on_control_request(&message);
+                        let outcome = rpc
+                            .stream
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .on_control_request(&message);
                         match outcome {
                             ControlOutcome::Events(events) => {
                                 for event in events {
@@ -118,7 +165,11 @@ impl ClaudeProcess {
                         }
                     }
                     _ => {
-                        let events = rpc.stream.lock().unwrap().handle(&message);
+                        let events = rpc
+                            .stream
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .handle(&message);
                         for event in events {
                             let _ = rpc.events.send(event);
                         }
@@ -128,7 +179,7 @@ impl ClaudeProcess {
             let Some(rpc) = weak.upgrade() else {
                 return;
             };
-            rpc.pending.lock().unwrap().clear();
+            rpc.pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
             let stderr_tail = stderr_process.stderr_tail().await;
             let unexpected = !stderr_process.was_shutdown_requested();
             let _ = rpc.events.send(AgentEvent::ProcessExited {
@@ -154,22 +205,27 @@ impl ClaudeProcess {
     pub async fn control_with_timeout(&self, request: Value, timeout: Duration) -> Result<Value> {
         let request_id = uuid::Uuid::new_v4().to_string();
         let (reply, receiver) = oneshot::channel();
-        self.pending.lock().unwrap().insert(request_id.clone(), reply);
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(request_id.clone(), reply);
+        let guard = PendingGuard {
+            pending: &self.pending,
+            request_id: request_id.clone(),
+            active: true,
+        };
         let label = request["subtype"].as_str().unwrap_or("control").to_owned();
-        if let Err(err) = self.send(json!({
+        self.send(json!({
             "type": "control_request",
             "request_id": request_id,
             "request": request,
-        })) {
-            self.pending.lock().unwrap().remove(&request_id);
-            return Err(err);
-        }
+        }))?;
         match tokio::time::timeout(timeout, receiver).await {
-            Ok(response) => response.context("Claude Code 进程已关闭")?,
-            Err(_) => {
-                self.pending.lock().unwrap().remove(&request_id);
-                bail!("Claude Code control_request `{label}` 超时")
+            Ok(response) => {
+                guard.disarm();
+                response.context("Claude Code 进程已关闭")?
             }
+            Err(_) => bail!("Claude Code control_request `{label}` 超时"),
         }
     }
 
@@ -189,7 +245,12 @@ impl ClaudeProcess {
         let Some(request_id) = response["request_id"].as_str() else {
             return;
         };
-        let Some(reply) = self.pending.lock().unwrap().remove(request_id) else {
+        let Some(reply) = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(request_id)
+        else {
             return;
         };
         let answer = if response["subtype"] == "success" {
@@ -205,35 +266,14 @@ impl ClaudeProcess {
 
     pub async fn shutdown(&self) {
         self.process.shutdown().await;
-        if let Some(path) = &self.mcp_config {
-            let _ = tokio::fs::remove_file(path).await;
-        }
+        // Drop the RAII guard after the child exits so the temp MCP file is removed promptly.
+        let _ = self.mcp_config.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 }
 
-fn is_valid_http_header(name: &str, value: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 128
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
-        && !value.contains(['\r', '\n', '\0'])
-}
-
 fn build_mcp_config_value(servers: &[McpServerInjection]) -> Value {
-    let mut seen_norm_names = std::collections::HashSet::with_capacity(servers.len());
     let mut mcp_servers = serde_json::Map::new();
-    for srv in servers {
-        let norm_name = aio_agent::normalize_mcp_server_name(&srv.name);
-        if norm_name.is_empty() {
-            continue;
-        }
-        if !srv.is_builtin && aio_agent::is_reserved_builtin_mcp_name(&srv.name) {
-            continue;
-        }
-        if !seen_norm_names.insert(norm_name) {
-            continue;
-        }
+    for srv in filter_mcp_injections(servers) {
         let safe_name: String = srv
             .name
             .chars()

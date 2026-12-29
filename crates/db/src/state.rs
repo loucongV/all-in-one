@@ -126,11 +126,14 @@ pub fn resolve_visible_databases(
     }
     match rule {
         Some(DatabaseVisibility::All) => all_names.to_vec(),
-        Some(DatabaseVisibility::Selected { names }) => all_names
-            .iter()
-            .filter(|db| names.iter().any(|sel| sel == *db))
-            .cloned()
-            .collect(),
+        Some(DatabaseVisibility::Selected { names }) => {
+            let selected: HashSet<&str> = names.iter().map(String::as_str).collect();
+            all_names
+                .iter()
+                .filter(|db| selected.contains(db.as_str()))
+                .cloned()
+                .collect()
+        }
         None => {
             let def = configured_default.trim();
             if !def.is_empty() && all_names.iter().any(|db| db == def) {

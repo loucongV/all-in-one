@@ -19,6 +19,7 @@ fn spawn(binary: &str) -> AcpSpawn<'_> {
         args: &ACP_ARGS,
         label: "kimi acp",
         compact_command: Some("/compact"),
+        compact_grace: true,
     }
 }
 

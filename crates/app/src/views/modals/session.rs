@@ -13,8 +13,8 @@ use crate::app_view::{ActiveModal, AioApp, ModalErrorField};
 use crate::theme::{
     ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_BLUE_BORDER, ACCENT_RED, BG_ACTIVE, BG_CANVAS, BG_CARD,
     BG_CHROME, BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, ModalSize,
-    RADIUS_MD, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon, text_caption,
-    width_probe,
+    RADIUS_MD, TEXT_MUTED, TEXT_ON_PRIMARY, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon,
+    text_caption, width_probe,
 };
 use crate::ui::{menu_divider, menu_panel, menu_section_header, select_trigger_button};
 
@@ -39,9 +39,13 @@ impl AioApp {
             Some(format!("{proj_name}  ·  {proj_path}"))
         };
 
-        let repo_kind = self.service.project_repo_kind(project_id);
-        let multi_repos: Vec<String> = match &repo_kind {
-            RepoKind::MultiRepo(list) => list.clone(),
+        let multi_repos: Vec<String> = match self
+            .new_session_repo_kind
+            .as_ref()
+            .filter(|(pid, _)| pid == project_id)
+            .map(|(_, kind)| kind)
+        {
+            Some(RepoKind::MultiRepo(list)) => list.clone(),
             _ => Vec::new(),
         };
         let is_multi_repo = !multi_repos.is_empty();
@@ -907,7 +911,7 @@ impl AioApp {
                                                                     box_d.child(
                                                                         icon(IconName::Check, 10.5)
                                                                             .text_color(c(
-                                                                                0xFFFFFF,
+                                                                                TEXT_ON_PRIMARY,
                                                                             )),
                                                                     )
                                                                 }),

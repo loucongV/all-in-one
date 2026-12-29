@@ -284,7 +284,7 @@ impl AioApp {
                                     div()
                                         .text_size(text_caption())
                                         .text_color(c(TEXT_MUTED))
-                                        .child("可前往设置中的 Agent 详情查看探测状态"),
+                                        .child("可前往「设置 → MCP 与 Skills」或「智能体」查看与配置"),
                                 ),
                         )
                     })

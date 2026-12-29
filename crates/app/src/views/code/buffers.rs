@@ -617,6 +617,7 @@ impl CodeWorkbenchView {
             let still_open = self.primary_pane.contains(&path) || self.split_pane.contains(&path);
             if !still_open {
                 self.ppt_viewers.remove(&path);
+                self.markdown_modes.remove(&path);
                 if let Some(buf) = self.buffers.remove(&path)
                     && let Some(doc) = buf.lsp_doc.lock().expect("doc lock").clone()
                 {
@@ -764,7 +765,7 @@ impl CodeWorkbenchView {
         .detach();
     }
 
-    fn apply_reloaded_buffer(
+    pub(super) fn apply_reloaded_buffer(
         &mut self,
         path: &Path,
         loaded: aio_code::LoadedFile,

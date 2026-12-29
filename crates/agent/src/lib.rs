@@ -54,7 +54,7 @@ impl AgentKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum ConfigKey {
     Mode,
     Model,
@@ -229,6 +229,137 @@ pub fn validate_safe_env_var_name(name: &str) -> Result<()> {
         anyhow::bail!("安全策略拦截：禁止将凭据或项目配置注入受保护的环境变量 `{name}`");
     }
     Ok(())
+}
+
+/// Returns `true` if `name` is a syntactically valid RFC 7230 HTTP header token name.
+pub fn is_valid_http_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 256
+        && name.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
+/// Returns `true` if `value` is safe as an HTTP header value (no CR, LF, NUL, or control bytes
+/// other than horizontal tab).
+pub fn is_valid_http_header_value(value: &str) -> bool {
+    !value
+        .bytes()
+        .any(|b| b == b'\r' || b == b'\n' || b == 0 || (b < 0x20 && b != b'\t') || b == 0x7f)
+}
+
+/// Validates both HTTP header name and value to prevent CRLF / header injection across adapters.
+pub fn is_valid_http_header(name: &str, value: &str) -> bool {
+    is_valid_http_header_name(name) && is_valid_http_header_value(value)
+}
+
+/// Filters per-session MCP server injections with a unified security policy across all Agent
+/// adapters:
+/// - drops blank names;
+/// - rejects non-builtin servers whose normalized name collides with reserved built-in AIO names;
+/// - deduplicates by normalized server name, guaranteeing built-in servers always take priority.
+pub fn filter_mcp_injections(servers: &[McpServerInjection]) -> Vec<&McpServerInjection> {
+    let mut seen_builtins = std::collections::HashSet::new();
+    for server in servers {
+        let trimmed = server.name.trim();
+        if server.is_builtin && !trimmed.is_empty() {
+            seen_builtins.insert(normalize_mcp_server_name(trimmed));
+        }
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut filtered = Vec::with_capacity(servers.len());
+    for server in servers {
+        let trimmed = server.name.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let norm = normalize_mcp_server_name(trimmed);
+        if !server.is_builtin
+            && (is_reserved_builtin_mcp_name(trimmed) || seen_builtins.contains(&norm))
+        {
+            continue;
+        }
+        if !seen.insert(norm) {
+            continue;
+        }
+        filtered.push(server);
+    }
+    filtered
+}
+
+/// Parses a standard JSON `mcpServers` config file (`{"mcpServers": { ... }}`) and appends enabled
+/// entries into `out`, replacing any prior entry with the same server name so later files
+/// (e.g. project `.mcp.json`) cleanly override earlier user-scope entries.
+pub fn append_json_mcp_summaries(raw: &[u8], source: &str, out: &mut Vec<McpServerSummary>) {
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(raw) else {
+        return;
+    };
+    let Some(servers) = val.get("mcpServers").and_then(|v| v.as_object()) else {
+        return;
+    };
+    for (name, cfg) in servers {
+        if cfg.get("enabled").and_then(|v| v.as_bool()) == Some(false)
+            || cfg.get("disabled").and_then(|v| v.as_bool()) == Some(true)
+        {
+            out.retain(|s| s.name != *name);
+            continue;
+        }
+        let url = cfg
+            .get("url")
+            .or_else(|| cfg.get("serverUrl"))
+            .or_else(|| cfg.get("httpUrl"))
+            .and_then(|v| v.as_str());
+        let command = cfg.get("command").and_then(|v| v.as_str());
+        let explicit_type = cfg.get("type").and_then(|v| v.as_str());
+
+        let (transport, target) = if let Some(u) = url {
+            let transport = match explicit_type {
+                Some(t) if t.eq_ignore_ascii_case("sse") => "sse",
+                _ => "http",
+            };
+            (transport.to_owned(), u.to_owned())
+        } else if let Some(cmd) = command {
+            let args: Vec<&str> = cfg
+                .get("args")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+                .unwrap_or_default();
+            let target = if args.is_empty() {
+                cmd.to_owned()
+            } else {
+                format!("{cmd} {}", args.join(" "))
+            };
+            ("stdio".to_owned(), target)
+        } else {
+            continue;
+        };
+
+        out.retain(|s| s.name != *name);
+        out.push(McpServerSummary {
+            name: name.clone(),
+            transport,
+            target,
+            source: source.to_owned(),
+        });
+    }
 }
 
 /// Transport payload for a per-session injected MCP server (built-in AIO tools or project-scoped

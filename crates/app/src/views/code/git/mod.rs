@@ -166,6 +166,30 @@ pub enum DiffSource {
     Commit { hash: String, short_hash: String },
 }
 
+impl DiffSource {
+    pub fn is_deleted(&self) -> bool {
+        matches!(
+            self,
+            Self::WorkingTree {
+                kind: GitFileKind::Deleted
+            }
+        )
+    }
+
+    pub fn can_revert_hunk(&self) -> bool {
+        matches!(
+            self,
+            Self::WorkingTree {
+                kind: GitFileKind::Modified
+                    | GitFileKind::Added
+                    | GitFileKind::Deleted
+                    | GitFileKind::Renamed
+                    | GitFileKind::Copied
+            }
+        )
+    }
+}
+
 /// Active Diff view rendered over the editor area when inspecting a Git change.
 #[derive(Clone)]
 pub struct ActiveDiffView {
@@ -229,6 +253,15 @@ impl ActiveDiffView {
             loading: true,
             error: None,
         }
+    }
+
+    /// Resets transient horizontal scroll, drag, selection, and Ctrl+Hover state when switching
+    /// Diff presentation mode (Side-by-Side ↔ Unified) or soft-wrap.
+    pub fn reset_mode_interaction_state(&mut self) {
+        self.h_scroll_px = 0.0;
+        self.h_scrollbar_drag = None;
+        self.selection = None;
+        self.hovered_ctrl_symbol = None;
     }
 }
 

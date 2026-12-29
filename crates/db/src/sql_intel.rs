@@ -153,14 +153,13 @@ const PG_EXTRA_FUNCTIONS: &[SqlFuncSpec] = &[
     SqlFuncSpec { name: "JSONB_EXTRACT_PATH_TEXT", params: "doc, key", returns: "TEXT", aggregate: false },
 ];
 
-fn functions_for_driver(driver: DbDriver) -> Vec<SqlFuncSpec> {
-    let mut out = COMMON_FUNCTIONS.to_vec();
-    match driver {
-        DbDriver::Mysql => out.extend_from_slice(MYSQL_EXTRA_FUNCTIONS),
-        DbDriver::Postgres => out.extend_from_slice(PG_EXTRA_FUNCTIONS),
-        _ => {}
-    }
-    out
+fn functions_for_driver(driver: DbDriver) -> impl Iterator<Item = &'static SqlFuncSpec> {
+    let extra: &'static [SqlFuncSpec] = match driver {
+        DbDriver::Mysql => MYSQL_EXTRA_FUNCTIONS,
+        DbDriver::Postgres => PG_EXTRA_FUNCTIONS,
+        _ => &[],
+    };
+    COMMON_FUNCTIONS.iter().chain(extra.iter())
 }
 
 fn statement_starters(driver: DbDriver) -> &'static [&'static str] {
@@ -1040,12 +1039,16 @@ fn clause_at(st: &[Token], parens: &Parens, block: isize, nb: usize) -> Clause {
 }
 
 fn analyze_sql_caret(text: &str, pos: usize, driver: DbDriver) -> Analysis {
+    let lexed = lex_sql_tokens(text, driver);
+    analyze_sql_caret_lexed(text, pos, driver, &lexed)
+}
+
+fn analyze_sql_caret_lexed(text: &str, pos: usize, driver: DbDriver, lexed: &Lexed) -> Analysis {
     let clamped = text.floor_char_boundary(pos.min(text.len()));
     let word_start = word_start_before(text, clamped);
     let prefix_text = text[word_start..clamped].to_owned();
     let replace_range = word_start..clamped;
 
-    let lexed = lex_sql_tokens(text, driver);
     let (stmt_a, stmt_b) = statement_token_range(&lexed.tokens, word_start);
     let st = &lexed.tokens[stmt_a..stmt_b];
     let parens = Parens::build(st);
@@ -1135,7 +1138,7 @@ fn analyze_sql_caret(text: &str, pos: usize, driver: DbDriver) -> Analysis {
     });
     let clause = clause_at(st, &parens, active_block, nb);
 
-    let context = if pos_in_ignored_span(&lexed, clamped) {
+    let context = if pos_in_ignored_span(lexed, clamped) {
         CaretContext::None
     } else if let Some(p) = prev_tok {
         let pi = prev_idx.expect("prev idx");
@@ -2123,28 +2126,40 @@ fn push_join_candidates(
             }
         }
 
-        // Heuristic match on shared `*_id` columns within the active schema.
-        for col in &rt.columns {
-            if !col.name.to_ascii_lowercase().ends_with("_id") {
+        // Heuristic match on shared `*_id` columns within the active schema, indexed in one pass
+        // (`O(T*C' + R*C)` instead of 4-level `O(R*C*T*C')`).
+        let mut id_col_index: HashMap<String, Vec<(&CompletionTable, &str)>> = HashMap::new();
+        for other in &model.tables {
+            if !model.default_schema.is_empty()
+                && !names_eq(driver, &other.schema, &model.default_schema)
+            {
                 continue;
             }
-            for other in &model.tables {
-                if names_eq(driver, &other.schema, &rt.schema)
-                    && names_eq(driver, &other.name, &rt.name)
-                {
-                    continue;
+            for oc in &other.columns {
+                let lower = oc.name.to_ascii_lowercase();
+                if lower.ends_with("_id") {
+                    id_col_index
+                        .entry(lower)
+                        .or_default()
+                        .push((other, oc.name.as_str()));
                 }
-                if !model.default_schema.is_empty()
-                    && !names_eq(driver, &other.schema, &model.default_schema)
-                {
-                    continue;
-                }
-                if other
-                    .columns
-                    .iter()
-                    .any(|oc| names_eq(driver, &oc.name, &col.name))
-                {
-                    add_join(&other.schema, &other.name, vec![(&col.name, &col.name)], 45);
+            }
+        }
+        for col in &rt.columns {
+            let col_lower = col.name.to_ascii_lowercase();
+            if !col_lower.ends_with("_id") {
+                continue;
+            }
+            if let Some(matches) = id_col_index.get(&col_lower) {
+                for &(other, oc_name) in matches {
+                    if names_eq(driver, &other.schema, &rt.schema)
+                        && names_eq(driver, &other.name, &rt.name)
+                    {
+                        continue;
+                    }
+                    if names_eq(driver, oc_name, &col.name) {
+                        add_join(&other.schema, &other.name, vec![(&col.name, oc_name)], 45);
+                    }
                 }
             }
         }
@@ -2279,7 +2294,7 @@ pub fn sql_hover_at(
 
     let name = tok.ident_name();
     let range = tok.from..tok.to;
-    let a = analyze_sql_caret(text, tok.from, driver);
+    let a = analyze_sql_caret_lexed(text, tok.from, driver, &lexed);
 
     // 1. Check if token is a qualifier before `.` (alias or table name)
     let is_qualifier = lexed
@@ -2535,59 +2550,60 @@ pub fn format_order_by(sort: &[SortKey]) -> String {
 
 /// Parses a Table Data `ORDER BY` bar string (e.g. `gmt_time DESC, id ASC`) into `Vec<SortKey>`.
 ///
-/// Accepts optional leading `ORDER BY`, quoted identifiers (`` `col` ``, `"col"`, `[col]`),
-/// and matches column names case-insensitively against `valid_columns` (if non-empty).
+/// Uses the SQL tokenizer so quoted column names containing spaces or commas (`` `created at` DESC ``,
+/// `"first, name" ASC`, `[Order Date] DESC`) parse accurately alongside bare identifiers.
 pub fn parse_order_by(input: &str, valid_columns: &[String]) -> Result<Vec<SortKey>, String> {
-    let mut trimmed = input.trim();
+    let trimmed = input.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
-    // Strip optional pasted `ORDER BY` prefix and trailing `;`.
-    let upper = trimmed.to_ascii_uppercase();
-    if upper.starts_with("ORDER BY")
-        && trimmed
-            .as_bytes()
-            .get(8)
-            .is_none_or(|b| b.is_ascii_whitespace())
-    {
-        trimmed = trimmed[8..].trim();
+    let lexed = lex_sql_tokens(trimmed, DbDriver::SqlServer);
+    let mut tokens: &[Token] = &lexed.tokens;
+    // Strip trailing semicolon (and anything after it) outside quoted strings/identifiers.
+    if let Some(semi_idx) = tokens.iter().position(|t| t.is_punct(";")) {
+        tokens = &tokens[..semi_idx];
     }
-    if let Some(semi) = trimmed.find(';') {
-        trimmed = trimmed[..semi].trim();
+    // Strip optional pasted `ORDER BY` prefix.
+    if tokens.len() >= 2 && tokens[0].is_word("ORDER") && tokens[1].is_word("BY") {
+        tokens = &tokens[2..];
     }
-    if trimmed.is_empty() {
+    if tokens.is_empty() {
         return Ok(Vec::new());
     }
 
     let mut out = Vec::new();
-    for raw_part in trimmed.split(',') {
-        let part = raw_part.trim();
-        if part.is_empty() {
+    for segment in tokens.split(|t| t.is_punct(",")) {
+        if segment.is_empty() {
             continue;
         }
-        let pieces: Vec<&str> = part.split_whitespace().collect();
-        if pieces.is_empty() || pieces.len() > 2 {
-            return Err(format!("无效的 ORDER BY 语法: `{part}`（格式如 `gmt_time DESC`）"));
+        if segment.len() > 2 || !segment[0].is_name() {
+            let frag = &trimmed[segment[0].from..segment.last().map_or(trimmed.len(), |t| t.to)];
+            return Err(format!(
+                "无效的 ORDER BY 语法: `{frag}`（格式如 `gmt_time DESC`）"
+            ));
         }
-        let col_raw = pieces[0].trim_matches(|c| matches!(c, '`' | '"' | '[' | ']'));
+        let col_raw = segment[0].ident_name();
         if col_raw.is_empty() {
-            return Err(format!("无效的排序字段: `{part}`"));
+            let frag = &trimmed[segment[0].from..segment[0].to];
+            return Err(format!("无效的排序字段: `{frag}`"));
         }
-        let descending = match pieces.get(1).map(|d| d.to_ascii_uppercase()).as_deref() {
-            None | Some("ASC") => false,
-            Some("DESC") => true,
+        let descending = match segment.get(1) {
+            None => false,
+            Some(dir) if dir.is_word("ASC") => false,
+            Some(dir) if dir.is_word("DESC") => true,
             Some(other) => {
+                let raw = &trimmed[other.from..other.to];
                 return Err(format!(
-                    "无效的排序方向 `{other}`，仅支持 ASC 或 DESC"
+                    "无效的排序方向 `{raw}`，仅支持 ASC 或 DESC"
                 ));
             }
         };
         let column = if valid_columns.is_empty() {
-            col_raw.to_owned()
+            col_raw
         } else {
             valid_columns
                 .iter()
-                .find(|c| c.eq_ignore_ascii_case(col_raw))
+                .find(|c| c.eq_ignore_ascii_case(&col_raw))
                 .cloned()
                 .ok_or_else(|| format!("当前表中不存在字段 `{col_raw}`"))?
         };
@@ -2973,5 +2989,23 @@ mod tests {
             .lines()
             .collect();
         assert_eq!(hover_lines.len(), 16);
+    }
+
+    #[test]
+    fn parse_order_by_handles_quoted_columns_with_spaces_and_commas() {
+        let cols = vec![
+            "created at".to_owned(),
+            "first, name".to_owned(),
+            "id".to_owned(),
+        ];
+        let parsed = parse_order_by(r#"ORDER BY `created at` DESC, "first, name" ASC, id;"#, &cols)
+            .expect("quoted identifiers must parse cleanly");
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].column, "created at");
+        assert!(parsed[0].descending);
+        assert_eq!(parsed[1].column, "first, name");
+        assert!(!parsed[1].descending);
+        assert_eq!(parsed[2].column, "id");
+        assert!(!parsed[2].descending);
     }
 }

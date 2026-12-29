@@ -118,16 +118,28 @@ pub fn expand_ancestors_to_file(
     show_hidden: bool,
     compact_packages: bool,
 ) {
-    let ws_canon = fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
-    let target_canon = fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
-    let Ok(rel) = target_canon.strip_prefix(&ws_canon) else {
-        return;
+    // Prefer logical workspace containment first so symlinked files inside the workspace
+    // reveal under their logical path rather than failing canonical prefix matching.
+    let target = if let Some(rel) = crate::paths::strip_workspace_prefix(file_path, workspace_root)
+    {
+        let mut p = workspace_root.to_path_buf();
+        for seg in rel.split('/').filter(|s| !s.is_empty()) {
+            p.push(seg);
+        }
+        p
+    } else {
+        let ws_canon =
+            fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+        let target_canon = fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
+        let Ok(rel) = target_canon.strip_prefix(&ws_canon) else {
+            return;
+        };
+        workspace_root.join(rel)
     };
 
     // Walk from the caller's `workspace_root` representation so inserted `expanded` keys match
     // `flatten_tree(workspace_root, ...)` on Windows (where `canonicalize` adds a `\\?\` prefix)
     // and macOS (where `/var` symlinks to `/private/var`).
-    let target = workspace_root.join(rel);
     let mut current_dir = workspace_root.to_path_buf();
     let mut depth = 0usize;
     loop {
@@ -186,13 +198,9 @@ fn list_display_children(
     compact_packages: bool,
 ) -> Vec<RawEntry> {
     let mut entries = read_dir_filtered(dir, depth, show_hidden);
-    if compact_packages {
+    if compact_packages && is_jvm_package_parent(dir) {
         for entry in &mut entries {
-            if entry.is_dir
-                && entry.dir_role == TreeDirRole::Normal
-                && !entry.is_git_repo
-                && is_jvm_package_dir(&entry.path)
-            {
+            if entry.is_dir && entry.dir_role == TreeDirRole::Normal && !entry.is_git_repo {
                 compact_single_child_package_chain(entry, depth, show_hidden);
             }
         }
@@ -207,62 +215,72 @@ fn list_display_children(
 
 fn read_dir_filtered(dir: &Path, depth: usize, show_hidden: bool) -> Vec<RawEntry> {
     let effective_dir = aio_platform::env::resolve_wsl_symlink_host_path(dir);
+    let preserve_logical = effective_dir != dir;
     let Ok(read_dir) = fs::read_dir(&effective_dir) else {
         return Vec::new();
     };
 
     // Collect entries in one pass and batch-resolve any symlinks whose target metadata cannot
     // be read directly over Windows' WSL 9P share (1 subprocess instead of N).
-    let mut pending: Vec<(String, PathBuf, Option<fs::FileType>)> = Vec::new();
+    let mut pending: Vec<(String, PathBuf, PathBuf, Option<fs::FileType>)> = Vec::new();
     let mut symlinks_to_resolve: Vec<PathBuf> = Vec::new();
     for item in read_dir.flatten() {
-        let name = item.file_name().to_string_lossy().into_owned();
-        let path = item.path();
+        let raw_name = item.file_name();
+        let name = raw_name.to_string_lossy().into_owned();
+        let physical_path = item.path();
+        let logical_path = if preserve_logical {
+            dir.join(&raw_name)
+        } else {
+            physical_path.clone()
+        };
         let ft = item.file_type().ok();
         if ft.as_ref().is_some_and(|t| t.is_symlink()) {
-            symlinks_to_resolve.push(path.clone());
+            symlinks_to_resolve.push(physical_path.clone());
         }
-        pending.push((name, path, ft));
+        pending.push((name, logical_path, physical_path, ft));
     }
 
     let resolved_symlinks = if symlinks_to_resolve.is_empty() {
         std::collections::HashMap::new()
     } else {
-        aio_platform::env::resolve_wsl_symlinks_batch(&symlinks_to_resolve)
+        aio_platform::env::resolve_wsl_symlinks_batch_meta(&symlinks_to_resolve)
     };
 
     // `.git` and Maven/Cargo/Node module markers live at shallow project/submodule levels;
-    // skipping those 11 `stat()` probes per folder at deep levels keeps large trees & symlinks fast.
+    // skipping those `stat()` probes per folder at deep levels keeps large trees & symlinks fast.
     let probe_project_markers = depth <= 2;
 
     let mut out = Vec::with_capacity(pending.len());
-    for (name, path, ft) in pending {
+    for (name, logical_path, physical_path, ft) in pending {
         if !show_hidden && name.ends_with(":Zone.Identifier") {
             continue;
         }
         let is_symlink = ft.as_ref().is_some_and(|t| t.is_symlink());
-        let resolved_path = if is_symlink {
-            resolved_symlinks
-                .get(&path)
-                .map(PathBuf::as_path)
-                .unwrap_or(path.as_path())
-        } else {
-            path.as_path()
-        };
-        let is_dir = if is_symlink {
-            match fs::metadata(resolved_path) {
-                Ok(meta) => meta.is_dir(),
-                Err(err)
-                    if !show_hidden && err.kind() == std::io::ErrorKind::NotFound =>
-                {
-                    // Hide dangling/broken symlinks (e.g. stale multi-repo worktree links whose
-                    // target was removed) in the default tree so they don't appear as fake files.
-                    continue;
+        let (resolved_path, is_dir) = if is_symlink {
+            if let Some((target, kind_opt)) = resolved_symlinks.get(&physical_path) {
+                match kind_opt {
+                    Some(dir_flag) => (target.as_path(), *dir_flag),
+                    None => {
+                        if !show_hidden {
+                            continue;
+                        }
+                        (target.as_path(), false)
+                    }
                 }
-                Err(_) => false,
+            } else {
+                match fs::metadata(&physical_path) {
+                    Ok(meta) => (physical_path.as_path(), meta.is_dir()),
+                    Err(err) if !show_hidden && err.kind() == std::io::ErrorKind::NotFound => {
+                        continue;
+                    }
+                    Err(_) => (physical_path.as_path(), false),
+                }
             }
         } else {
-            ft.as_ref().is_some_and(|t| t.is_dir())
+            (
+                physical_path.as_path(),
+                ft.as_ref().is_some_and(|t| t.is_dir()),
+            )
         };
         let is_dotfile = name.starts_with('.');
 
@@ -275,7 +293,9 @@ fn read_dir_filtered(dir: &Path, depth: usize, show_hidden: bool) -> Vec<RawEntr
             continue;
         }
 
-        let is_git_repo = is_dir && probe_project_markers && resolved_path.join(".git").exists();
+        let is_excluded = is_dir && EXCLUDED_DIRS.contains(&name.as_str());
+        let is_git_repo =
+            is_dir && !is_excluded && probe_project_markers && resolved_path.join(".git").exists();
         let dir_role = if is_dir {
             classify_dir_role(resolved_path, &name, probe_project_markers)
         } else {
@@ -283,7 +303,7 @@ fn read_dir_filtered(dir: &Path, depth: usize, show_hidden: bool) -> Vec<RawEntr
         };
 
         out.push(RawEntry {
-            path,
+            path: logical_path,
             name,
             is_dir,
             dir_role,
@@ -332,12 +352,17 @@ fn compact_single_child_package_chain(entry: &mut RawEntry, depth: usize, show_h
     }
 }
 
-fn is_jvm_package_dir(path: &Path) -> bool {
-    let norm = path.to_string_lossy().replace('\\', "/");
-    norm.contains("/src/main/java/")
-        || norm.contains("/src/test/java/")
-        || norm.contains("/src/main/kotlin/")
-        || norm.contains("/src/test/kotlin/")
+fn is_jvm_package_parent(dir: &Path) -> bool {
+    let norm = dir.to_string_lossy().replace('\\', "/");
+    let trimmed = norm.trim_end_matches('/');
+    trimmed.ends_with("/src/main/java")
+        || trimmed.ends_with("/src/test/java")
+        || trimmed.ends_with("/src/main/kotlin")
+        || trimmed.ends_with("/src/test/kotlin")
+        || trimmed.contains("/src/main/java/")
+        || trimmed.contains("/src/test/java/")
+        || trimmed.contains("/src/main/kotlin/")
+        || trimmed.contains("/src/test/kotlin/")
 }
 
 #[cfg(test)]

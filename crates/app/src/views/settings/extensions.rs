@@ -21,7 +21,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    Disableable as _, Sizable,
+    ActiveTheme as _, Disableable as _, Sizable,
     button::{Button, ButtonVariants as _},
     input::{InputState, Textarea, TextareaState},
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -1905,7 +1905,7 @@ impl AioApp {
                                                     .border_color(c(BORDER_SUBTLE))
                                                     .px_2p5()
                                                     .py_2()
-                                                    .font_family("JetBrains Mono")
+                                                    .font_family(cx.theme().mono_font_family.clone())
                                                     .child(
                                                         Textarea::new(
                                                             &self.extensions.mcp_json_input,
@@ -2282,7 +2282,7 @@ impl AioApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .font_family("JetBrains Mono")
+                                    .font_family(cx.theme().mono_font_family.clone())
                                     .text_size(text_micro())
                                     .text_color(c(TEXT_MUTED))
                                     .child(summary),
@@ -2630,7 +2630,9 @@ impl AioApp {
                                                     subtle_chip()
                                                         .h(px(20.0))
                                                         .px_1p5()
-                                                        .font_family("JetBrains Mono")
+                                                        .font_family(
+                                                            cx.theme().mono_font_family.clone(),
+                                                        )
                                                         .text_size(text_micro())
                                                         .child(entry.slug.clone()),
                                                 )

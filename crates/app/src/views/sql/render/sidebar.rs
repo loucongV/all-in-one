@@ -308,8 +308,6 @@ impl SqlWorkbenchView {
             let sid_toggle = sid.clone();
             let sid_ctx = sid.clone();
             let sname_ctx = src.name.clone();
-            let sid_more = sid.clone();
-            let sname_more = src.name.clone();
 
             let all_dbs = self.all_databases_for_source(&sid);
             let visible_dbs = self.visible_databases_for_source(&sid);
@@ -571,7 +569,6 @@ impl SqlWorkbenchView {
                 src.name.clone()
             };
             let ssh_tag = has_ssh.then_some(if linked_aio { "SSH*" } else { "SSH" });
-            let _ = (sid_more, sname_more);
             rows.push(self.render_source_tree_row(
                 SourceTreeRowSpec {
                     id_prefix: "sql",

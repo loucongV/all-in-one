@@ -73,13 +73,13 @@ pub async fn probe(target: Target<'_>, report: &mut AgentReport) -> Result<()> {
     // Kimi Code persists the OAuth token as `~/.kimi-code/credentials/kimi-code.json` after
     // `kimi login`; until the device-code flow completes the file does not exist.
     let credentials = format!("{config_dir}/credentials/kimi-code.json");
-    let signed_in = target.env.read_file_bytes(&credentials, 1).await.is_ok();
+    let signed_in = target.env.file_exists(&credentials).await;
     report.health.signed_in = Some(signed_in);
     Ok(())
 }
 
 /// Only server names and transport kinds are surfaced; command lines, URLs and env values
-/// may embed credentials and are intentionally dropped.
+/// may embed credentials and are intentionally dropped. Later layers override earlier ones.
 fn append_servers(servers: &Value, source: &str, report: &mut AgentReport) {
     let Some(servers) = servers.as_object() else {
         return;
@@ -88,16 +88,25 @@ fn append_servers(servers: &Value, source: &str, report: &mut AgentReport) {
         if !server.is_object() {
             continue;
         }
-        if report.servers.iter().any(|s| s.name == *name) {
+        if server["enabled"].as_bool() == Some(false)
+            || server["disabled"].as_bool() == Some(true)
+        {
+            report.servers.retain(|s| s.name != *name);
             continue;
         }
         let transport = if server["command"].is_string() {
             "stdio"
-        } else if server["url"].is_string() {
+        } else if server["type"]
+            .as_str()
+            .is_some_and(|t| t.eq_ignore_ascii_case("sse"))
+        {
+            "SSE"
+        } else if server["url"].is_string() || server["serverUrl"].is_string() {
             "HTTP"
         } else {
             "未知"
         };
+        report.servers.retain(|s| s.name != *name);
         report.servers.push(McpServerSummary {
             name: name.clone(),
             transport: transport.into(),

@@ -6,6 +6,7 @@ mod discovery;
 mod events;
 mod process;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aio_agent::*;
@@ -13,7 +14,7 @@ use aio_platform::{EnvOverlay, ExecutionEnv};
 use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex as AsyncMutex, mpsc};
+use tokio::sync::mpsc;
 
 use process::ClaudeProcess;
 
@@ -62,8 +63,9 @@ impl AgentProvider for Claude {
             mcp_servers: target.mcp_servers.to_vec(),
             env_overlay: target.env_overlay.clone(),
             events_tx,
-            process: AsyncMutex::new(None),
-            config: Mutex::new(commands::options()),
+            process: Mutex::new(None),
+            starting: AtomicBool::new(false),
+            config: Arc::new(Mutex::new(commands::options())),
         });
         Ok(Connection { client, events })
     }
@@ -79,8 +81,16 @@ struct Client {
     mcp_servers: Vec<McpServerInjection>,
     env_overlay: EnvOverlay,
     events_tx: mpsc::UnboundedSender<AgentEvent>,
-    process: AsyncMutex<Option<Arc<ClaudeProcess>>>,
-    config: Mutex<SessionConfigState>,
+    process: Mutex<Option<Arc<ClaudeProcess>>>,
+    starting: AtomicBool,
+    config: Arc<Mutex<SessionConfigState>>,
+}
+
+struct StartingGuard<'a>(&'a AtomicBool);
+impl Drop for StartingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl Client {
@@ -89,24 +99,28 @@ impl Client {
     }
 
     fn with_config(&self, f: impl FnOnce(&mut SessionConfigState)) {
-        let mut config = self.config.lock().unwrap();
+        let mut config = self.config.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut config);
         let snapshot = config.clone();
         drop(config);
         self.emit(AgentEvent::ConfigUpdated { config: snapshot });
     }
 
-    async fn process(&self) -> Result<Arc<ClaudeProcess>> {
+    fn process(&self) -> Result<Arc<ClaudeProcess>> {
         self.process
             .lock()
-            .await
+            .unwrap_or_else(|e| e.into_inner())
             .clone()
             .context("Claude Code 会话尚未启动")
     }
 
     async fn send_user(&self, process: &ClaudeProcess, content: Vec<Value>, compacting: bool) -> Result<()> {
         ensure!(!content.is_empty(), "消息不能为空");
-        process.stream.lock().unwrap().begin_turn(compacting);
+        process
+            .stream
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .begin_turn(compacting);
         process.send(json!({
             "type": "user",
             "message": { "role": "user", "content": content },
@@ -119,7 +133,15 @@ impl AgentClient for Client {
     async fn start(&self, cwd: &str, native_id: Option<&str>) -> Result<SessionConfigState> {
         let resume = native_id.map(str::trim).filter(|id| !id.is_empty());
         ensure!(
-            self.process.lock().await.is_none(),
+            !self.starting.swap(true, Ordering::SeqCst),
+            "Claude Code 会话正在启动"
+        );
+        let _starting_guard = StartingGuard(&self.starting);
+        ensure!(
+            self.process
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none(),
             "Claude Code 会话已启动"
         );
         let cwd = if cwd.trim().is_empty() { self.cwd.as_str() } else { cwd };
@@ -134,10 +156,11 @@ impl AgentClient for Client {
             &target,
             resume,
             resume.is_none(),
+            Arc::clone(&self.config),
             self.events_tx.clone(),
         )
         .await?;
-        *self.process.lock().await = Some(Arc::clone(&process));
+        *self.process.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&process));
 
         // Mirrors the Agent SDK handshake: `initialize` returns the slash-command catalogue
         // without needing a first user turn (the `system/init` event only follows one).
@@ -161,13 +184,18 @@ impl AgentClient for Client {
                     })
                     .unwrap_or_default();
                 if !commands.is_empty() {
+                    process
+                        .stream
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .mark_described_commands();
                     self.emit(AgentEvent::AvailableCommands { commands });
                 }
             }
             Err(err) => tracing::debug!(%err, "claude initialize control request unavailable"),
         }
 
-        let config = self.config.lock().unwrap().clone();
+        let config = self.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
         self.emit(AgentEvent::SessionInitialized {
             // Fresh sessions receive their real id through `SessionPersisted` on the first turn.
             session_id: resume.unwrap_or_default().to_owned(),
@@ -179,7 +207,7 @@ impl AgentClient for Client {
     }
 
     async fn configure(&self, _session_id: &str, key: ConfigKey, value: &str) -> Result<()> {
-        let process = self.process().await?;
+        let process = self.process()?;
         let value = value.trim();
         ensure!(!value.is_empty(), "配置不能为空");
         match key {
@@ -187,7 +215,7 @@ impl AgentClient for Client {
                 ensure!(
                     self.config
                         .lock()
-                        .unwrap()
+                        .unwrap_or_else(|e| e.into_inner())
                         .available_modes
                         .iter()
                         .any(|m| m.value == value),
@@ -212,7 +240,7 @@ impl AgentClient for Client {
     }
 
     async fn prompt(&self, _session_id: &str, input: PromptInput) -> Result<()> {
-        let process = self.process().await?;
+        let process = self.process()?;
         let mut content = Vec::new();
         if !input.text.trim().is_empty() {
             content.push(json!({"type": "text", "text": input.text}));
@@ -231,19 +259,18 @@ impl AgentClient for Client {
     }
 
     async fn compact(&self, _session_id: &str) -> Result<()> {
-        let process = self.process().await?;
+        let process = self.process()?;
         self.send_user(&process, vec![json!({"type": "text", "text": "/compact"})], true)
             .await
     }
 
     fn cancel(&self, _session_id: &str) -> Result<()> {
-        let process = self
-            .process
-            .try_lock()
-            .ok()
-            .and_then(|guard| guard.clone())
-            .context("Claude Code 会话尚未启动")?;
-        process.stream.lock().unwrap().note_cancel();
+        let process = self.process()?;
+        process
+            .stream
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .note_cancel();
         process.send(json!({
             "type": "control_request",
             "request_id": uuid::Uuid::new_v4().to_string(),
@@ -252,17 +279,12 @@ impl AgentClient for Client {
     }
 
     fn respond_permission(&self, id: RpcId, option: &str) -> Result<()> {
-        let process = self
-            .process
-            .try_lock()
-            .ok()
-            .and_then(|guard| guard.clone())
-            .context("Claude Code 会话尚未启动")?;
+        let process = self.process()?;
         let request_id = id.to_string();
         let input = process
             .stream
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .resolve_approval(&request_id)
             .context("审批已失效")?;
         let response = match option {
@@ -286,7 +308,12 @@ impl AgentClient for Client {
     }
 
     async fn shutdown(&self) {
-        if let Some(process) = self.process.lock().await.take() {
+        let process = self
+            .process
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(process) = process {
             process.shutdown().await;
         }
     }

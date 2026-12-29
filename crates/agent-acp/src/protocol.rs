@@ -61,36 +61,46 @@ pub enum IncomingMessage {
 
 pub fn parse_incoming_line(line: &str) -> Result<IncomingMessage, serde_json::Error> {
     let val: Value = serde_json::from_str(line)?;
-    let has_method = val.get("method").and_then(Value::as_str);
-    let id = val
-        .get("id")
+    let Value::Object(mut obj) = val else {
+        return Ok(IncomingMessage::Notification {
+            method: "unknown".to_string(),
+            params: val,
+        });
+    };
+    let method = obj
+        .remove("method")
+        .and_then(|v| match v {
+            Value::String(s) => Some(s),
+            _ => None,
+        });
+    let id = obj
+        .remove("id")
         .filter(|v| !v.is_null())
-        .and_then(|v| serde_json::from_value::<RpcId>(v.clone()).ok());
+        .and_then(|v| serde_json::from_value::<RpcId>(v).ok());
 
-    match (has_method, id) {
+    match (method, id) {
         (Some(method), Some(id)) => Ok(IncomingMessage::Request {
             id,
-            method: method.to_string(),
-            params: val.get("params").cloned().unwrap_or(Value::Null),
+            method,
+            params: obj.remove("params").unwrap_or(Value::Null),
         }),
         (Some(method), None) => Ok(IncomingMessage::Notification {
-            method: method.to_string(),
-            params: val.get("params").cloned().unwrap_or(Value::Null),
+            method,
+            params: obj.remove("params").unwrap_or(Value::Null),
         }),
         (None, Some(id)) => {
-            let error = val
-                .get("error")
-                .cloned()
+            let error = obj
+                .remove("error")
                 .and_then(|e| serde_json::from_value::<RpcError>(e).ok());
             Ok(IncomingMessage::Response {
                 id,
-                result: val.get("result").cloned(),
+                result: obj.remove("result"),
                 error,
             })
         }
         (None, None) => Ok(IncomingMessage::Notification {
             method: "unknown".to_string(),
-            params: val,
+            params: Value::Object(obj),
         }),
     }
 }

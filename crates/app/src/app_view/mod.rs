@@ -243,6 +243,8 @@ pub struct AioApp {
     pub modal_error: Option<ModalError>,
     pub wsl_distros: Vec<String>,
     pub new_session_workdir: NewSessionWorkdir,
+    /// Cached async `project_repo_kind` for the currently open New Session modal (avoids sync `read_dir` per frame).
+    pub new_session_repo_kind: Option<(String, aio_platform::worktree::RepoKind)>,
     pub worktree_fetch_remote: bool,
     pub worktree_base_refs: Vec<String>,
     pub worktree_base_refs_loading: bool,
@@ -1214,6 +1216,7 @@ impl AioApp {
             modal_error: None,
             wsl_distros: Vec::new(),
             new_session_workdir: NewSessionWorkdir::ProjectRoot,
+            new_session_repo_kind: None,
             worktree_fetch_remote: false,
             worktree_base_refs: Vec::new(),
             worktree_base_refs_loading: false,
@@ -2243,7 +2246,25 @@ impl AioApp {
                 .refresh_agent(kind, Some(project_id.clone()), false);
         }
         let pid_refs = project_id.clone();
+        let pid_kind = project_id.clone();
+        self.new_session_repo_kind = None;
         self.active_modal = Some(ActiveModal::NewSession { project_id });
+        let svc_kind = Arc::clone(&self.service);
+        cx.spawn(async move |this, cx| {
+            let rt = svc_kind.runtime().clone();
+            let pid_bg = pid_kind.clone();
+            let kind = rt
+                .spawn_blocking(move || svc_kind.project_repo_kind(&pid_bg))
+                .await
+                .unwrap_or(aio_platform::worktree::RepoKind::Plain);
+            let _ = this.update(cx, |app, cx| {
+                if matches!(&app.active_modal, Some(ActiveModal::NewSession { project_id: cur }) if cur == &pid_kind) {
+                    app.new_session_repo_kind = Some((pid_kind, kind));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         self.session_title_input.update(cx, |st, cx| {
             st.set_value("", window, cx);
         });
@@ -2627,10 +2648,7 @@ impl AioApp {
                         app.active_modal = None;
                         app.modal_error = None;
                         if !app.is_agent_split_open_in_current_domain() {
-                            if app.domain == DomainTab::Ssh {
-                                app.hosts.update(cx, |v, _| v.on_leave_domain());
-                            }
-                            app.domain = DomainTab::Agent;
+                            app.transition_domain_to(DomainTab::Agent, cx);
                         }
                         app.selected_project_id = Some(project_id);
                         app.close_terminal_dock(cx);

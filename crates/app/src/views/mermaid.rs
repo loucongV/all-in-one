@@ -30,6 +30,7 @@ use crate::theme::{
 };
 
 const MAX_RENDER_CACHE_ENTRIES: usize = 64;
+const MAX_RENDER_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_VIEW_STATE_ENTRIES: usize = 128;
 const MAX_TEXTURE_EDGE_PX: f32 = 4096.0;
 /// `gpui::SvgRenderer::render_single_frame` internally multiplies the passed scale by 2.0
@@ -133,13 +134,31 @@ impl MermaidCanvasLayout {
 
 #[derive(Default)]
 struct BoundedMermaidCache {
-    entries: HashMap<RenderCacheKey, MermaidRenderOutcome>,
+    entries: HashMap<RenderCacheKey, (MermaidRenderOutcome, usize)>,
     order: VecDeque<RenderCacheKey>,
+    total_bytes: usize,
+}
+
+fn outcome_estimated_bytes(outcome: &MermaidRenderOutcome) -> usize {
+    match outcome {
+        MermaidRenderOutcome::Ready(r) => {
+            let size = r.image.size(0);
+            (u32::from(size.width) as usize)
+                .saturating_mul(u32::from(size.height) as usize)
+                .saturating_mul(4)
+        }
+        MermaidRenderOutcome::Failed(_) => 256,
+    }
 }
 
 impl BoundedMermaidCache {
-    fn get(&self, key: &RenderCacheKey) -> Option<MermaidRenderOutcome> {
-        self.entries.get(key).cloned()
+    fn get(&mut self, key: &RenderCacheKey) -> Option<MermaidRenderOutcome> {
+        let outcome = self.entries.get(key).map(|(o, _)| o.clone())?;
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            self.order.remove(pos);
+            self.order.push_back(*key);
+        }
+        Some(outcome)
     }
 
     fn insert(
@@ -147,31 +166,77 @@ impl BoundedMermaidCache {
         key: RenderCacheKey,
         outcome: MermaidRenderOutcome,
     ) -> Vec<Arc<RenderImage>> {
+        let bytes = outcome_estimated_bytes(&outcome);
         let mut evicted = Vec::new();
-        if let Some(prev) = self.entries.insert(key, outcome) {
+        if let Some((prev, prev_bytes)) = self.entries.insert(key, (outcome, bytes)) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev_bytes).saturating_add(bytes);
             if let MermaidRenderOutcome::Ready(r) = prev {
                 evicted.push(r.image);
             }
-            return evicted;
+            if let Some(pos) = self.order.iter().position(|k| k == &key) {
+                self.order.remove(pos);
+            }
+            self.order.push_back(key);
+        } else {
+            self.total_bytes = self.total_bytes.saturating_add(bytes);
+            self.order.push_back(key);
         }
-        self.order.push_back(key);
-        while self.entries.len() > MAX_RENDER_CACHE_ENTRIES {
+        while self.entries.len() > MAX_RENDER_CACHE_ENTRIES
+            || (self.total_bytes > MAX_RENDER_CACHE_BYTES && self.entries.len() > 1)
+        {
             let Some(oldest) = self.order.pop_front() else {
                 break;
             };
-            if let Some(MermaidRenderOutcome::Ready(r)) = self.entries.remove(&oldest) {
-                evicted.push(r.image);
+            if let Some((entry, old_bytes)) = self.entries.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+                if let MermaidRenderOutcome::Ready(r) = entry {
+                    evicted.push(r.image);
+                }
             }
         }
         evicted
     }
 }
 
+#[derive(Default)]
+struct BoundedViewStates {
+    entries: HashMap<u64, MermaidViewState>,
+    order: VecDeque<u64>,
+}
+
+impl BoundedViewStates {
+    fn get(&self, key: u64) -> MermaidViewState {
+        self.entries.get(&key).copied().unwrap_or_default()
+    }
+
+    fn update(&mut self, key: u64, f: impl FnOnce(&mut MermaidViewState)) {
+        if let Some(pos) = self.order.iter().position(|&k| k == key) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(key);
+        let entry = self.entries.entry(key).or_default();
+        f(entry);
+        while self.entries.len() > MAX_VIEW_STATE_ENTRIES {
+            let active_drag = ACTIVE_DRAG_KEY.load(Ordering::Relaxed);
+            let Some(evict_pos) = self
+                .order
+                .iter()
+                .position(|&k| k != key && k != active_drag)
+            else {
+                break;
+            };
+            if let Some(evict_key) = self.order.remove(evict_pos) {
+                self.entries.remove(&evict_key);
+            }
+        }
+    }
+}
+
 static RENDER_CACHE: LazyLock<Mutex<BoundedMermaidCache>> =
     LazyLock::new(|| Mutex::new(BoundedMermaidCache::default()));
 
-static VIEW_STATES: LazyLock<Mutex<HashMap<u64, MermaidViewState>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static VIEW_STATES: LazyLock<Mutex<BoundedViewStates>> =
+    LazyLock::new(|| Mutex::new(BoundedViewStates::default()));
 
 /// Fast-path guard for window-level drag listeners (`0` = no active Mermaid drag).
 static ACTIVE_DRAG_KEY: AtomicU64 = AtomicU64::new(0);
@@ -327,7 +392,7 @@ fn get_or_render(
         is_light: mode == UiThemeMode::Light,
     };
 
-    if let Ok(cache) = RENDER_CACHE.lock()
+    if let Ok(mut cache) = RENDER_CACHE.lock()
         && let Some(hit) = cache.get(&key)
     {
         return (hit, Vec::new());
@@ -362,19 +427,13 @@ fn get_or_render(
 fn read_view_state(state_key: u64) -> MermaidViewState {
     VIEW_STATES
         .lock()
-        .ok()
-        .and_then(|map| map.get(&state_key).copied())
+        .map(|states| states.get(state_key))
         .unwrap_or_default()
 }
 
 fn update_view_state(state_key: u64, f: impl FnOnce(&mut MermaidViewState)) {
-    if let Ok(mut map) = VIEW_STATES.lock() {
-        if map.len() >= MAX_VIEW_STATE_ENTRIES && !map.contains_key(&state_key) {
-            let active_drag = ACTIVE_DRAG_KEY.load(Ordering::Relaxed);
-            map.retain(|&k, _| k == active_drag);
-        }
-        let entry = map.entry(state_key).or_default();
-        f(entry);
+    if let Ok(mut states) = VIEW_STATES.lock() {
+        states.update(state_key, f);
     }
 }
 
@@ -467,6 +526,22 @@ fn compute_canvas_layout(
         img_left,
         img_top,
     }
+}
+
+fn compute_scrollbar_thumb(
+    viewport: f32,
+    content: f32,
+    scroll: f32,
+    max_scroll: f32,
+    track_len: f32,
+) -> (f32, f32) {
+    let thumb = (track_len * (viewport / content.max(1.0))).clamp(28.0, track_len);
+    let offset = if max_scroll > 0.5 {
+        (scroll / max_scroll) * (track_len - thumb)
+    } else {
+        0.0
+    };
+    (thumb, offset)
 }
 
 fn default_click_zoom_from_fit(fit_scale: f32) -> f32 {
@@ -732,7 +807,9 @@ pub fn render_mermaid_card<V: 'static>(
         cx.drop_image(img, None);
     }
 
-    let state_key = normalize_state_key(hash_value(&(card_id.as_ref(), hash_value(&trimmed))));
+    // Key view state by stable `card_id` so live edits / streaming updates preserve zoom & pan
+    // instead of thrashing `VIEW_STATES`.
+    let state_key = normalize_state_key(hash_value(&card_id.as_ref()));
     let view_state = read_view_state(state_key);
     let is_copied = view_state
         .copied_until
@@ -1061,27 +1138,26 @@ pub fn render_mermaid_card<V: 'static>(
                 let show_v_bar = canvas_layout.max_scroll_y > 0.5;
                 let h_track_margin_right = if show_v_bar { 14.0 } else { 8.0 };
                 let h_track_w = (canvas_layout.viewport_w - 8.0 - h_track_margin_right).max(32.0);
-                let h_thumb_w = (h_track_w
-                    * (canvas_layout.viewport_w / canvas_layout.content_w.max(1.0)))
-                .clamp(28.0, h_track_w);
-                let h_thumb_left = if canvas_layout.max_scroll_x > 0.5 {
-                    (canvas_layout.scroll_x / canvas_layout.max_scroll_x)
-                        * (h_track_w - h_thumb_w)
-                } else {
-                    0.0
-                };
+                let (h_thumb_w, h_thumb_left) = compute_scrollbar_thumb(
+                    canvas_layout.viewport_w,
+                    canvas_layout.content_w,
+                    canvas_layout.scroll_x,
+                    canvas_layout.max_scroll_x,
+                    h_track_w,
+                );
 
                 let v_track_margin_bottom = if show_h_bar { 14.0 } else { 8.0 };
                 let v_track_h = (canvas_layout.viewport_h - 8.0 - v_track_margin_bottom).max(32.0);
-                let v_thumb_h = (v_track_h
-                    * (canvas_layout.viewport_h / canvas_layout.content_h.max(1.0)))
-                .clamp(28.0, v_track_h);
-                let v_thumb_top = if canvas_layout.max_scroll_y > 0.5 {
-                    (canvas_layout.scroll_y / canvas_layout.max_scroll_y)
-                        * (v_track_h - v_thumb_h)
-                } else {
-                    0.0
-                };
+                let (v_thumb_h, v_thumb_top) = compute_scrollbar_thumb(
+                    canvas_layout.viewport_h,
+                    canvas_layout.content_h,
+                    canvas_layout.scroll_y,
+                    canvas_layout.max_scroll_y,
+                    v_track_h,
+                );
+                let prev_ox = view_state.viewport_origin_x;
+                let prev_oy = view_state.viewport_origin_y;
+                let prev_w = view_state.viewport_width;
 
                 div()
                     .id(SharedString::from(format!("{id_prefix}-canvas")))
@@ -1189,6 +1265,13 @@ pub fn render_mermaid_card<V: 'static>(
                                 let ox = f32::from(bounds.origin.x);
                                 let oy = f32::from(bounds.origin.y);
                                 let w = f32::from(bounds.size.width);
+                                // Fast path: skip locking `VIEW_STATES` on steady frames when bounds didn't move.
+                                if (ox - prev_ox).abs() <= 0.5
+                                    && (oy - prev_oy).abs() <= 0.5
+                                    && (w - prev_w).abs() <= 1.0
+                                {
+                                    return;
+                                }
                                 let mut width_changed = false;
                                 update_view_state(state_key, |st| {
                                     st.viewport_origin_x = ox;

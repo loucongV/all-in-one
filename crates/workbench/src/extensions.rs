@@ -9,9 +9,10 @@ use std::sync::{LazyLock, RwLock};
 
 use aio_agent::{
     AgentKind, McpServerInjection, McpServerInjectionTransport, is_reserved_builtin_mcp_name,
-    normalize_mcp_server_name,
+    is_valid_http_header, normalize_mcp_server_name, validate_safe_env_var_name,
 };
 use aio_platform::ExecutionEnv;
+use aio_platform::env::join_env_path;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map as JsonMap, Value as JsonValue};
@@ -27,6 +28,20 @@ fn ensure_supported_fs_access(env: &ExecutionEnv) -> Result<()> {
     Ok(())
 }
 
+struct TempFileGuard(Option<PathBuf>);
+impl TempFileGuard {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 fn write_file_atomic(host_path: &Path, content: &[u8]) -> Result<()> {
     let parent = host_path
         .parent()
@@ -39,19 +54,41 @@ fn write_file_atomic(host_path: &Path, content: &[u8]) -> Result<()> {
         .unwrap_or("config");
     let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path = parent.join(format!(".{file_name}.aio-tmp-{}-{seq}", std::process::id()));
-    std::fs::write(&tmp_path, content)
-        .with_context(|| format!("写入临时文件失败: {}", tmp_path.display()))?;
-    // Keep the replaced file's mode: `~/.claude.json` and friends hold credentials at 0600.
+    let mut guard = TempFileGuard(Some(tmp_path.clone()));
+
+    // Create with restrictive 0o600 permissions before writing any secret-bearing config on Unix.
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mut f = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&tmp_path)
+            .with_context(|| format!("创建临时文件失败: {}", tmp_path.display()))?;
+        f.write_all(content)
+            .with_context(|| format!("写入临时文件失败: {}", tmp_path.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&tmp_path, content)
+            .with_context(|| format!("写入临时文件失败: {}", tmp_path.display()))?;
+    }
+
+    // Preserve the replaced file's mode when it already exists.
     if let Ok(existing) = std::fs::metadata(host_path) {
         let _ = std::fs::set_permissions(&tmp_path, existing.permissions());
     }
     match std::fs::rename(&tmp_path, host_path) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            guard.disarm();
+            Ok(())
+        }
         Err(first_err) => {
             // On Windows / cross-FS mounts where rename over an existing file may fail,
             // fall back to overwriting after verifying the temp file succeeded.
             let fallback = std::fs::write(host_path, content);
-            let _ = std::fs::remove_file(&tmp_path);
             fallback.with_context(|| {
                 format!("原子替换 {} 失败 ({first_err})", host_path.display())
             })
@@ -231,15 +268,6 @@ pub struct ExtensionsSnapshot {
 // Path Resolution
 // ---------------------------------------------------------------------------
 
-fn join_env_path(base: &str, rel: &str) -> String {
-    let trimmed = base.trim_end_matches(['/', '\\']);
-    if trimmed.contains('\\') && !trimmed.contains('/') {
-        format!("{trimmed}\\{}", rel.replace('/', "\\"))
-    } else {
-        format!("{trimmed}/{rel}")
-    }
-}
-
 fn agy_mcp_read_paths(home: &str, scope: &ExtensionScope) -> Vec<String> {
     match scope {
         ExtensionScope::Global => vec![join_env_path(home, ".gemini/config/mcp_config.json")],
@@ -377,21 +405,34 @@ pub fn validate_skill_slug(raw: &str) -> Result<String> {
 }
 
 pub fn validate_mcp_draft(draft: &McpServerDraft) -> Result<()> {
-    validate_mcp_name(&draft.name)?;
+    let clean_name = validate_mcp_name(&draft.name)?;
+    ensure!(
+        !is_reserved_builtin_mcp_name(&clean_name),
+        "名称「{clean_name}」为 AIO 内置保留服务名，请换用其他名称"
+    );
     if let Some(old) = draft.original_name.as_deref() {
         validate_mcp_name(old)?;
     }
     ensure!(!draft.targets.is_empty(), "请至少选择一个生效智能体");
     match &draft.transport {
-        McpTransport::Stdio { command, .. } => {
+        McpTransport::Stdio { command, env, .. } => {
             ensure!(!command.trim().is_empty(), "Stdio 启动命令不能为空");
+            for key in env.keys() {
+                validate_safe_env_var_name(key)?;
+            }
         }
-        McpTransport::Http { url, .. } => {
+        McpTransport::Http { url, headers } => {
             let trimmed = url.trim();
             ensure!(
                 trimmed.starts_with("http://") || trimmed.starts_with("https://"),
                 "HTTP MCP 地址须以 http:// 或 https:// 开头"
             );
+            for (k, v) in headers {
+                ensure!(
+                    is_valid_http_header(k, v),
+                    "无效的 HTTP 请求头 `{k}`（含非法字符或换行）"
+                );
+            }
         }
     }
     Ok(())

@@ -11,6 +11,7 @@ use gpui::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage as _, div, img,
     prelude::FluentBuilder as _, px,
 };
+use gpui_component::ActiveTheme as _;
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::text::{TextView, TextViewState};
 
@@ -766,7 +767,7 @@ impl AioApp {
                                             .child(
                                                 div()
                                                     .truncate()
-                                                    .font_family("JetBrains Mono")
+                                                    .font_family(cx.theme().mono_font_family.clone())
                                                     .text_size(crate::theme::text_caption())
                                                     .text_color(c(TEXT_MUTED))
                                                     .child(header_title),
@@ -810,7 +811,7 @@ impl AioApp {
                                 .bg(c(crate::theme::EDITOR_BG))
                                 .border_1()
                                 .border_color(c(BORDER_SUBTLE))
-                                .font_family("JetBrains Mono")
+                                .font_family(cx.theme().mono_font_family.clone())
                                 .text_size(crate::theme::text_caption())
                                 .line_height(crate::theme::lh_caption())
                                 .text_color(c(TEXT_SECONDARY))
@@ -1150,7 +1151,7 @@ impl AioApp {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .font_family("JetBrains Mono")
+                                    .font_family(cx.theme().mono_font_family.clone())
                                     .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .child(summary),

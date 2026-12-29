@@ -19,11 +19,13 @@ use aio_code::{
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, BoxShadow, Context, FontStyle, FontWeight, HighlightStyle, InteractiveElement,
-    IntoElement, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    ParentElement, PathBuilder, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, StyledImage as _, StyledText, TextAlign, Window, div, hsla, img, point, px, rgba,
+    AnyElement, App, BoxShadow, Context, Entity, FontStyle, FontWeight, HighlightStyle,
+    InteractiveElement, IntoElement, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, ParentElement, PathBuilder, Render, RetainAllImageCache, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage as _, StyledText, TextAlign,
+    Window, div, hsla, image_cache, img, point, px, rgba,
 };
+use gpui_component::ActiveTheme as _;
 
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_BLUE_BORDER, ACCENT_RED,
@@ -85,6 +87,9 @@ pub struct PptViewerView {
     thumb_scroll: ScrollHandle,
     load_seq: u64,
     hd_seq: u64,
+    /// Scoped image cache owned by this viewer so all decoded slide PNGs and embedded PPTX
+    /// images are deterministically dropped from GPU/RAM when the viewer closes or reloads.
+    image_cache: Entity<RetainAllImageCache>,
     show_header_title: bool,
     on_close: Option<PptCloseCallback>,
 }
@@ -128,6 +133,7 @@ impl PptViewerView {
             thumb_scroll: ScrollHandle::new(),
             load_seq: 0,
             hd_seq: 0,
+            image_cache: RetainAllImageCache::new(cx),
             show_header_title,
             on_close,
         };
@@ -136,10 +142,14 @@ impl PptViewerView {
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        // Drop the previous scoped image cache so GPUI releases all old GPU textures cleanly.
+        self.image_cache = RetainAllImageCache::new(cx);
         self.deck = None;
         self.parse_error = None;
         self.hd_slides.clear();
         self.hd_error = None;
+        self.hd_loading = false;
+        self.hd_seq = self.hd_seq.wrapping_add(1);
         match self.format {
             PptFormat::Pptx => {
                 self.start_pptx_parse(cx);
@@ -470,7 +480,7 @@ impl PptViewerView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .font_family("JetBrains Mono")
+                            .font_family(cx.theme().mono_font_family.clone())
                             .text_size(text_caption())
                             .text_color(c(TEXT_PRIMARY))
                             .child(format!("{current_1} / {count}")),
@@ -697,6 +707,7 @@ impl PptViewerView {
         let use_hd_thumbs =
             self.mode == PptRenderMode::HighFidelity && !self.hd_slides.is_empty();
 
+        let mono_family = cx.theme().mono_font_family.clone();
         div()
             .id("ppt-thumb-rail")
             .w(px(rail_w))
@@ -740,7 +751,7 @@ impl PptViewerView {
                 };
 
                 div()
-                    .id(SharedString::from(format!("ppt-thumb-{ix}")))
+                    .id(("ppt-thumb", ix))
                     .w_full()
                     .cursor_pointer()
                     .flex()
@@ -784,7 +795,7 @@ impl PptViewerView {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .font_family("JetBrains Mono")
+                                    .font_family(mono_family.clone())
                                     .child(format!("{}", ix + 1)),
                             )
                             .when_some(slide, |d, s| {
@@ -847,8 +858,17 @@ impl PptViewerView {
         let weak_for_resize = cx.entity().downgrade();
         let (stage_w, stage_h) = self.stage_bounds.get();
         let aspect = self.aspect_ratio();
-        let (canvas_w, canvas_h) =
-            compute_slide_canvas_size(stage_w, stage_h, aspect, self.zoom_percent);
+        let base_width_pt = self
+            .deck
+            .as_ref()
+            .map_or(960.0, |d| d.slide_width_pt.max(240.0));
+        let (canvas_w, canvas_h) = compute_slide_canvas_size_with_base(
+            stage_w,
+            stage_h,
+            aspect,
+            base_width_pt,
+            self.zoom_percent,
+        );
 
         let content: AnyElement = match self.mode {
             PptRenderMode::HighFidelity => {
@@ -1411,81 +1431,88 @@ impl Render for PptViewerView {
         let viewer_w_slot = self.viewer_width.clone();
         let is_resizing = self.resizing_rail.is_some();
 
-        div()
-            .id("aio-ppt-viewer")
-            .relative()
+        image_cache(self.image_cache.clone())
             .size_full()
             .min_w_0()
             .min_h_0()
-            .bg(c(BG_CANVAS))
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(is_resizing, |d| {
-                d.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                    if ev.pressed_button != Some(MouseButton::Left) {
-                        this.resizing_rail = None;
-                        cx.notify();
-                        return;
-                    }
-                    if let Some((start_x, start_w)) = this.resizing_rail {
-                        let next_w = clamp_thumbnail_rail_width(
-                            start_w + (f32::from(ev.position.x) - start_x),
-                            this.viewer_width.get(),
-                        );
-                        if (next_w - this.thumb_rail_width).abs() > 0.5 {
-                            this.thumb_rail_width = next_w;
-                            cx.notify();
-                        }
-                    }
-                }))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                        if this.resizing_rail.take().is_some() {
-                            cx.notify();
-                        }
-                    }),
-                )
-            })
-            .child(
-                gpui::canvas(
-                    move |bounds, _, _| {
-                        let w = f32::from(bounds.size.width);
-                        if w > 120.0 {
-                            viewer_w_slot.set(w);
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
-            .child(self.render_toolbar(cx))
             .child(
                 div()
-                    .flex_1()
-                    .min_h_0()
+                    .id("aio-ppt-viewer")
+                    .relative()
+                    .size_full()
                     .min_w_0()
+                    .min_h_0()
+                    .bg(c(BG_CANVAS))
                     .flex()
+                    .flex_col()
                     .overflow_hidden()
-                    .when(self.show_thumbnails && self.slide_count() > 0, |d| {
-                        d.child(self.render_thumbnail_rail(cx))
-                            .child(self.render_rail_splitter(cx))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .when(is_resizing, |d| {
+                        d.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                            if ev.pressed_button != Some(MouseButton::Left) {
+                                this.resizing_rail = None;
+                                cx.notify();
+                                return;
+                            }
+                            if let Some((start_x, start_w)) = this.resizing_rail {
+                                let next_w = clamp_thumbnail_rail_width(
+                                    start_w + (f32::from(ev.position.x) - start_x),
+                                    this.viewer_width.get(),
+                                );
+                                if (next_w - this.thumb_rail_width).abs() > 0.5 {
+                                    this.thumb_rail_width = next_w;
+                                    cx.notify();
+                                }
+                            }
+                        }))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                                if this.resizing_rail.take().is_some() {
+                                    cx.notify();
+                                }
+                            }),
+                        )
                     })
+                    .child(
+                        gpui::canvas(
+                            move |bounds, _, _| {
+                                let w = f32::from(bounds.size.width);
+                                if w > 120.0 {
+                                    viewer_w_slot.set(w);
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .child(self.render_toolbar(cx))
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
                             .min_h_0()
+                            .min_w_0()
                             .flex()
-                            .flex_col()
                             .overflow_hidden()
-                            .child(self.render_stage(cx))
-                            .when(self.show_notes && self.format == PptFormat::Pptx, |col| {
-                                col.child(self.render_notes_drawer())
-                            }),
+                            .when(self.show_thumbnails && self.slide_count() > 0, |d| {
+                                d.child(self.render_thumbnail_rail(cx))
+                                    .child(self.render_rail_splitter(cx))
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .flex()
+                                    .flex_col()
+                                    .overflow_hidden()
+                                    .child(self.render_stage(cx))
+                                    .when(
+                                        self.show_notes && self.format == PptFormat::Pptx,
+                                        |col| col.child(self.render_notes_drawer()),
+                                    ),
+                            ),
                     ),
             )
     }
@@ -2215,17 +2242,18 @@ fn rect_to_px(rect: PptRect, canvas_w: f32, canvas_h: f32) -> (f32, f32, f32, f3
 }
 
 /// Computes `(canvas_w, canvas_h)` inside the stage viewport for either Fit (`None`) or
-/// explicit zoom percentage (`Some(pct)`).
-pub(crate) fn compute_slide_canvas_size(
+/// explicit zoom percentage (`Some(pct)`), scaling relative to `base_width_pt`.
+pub(crate) fn compute_slide_canvas_size_with_base(
     stage_w: f32,
     stage_h: f32,
     aspect_ratio: f32,
+    base_width_pt: f32,
     zoom_percent: Option<u16>,
 ) -> (f32, f32) {
     let aspect = aspect_ratio.clamp(0.5, 3.0);
     if let Some(pct) = zoom_percent {
         let scale = f32::from(pct.clamp(MIN_ZOOM_PERCENT, MAX_ZOOM_PERCENT)) / 100.0;
-        let w = 960.0 * scale;
+        let w = base_width_pt.clamp(240.0, 2000.0) * scale;
         return (w, w / aspect);
     }
     let avail_w = (stage_w - 40.0).max(280.0);
@@ -2236,6 +2264,16 @@ pub(crate) fn compute_slide_canvas_size(
     } else {
         (avail_h * aspect, avail_h)
     }
+}
+
+#[cfg(test)]
+pub(crate) fn compute_slide_canvas_size(
+    stage_w: f32,
+    stage_h: f32,
+    aspect_ratio: f32,
+    zoom_percent: Option<u16>,
+) -> (f32, f32) {
+    compute_slide_canvas_size_with_base(stage_w, stage_h, aspect_ratio, 960.0, zoom_percent)
 }
 
 fn toolbar_icon_btn(

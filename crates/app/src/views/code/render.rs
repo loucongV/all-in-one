@@ -81,8 +81,7 @@ impl CodeWorkbenchView {
         if self.git.diff_mode != next_diff_mode {
             self.git.diff_mode = next_diff_mode;
             if let Some(ref mut active) = self.git.active_diff {
-                active.selection = None;
-                active.hovered_ctrl_symbol = None;
+                active.reset_mode_interaction_state();
             }
         }
         let has_split = !self.split_pane.tabs.is_empty();

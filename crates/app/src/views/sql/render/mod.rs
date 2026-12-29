@@ -16,6 +16,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
 };
 use gpui_component::FocusableExt as _;
+use gpui_component::ActiveTheme as _;
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Editor, Input, InputState};
@@ -1514,7 +1515,6 @@ impl SqlWorkbenchView {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn render_table_clause_segment(
         &self,
         spec: TableClauseSegmentSpec,
@@ -1527,6 +1527,7 @@ impl SqlWorkbenchView {
         let has_value = !state.read(cx).value().is_empty();
         let state_focus = state.clone();
         let state_clear = state.clone();
+        let mono_family = cx.theme().mono_font_family.clone();
 
         div()
             .id(spec.frame_id)
@@ -1547,7 +1548,7 @@ impl SqlWorkbenchView {
                 div()
                     .id(spec.kw_id)
                     .flex_shrink_0()
-                    .font_family("JetBrains Mono")
+                    .font_family(mono_family.clone())
                     .text_size(text_micro())
                     .line_height(px(14.0))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -1557,7 +1558,7 @@ impl SqlWorkbenchView {
                     .child(spec.keyword),
             )
             .child(
-                div().flex_1().min_w_0().font_family("JetBrains Mono").child(
+                div().flex_1().min_w_0().font_family(mono_family).child(
                     Input::new(state)
                         .h(px(22.0))
                         .px_0()
@@ -1597,14 +1598,7 @@ impl SqlWorkbenchView {
                                 st.set_value("", window, cx);
                                 st.focus(window, cx);
                             });
-                            if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id)
-                                && let SqlTabKind::TableData {
-                                    suppress_clause_completion,
-                                    ..
-                                } = &mut tab.kind
-                            {
-                                *suppress_clause_completion = false;
-                            }
+                            this.defer_unsuppress_clause_completion(tab_id.clone(), cx);
                             this.reload_table_data_tab(tab_id.clone(), window, cx);
                         }))
                         .child(icon(IconName::X, 10.5).text_color(c(TEXT_MUTED))),

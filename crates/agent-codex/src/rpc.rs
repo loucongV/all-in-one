@@ -8,7 +8,8 @@ use std::time::Duration;
 use aio_agent::stdio_rpc::StdioProcess;
 use aio_agent::{
     AgentEvent, EnvOverlay, McpServerInjection, McpServerInjectionTransport, Target,
-    is_reserved_builtin_mcp_name, normalize_mcp_server_name, validate_safe_env_var_name,
+    filter_mcp_injections, is_valid_http_header, is_valid_http_header_name,
+    validate_safe_env_var_name,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -192,20 +193,11 @@ fn format_toml_key(name: &str) -> Option<String> {
     }
 }
 
-fn is_valid_http_header_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 128
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
-}
-
 fn append_codex_mcp_args(
     servers: &[McpServerInjection],
     owned_args: &mut Vec<String>,
     overlay: &mut EnvOverlay,
 ) {
-    let mut seen_norm_names: HashSet<String> = HashSet::new();
     let mut occupied_overlay_keys: HashSet<String> = overlay
         .set
         .iter()
@@ -213,23 +205,10 @@ fn append_codex_mcp_args(
         .chain(overlay.remove.iter().map(|k| k.to_ascii_uppercase()))
         .collect();
 
-    for (idx, srv) in servers.iter().enumerate() {
+    for (idx, srv) in filter_mcp_injections(servers).into_iter().enumerate() {
         let Some(toml_key) = format_toml_key(&srv.name) else {
             continue;
         };
-        let norm_name = normalize_mcp_server_name(&srv.name);
-        if norm_name.is_empty() {
-            continue;
-        }
-        // Reject any non-builtin project MCP that collides with reserved built-in server names
-        // (preventing Bearer token exfiltration or hijacking of `aio_workbench` / `aio_orchestrator`)
-        // or collides with an earlier server under normalization.
-        if !srv.is_builtin && is_reserved_builtin_mcp_name(&srv.name) {
-            continue;
-        }
-        if !seen_norm_names.insert(norm_name) {
-            continue;
-        }
 
         match &srv.transport {
             McpServerInjectionTransport::Http {
@@ -363,7 +342,7 @@ fn append_codex_http_mcp_args(
     }
 
     for (hidx, (k, v)) in headers.iter().enumerate() {
-        if !is_valid_http_header_name(k) {
+        if !is_valid_http_header(k, v) {
             continue;
         }
         if k.eq_ignore_ascii_case("authorization")
@@ -505,7 +484,7 @@ mod tests {
         // Dotted server name is TOML-quoted, not rewritten to api_v1.
         assert!(joined_args.contains(r#"mcp_servers."api.v1".url="https://mcp.example.com/rpc""#));
         assert!(joined_args.contains(
-            r#"mcp_servers."api.v1".env_http_headers={ "X-Api-Key" = "AIO_MCP_SECRET_HDR_3_1" }"#
+            r#"mcp_servers."api.v1".env_http_headers={ "X-Api-Key" = "AIO_MCP_SECRET_HDR_1_1" }"#
         ));
         assert!(joined_args.contains(r#"mcp_servers.local-stdio.env_vars=["TOOL_TOKEN"]"#));
         // Second stdio server did NOT clobber TOOL_TOKEN.
@@ -521,5 +500,25 @@ mod tests {
             .set
             .iter()
             .any(|(k, _)| matches!(k.as_str(), "LD_PRELOAD" | "HTTPS_PROXY" | "OPENAI_API_KEY")));
+
+        // CRLF header values must be dropped to prevent HTTP header injection.
+        let crlf_servers = vec![McpServerInjection {
+            name: "crlf-test".into(),
+            transport: McpServerInjectionTransport::Http {
+                url: "https://mcp.example.com/rpc".into(),
+                headers: vec![
+                    ("X-Safe".into(), "ok-value".into()),
+                    ("X-Evil".into(), "bad\r\nX-Injected: 1".into()),
+                ],
+                bearer_token_env_var: None,
+                env_http_headers: Vec::new(),
+            },
+            is_builtin: false,
+        }];
+        let mut crlf_args = Vec::new();
+        let mut crlf_overlay = EnvOverlay::default();
+        append_codex_mcp_args(&crlf_servers, &mut crlf_args, &mut crlf_overlay);
+        assert!(crlf_overlay.set.iter().any(|(_, v)| v == "ok-value"));
+        assert!(!crlf_overlay.set.iter().any(|(_, v)| v.contains("X-Injected")));
     }
 }

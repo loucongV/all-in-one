@@ -162,6 +162,16 @@ pub fn is_external_readonly(workspace_root: &Path, file_path: &Path) -> bool {
         return true;
     }
 
+    // Always inspect the resolved symlink target for dependency-cache membership so a symlink
+    // inside the workspace pointing into `node_modules` / `.cargo/registry` stays read-only.
+    let resolved_file = resolve_wsl_symlink_host_path(file_path);
+    let file_canon = fs::canonicalize(&resolved_file)
+        .map(|p| normalize_comparable_path(&p))
+        .unwrap_or_else(|_| normalize_comparable_path(&resolved_file));
+    if is_dep_cache(&file_canon) {
+        return true;
+    }
+
     let inside_logical = logical_file == logical_ws
         || logical_file
             .strip_prefix(&logical_ws)
@@ -173,12 +183,6 @@ pub fn is_external_readonly(workspace_root: &Path, file_path: &Path) -> bool {
     let ws_canon = fs::canonicalize(workspace_root)
         .map(|p| normalize_comparable_path(&p))
         .unwrap_or_else(|_| logical_ws);
-    let file_canon = fs::canonicalize(file_path)
-        .map(|p| normalize_comparable_path(&p))
-        .unwrap_or_else(|_| logical_file);
-    if is_dep_cache(&file_canon) {
-        return true;
-    }
 
     let inside_canon = file_canon == ws_canon
         || file_canon
@@ -194,6 +198,43 @@ pub struct LoadedFile {
     pub mtime_ms: f64,
     pub disk_len: u64,
     pub readonly: bool,
+}
+
+fn load_file_text_resolved(
+    workspace_root: &Path,
+    logical_path: &Path,
+    effective: &Path,
+    meta: &fs::Metadata,
+) -> Result<LoadedFile> {
+    let display = format_file_display_label(workspace_root, logical_path);
+    if !meta.is_file() {
+        bail!("不是普通文件: {display}");
+    }
+    if meta.len() > MAX_OPEN_FILE_BYTES {
+        bail!(
+            "文件过大 ({:.1} MiB)，超过编辑器 8 MiB 限制",
+            meta.len() as f64 / (1024.0 * 1024.0)
+        );
+    }
+    let bytes =
+        fs::read(effective).with_context(|| format!("读取文件失败: {display}"))?;
+    let sample_len = bytes.len().min(8192);
+    if bytes[..sample_len].contains(&0) {
+        bail!("二进制文件不支持文本编辑: {display}");
+    }
+    let raw = String::from_utf8_lossy(&bytes);
+    let text = if raw.contains("\r\n") {
+        raw.replace("\r\n", "\n")
+    } else {
+        raw.into_owned()
+    };
+    let readonly = meta.permissions().readonly() || is_external_readonly(workspace_root, logical_path);
+    Ok(LoadedFile {
+        text,
+        mtime_ms: ide_vfs::mtime_ms(meta),
+        disk_len: meta.len(),
+        readonly,
+    })
 }
 
 /// Loads a text file safely (bounded size, rejects obvious binary files, normalizes `\r\n` to `\n`).
@@ -222,34 +263,7 @@ pub fn load_file_text(workspace_root: &Path, path: &Path) -> Result<LoadedFile> 
             return Err(err).with_context(|| format!("无法访问文件: {display}"));
         }
     };
-    if !meta.is_file() {
-        bail!("不是普通文件: {display}");
-    }
-    if meta.len() > MAX_OPEN_FILE_BYTES {
-        bail!(
-            "文件过大 ({:.1} MiB)，超过编辑器 8 MiB 限制",
-            meta.len() as f64 / (1024.0 * 1024.0)
-        );
-    }
-    let bytes =
-        fs::read(&effective).with_context(|| format!("读取文件失败: {display}"))?;
-    let sample_len = bytes.len().min(8192);
-    if bytes[..sample_len].contains(&0) {
-        bail!("二进制文件不支持文本编辑: {display}");
-    }
-    let raw = String::from_utf8_lossy(&bytes);
-    let text = if raw.contains("\r\n") {
-        raw.replace("\r\n", "\n")
-    } else {
-        raw.into_owned()
-    };
-    let readonly = meta.permissions().readonly() || is_external_readonly(workspace_root, path);
-    Ok(LoadedFile {
-        text,
-        mtime_ms: ide_vfs::mtime_ms(&meta),
-        disk_len: meta.len(),
-        readonly,
-    })
+    load_file_text_resolved(workspace_root, path, &effective, &meta)
 }
 
 /// Checks whether `path` has been modified on disk since `(prev_mtime_ms, prev_disk_len)` and
@@ -270,7 +284,7 @@ pub fn reload_file_if_changed(
     if (mtime_ms - prev_mtime_ms).abs() < 0.5 && disk_len == prev_disk_len {
         return None;
     }
-    load_file_text(workspace_root, path).ok()
+    load_file_text_resolved(workspace_root, path, &effective, &meta).ok()
 }
 
 /// Checks if the file on disk changed since `loaded_mtime_ms` and saves atomically when safe.
@@ -342,6 +356,15 @@ mod tests {
             let linked = ws.path().join("ROADMAP.md");
             std::os::unix::fs::symlink(&outside, &linked).unwrap();
             assert!(!is_external_readonly(ws.path(), &linked));
+
+            // A symlink inside the workspace pointing into a dependency cache must stay read-only.
+            let dep_dir = ext.path().join("node_modules/pkg");
+            fs::create_dir_all(&dep_dir).unwrap();
+            let dep_file = dep_dir.join("index.d.ts");
+            fs::write(&dep_file, "export const x: number;").unwrap();
+            let dep_link = ws.path().join("linked-dep.d.ts");
+            std::os::unix::fs::symlink(&dep_file, &dep_link).unwrap();
+            assert!(is_external_readonly(ws.path(), &dep_link));
         }
     }
 

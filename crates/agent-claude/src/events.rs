@@ -7,7 +7,8 @@
 //! Permissions arrive as `control_request{subtype:"can_use_tool"}` answered by
 //! `control_response{behavior:"allow"|"deny"}`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use aio_agent::*;
 use serde_json::{Value, json};
@@ -21,7 +22,6 @@ pub enum ControlOutcome {
     Unsupported,
 }
 
-#[derive(Default)]
 pub struct Stream {
     pub session_id: Option<String>,
     /// `true` until the first `system/init` reveals the id of a freshly created session.
@@ -30,26 +30,51 @@ pub struct Stream {
     saw_output: bool,
     cancel_requested: bool,
     compacting: bool,
+    /// `true` once `initialize` already delivered described slash commands so bare
+    /// `system/init.slash_commands` names don't clobber descriptions.
+    has_described_commands: bool,
     /// `request_id` → (`tool_use_id`, raw tool input) for in-flight `can_use_tool` requests.
     approvals: HashMap<String, (String, Value)>,
     /// Tool metadata remembered from `tool_use` so the matching `tool_result` completes the
     /// same timeline card with identical name / title / raw input.
     tools: HashMap<String, ToolCallState>,
-    /// Per API message id: how many text / thinking blocks were already streamed as deltas
-    /// versus seen as final blocks, so final `assistant` blocks never duplicate deltas.
-    streamed: HashMap<(String, &'static str), usize>,
+    /// Per API message id and block kind: distinct content block indices that already streamed
+    /// as deltas, so final `assistant` blocks never duplicate deltas or swallow unstreamed blocks.
+    streamed: HashMap<(String, &'static str), HashSet<u64>>,
     seen: HashMap<(String, &'static str), usize>,
     context_used: Option<u64>,
     context_size: Option<u64>,
-    config: SessionConfigState,
+    config: Arc<Mutex<SessionConfigState>>,
+}
+
+impl Default for Stream {
+    fn default() -> Self {
+        Self::new(false, Arc::new(Mutex::new(commands::options())))
+    }
 }
 
 impl Stream {
-    pub fn new(awaiting_session_id: bool) -> Self {
+    pub fn new(awaiting_session_id: bool, config: Arc<Mutex<SessionConfigState>>) -> Self {
         Self {
+            session_id: None,
             awaiting_session_id,
-            ..Default::default()
+            turn_active: false,
+            saw_output: false,
+            cancel_requested: false,
+            compacting: false,
+            has_described_commands: false,
+            approvals: HashMap::new(),
+            tools: HashMap::new(),
+            streamed: HashMap::new(),
+            seen: HashMap::new(),
+            context_used: None,
+            context_size: None,
+            config,
         }
+    }
+
+    pub fn mark_described_commands(&mut self) {
+        self.has_described_commands = true;
     }
 
     pub fn begin_turn(&mut self, compacting: bool) {
@@ -93,23 +118,29 @@ impl Stream {
                 });
             }
         }
-        if self.config.available_modes.is_empty() {
-            self.config = commands::options();
-        }
-        if let Some(model) = message["model"].as_str().filter(|m| !m.is_empty()) {
-            self.config.model = Some(model.to_owned());
-            if !self.config.available_models.iter().any(|m| m.value == model) {
-                self.config.available_models.push(SelectOption {
-                    value: model.to_owned(),
-                    name: format!("当前 ({model})"),
-                    description: Some("Claude Code 当前实际使用的模型".into()),
-                });
+        let config_snapshot = {
+            let mut config = self.config.lock().unwrap_or_else(|e| e.into_inner());
+            if config.available_modes.is_empty() {
+                *config = commands::options();
             }
-        }
-        if let Some(mode) = message["permissionMode"].as_str().filter(|m| !m.is_empty()) {
-            self.config.mode = Some(mode.to_owned());
-        }
-        if let Some(slash_commands) = message["slash_commands"].as_array() {
+            if let Some(model) = message["model"].as_str().filter(|m| !m.is_empty()) {
+                config.model = Some(model.to_owned());
+                if !config.available_models.iter().any(|m| m.value == model) {
+                    config.available_models.push(SelectOption {
+                        value: model.to_owned(),
+                        name: format!("当前 ({model})"),
+                        description: Some("Claude Code 当前实际使用的模型".into()),
+                    });
+                }
+            }
+            if let Some(mode) = message["permissionMode"].as_str().filter(|m| !m.is_empty()) {
+                config.mode = Some(mode.to_owned());
+            }
+            config.clone()
+        };
+        if !self.has_described_commands
+            && let Some(slash_commands) = message["slash_commands"].as_array()
+        {
             // Command names are reported bare; the workbench adds the leading `/` itself.
             events.push(AgentEvent::AvailableCommands {
                 commands: slash_commands
@@ -123,7 +154,7 @@ impl Stream {
             });
         }
         events.push(AgentEvent::ConfigUpdated {
-            config: self.config.clone(),
+            config: config_snapshot,
         });
         events
     }
@@ -153,7 +184,11 @@ impl Stream {
                     .or_else(|| event.pointer("/message/id").and_then(Value::as_str))
                     .unwrap_or_default()
                     .to_owned();
-                *self.streamed.entry((id.clone(), kind)).or_default() += 1;
+                let block_idx = event["index"].as_u64().unwrap_or(0);
+                self.streamed
+                    .entry((id.clone(), kind))
+                    .or_default()
+                    .insert(block_idx);
                 self.saw_output = true;
                 vec![if kind == "thinking" {
                     AgentEvent::ThoughtDelta {
@@ -181,7 +216,8 @@ impl Stream {
                     let key = (api_id.clone(), if kind == "text" { "text" } else { "thinking" });
                     let seen = self.seen.entry(key.clone()).or_default();
                     *seen += 1;
-                    if *seen <= *self.streamed.get(&key).unwrap_or(&0) {
+                    let streamed_count = self.streamed.get(&key).map_or(0, HashSet::len);
+                    if *seen <= streamed_count {
                         continue;
                     }
                     let Some(text) = block[kind].as_str().filter(|t| !t.is_empty()) else {
@@ -699,5 +735,40 @@ mod tests {
 
         let other = json!({"type":"control_request","request_id":"req_2","request":{"subtype":"hook_callback"}});
         assert!(matches!(stream.on_control_request(&other), ControlOutcome::Unsupported));
+    }
+
+    #[test]
+    fn multi_delta_first_block_does_not_suppress_unstreamed_second_block() {
+        let mut stream = Stream::default();
+        stream.begin_turn(false);
+        // Block 0 streams across 3 delta chunks.
+        for chunk in ["hello", " ", "world"] {
+            let evs = stream.handle(&json!({
+                "type": "stream_event",
+                "api_message_id": "msg_1",
+                "event": {
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": { "type": "text_delta", "text": chunk }
+                }
+            }));
+            assert_eq!(evs.len(), 1);
+        }
+        // Final assistant carries block 0 (already streamed) + block 1 (never streamed).
+        let final_evs = stream.handle(&json!({
+            "type": "assistant",
+            "message": {
+                "id": "msg_1",
+                "content": [
+                    { "type": "text", "text": "hello world" },
+                    { "type": "text", "text": "second block" }
+                ]
+            }
+        }));
+        assert_eq!(final_evs.len(), 1);
+        assert!(matches!(
+            &final_evs[0],
+            AgentEvent::MessageDelta { text, .. } if text == "second block"
+        ));
     }
 }

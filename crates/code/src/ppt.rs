@@ -16,9 +16,11 @@ use std::fs::{self, File};
 use std::hash::{Hash, Hasher};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use aio_platform::env::resolve_wsl_symlink_host_path;
+use aio_platform::env::{configure_hidden_command, resolve_wsl_symlink_host_path};
 use anyhow::{Context, Result, bail};
 use roxmltree::{Document, Node};
 use zip::ZipArchive;
@@ -29,12 +31,61 @@ use crate::paths::strip_windows_extended_prefix;
 const MAX_PPTX_BYTES: u64 = 128 * 1024 * 1024;
 /// Maximum single XML entry size inside a `.pptx` archive (16 MiB) — guards against zip bombs.
 const MAX_XML_ENTRY_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum cumulative XML bytes decompressed across a single `.pptx` archive (128 MiB).
+const MAX_TOTAL_XML_BYTES: usize = 128 * 1024 * 1024;
 /// Maximum single embedded image extracted to disk cache (32 MiB).
 const MAX_MEDIA_ENTRY_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum cumulative embedded media bytes extracted across a single `.pptx` archive (256 MiB).
+const MAX_TOTAL_MEDIA_BYTES: usize = 256 * 1024 * 1024;
+/// Maximum slide count parsed from a single presentation (guards against malformed decks).
+const MAX_PPT_SLIDES: usize = 500;
+/// Cap initial `Vec::with_capacity` when reading ZIP entries so forged ZIP headers cannot OOM.
+const MAX_ZIP_INITIAL_ALLOC: usize = 64 * 1024;
+/// Timeout for local Office / LibreOffice / PDF rasterization subprocesses.
+const HD_RENDER_TIMEOUT: Duration = Duration::from_secs(45);
+/// Bounded cache policy for `<temp>/aio-ppt-cache`.
+const MAX_PPT_CACHE_BUCKETS: usize = 32;
+const MAX_PPT_CACHE_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 /// Default PowerPoint widescreen (16:9) canvas in EMUs (`960 x 540 pt` at 12700 EMU/pt).
 const DEFAULT_SLIDE_CX_EMU: f64 = 12_192_000.0;
 const DEFAULT_SLIDE_CY_EMU: f64 = 6_858_000.0;
 const EMUS_PER_PT: f64 = 12_700.0;
+
+struct BudgetedZip<R> {
+    inner: ZipArchive<R>,
+    xml_remaining: usize,
+    media_remaining: usize,
+}
+
+impl<R> BudgetedZip<R> {
+    fn new(inner: ZipArchive<R>) -> Self {
+        Self {
+            inner,
+            xml_remaining: MAX_TOTAL_XML_BYTES,
+            media_remaining: MAX_TOTAL_MEDIA_BYTES,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ZipBudgetKind {
+    Xml,
+    Media,
+}
+
+struct DirCleanupGuard(Option<PathBuf>);
+impl DirCleanupGuard {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+impl Drop for DirCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = fs::remove_dir_all(p);
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PptFormat {
@@ -319,21 +370,29 @@ pub fn parse_pptx_file(path: &Path) -> Result<PptDeck> {
     let media_dir = cache_dir.join("media");
     let file = File::open(&effective)
         .with_context(|| format!("无法打开 PPT 文件: {}", path.display()))?;
-    let mut archive =
+    let archive =
         ZipArchive::new(file).with_context(|| "文件不是有效的 PPTX 压缩包（可能已损坏或加密）")?;
+    let mut budgeted = BudgetedZip::new(archive);
 
-    parse_pptx_archive(&mut archive, Some(&media_dir))
+    parse_pptx_archive(&mut budgeted, Some(&media_dir))
 }
 
 /// Parses a `.pptx` from raw in-memory bytes (used by tests and callers without disk media cache).
 pub fn parse_pptx_bytes(bytes: &[u8], media_dir: Option<&Path>) -> Result<PptDeck> {
-    let mut archive = ZipArchive::new(Cursor::new(bytes))
+    if bytes.len() as u64 > MAX_PPTX_BYTES {
+        bail!(
+            "PPT 数据过大 ({:.1} MiB)，超过 128 MiB 解析限制",
+            bytes.len() as f64 / (1024.0 * 1024.0)
+        );
+    }
+    let archive = ZipArchive::new(Cursor::new(bytes))
         .with_context(|| "内容不是有效的 PPTX 压缩包")?;
-    parse_pptx_archive(&mut archive, media_dir)
+    let mut budgeted = BudgetedZip::new(archive);
+    parse_pptx_archive(&mut budgeted, media_dir)
 }
 
 fn parse_pptx_archive<R: Read + std::io::Seek>(
-    archive: &mut ZipArchive<R>,
+    archive: &mut BudgetedZip<R>,
     media_dir: Option<&Path>,
 ) -> Result<PptDeck> {
     let pres_xml = read_zip_text(archive, "ppt/presentation.xml")
@@ -342,7 +401,10 @@ fn parse_pptx_archive<R: Read + std::io::Seek>(
 
     let pres_doc = Document::parse(&pres_xml).context("解析 ppt/presentation.xml 失败")?;
     let (slide_cx, slide_cy) = parse_slide_size(&pres_doc);
-    let slide_targets = parse_slide_order(&pres_doc, &pres_rels);
+    let mut slide_targets = parse_slide_order(&pres_doc, &pres_rels);
+    if slide_targets.len() > MAX_PPT_SLIDES {
+        slide_targets.truncate(MAX_PPT_SLIDES);
+    }
 
     let theme_colors = parse_theme_colors(archive, &pres_rels);
     let mut extracted_media: HashMap<String, PathBuf> = HashMap::new();
@@ -357,13 +419,14 @@ fn parse_pptx_archive<R: Read + std::io::Seek>(
         let rels_path = rels_path_for_part(slide_path);
         let slide_rels = parse_relationships(archive, &rels_path);
 
-        // Resolve layout & master inheritance for placeholder frames and slide background.
+        // Resolve layout & master inheritance for placeholder frames and slide background
+        // without cloning cached `LayoutInfo` / `MasterInfo` per slide.
         let layout_target = slide_rels
             .values()
             .find(|r| r.rel_type.ends_with("/slideLayout"))
             .map(|r| resolve_zip_target(slide_path, &r.target));
 
-        let (layout_info, master_info) = if let Some(ref lp) = layout_target {
+        let master_target = if let Some(ref lp) = layout_target {
             if !layout_cache.contains_key(lp) {
                 let info = parse_layout_info(
                     archive,
@@ -374,8 +437,7 @@ fn parse_pptx_archive<R: Read + std::io::Seek>(
                 );
                 layout_cache.insert(lp.clone(), info);
             }
-            let li = layout_cache.get(lp).cloned();
-            let mp = li.as_ref().and_then(|l| l.master_path.clone());
+            let mp = layout_cache.get(lp).and_then(|l| l.master_path.clone());
             if let Some(ref mpath) = mp
                 && !master_cache.contains_key(mpath)
             {
@@ -388,11 +450,12 @@ fn parse_pptx_archive<R: Read + std::io::Seek>(
                 );
                 master_cache.insert(mpath.clone(), mi);
             }
-            let mi = mp.and_then(|m| master_cache.get(&m).cloned());
-            (li, mi)
+            mp
         } else {
-            (None, None)
+            None
         };
+        let layout_info = layout_target.as_deref().and_then(|lp| layout_cache.get(lp));
+        let master_info = master_target.as_deref().and_then(|mp| master_cache.get(mp));
 
         let Ok(slide_doc) = Document::parse(&slide_xml) else {
             continue;
@@ -406,8 +469,8 @@ fn parse_pptx_archive<R: Read + std::io::Seek>(
             media_dir,
             &mut extracted_media,
         )
-        .or_else(|| layout_info.as_ref().and_then(|l| l.background.clone()))
-        .or_else(|| master_info.as_ref().and_then(|m| m.background.clone()))
+        .or_else(|| layout_info.and_then(|l| l.background.clone()))
+        .or_else(|| master_info.and_then(|m| m.background.clone()))
         .unwrap_or_default();
 
         let dark_bg = match &background {
@@ -425,8 +488,8 @@ fn parse_pptx_archive<R: Read + std::io::Seek>(
                 slide_path,
                 slide_rels: &slide_rels,
                 theme: &theme_colors,
-                layout: layout_info.as_ref(),
-                master: master_info.as_ref(),
+                layout: layout_info,
+                master: master_info,
                 slide_cx,
                 slide_cy,
                 dark_bg,
@@ -500,22 +563,30 @@ pub fn render_ppt_high_fidelity(path: &Path) -> Result<Vec<PathBuf>> {
         return Ok(cached);
     }
 
-    let staging_dir = cache_dir.join(format!("hd-staging-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&staging_dir);
+    static HD_STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = HD_STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+    let staging_dir = cache_dir.join(format!("hd-staging-{}-{seq}", std::process::id()));
     fs::create_dir_all(&staging_dir).context("创建高保真渲染临时目录失败")?;
+    let mut staging_guard = DirCleanupGuard(Some(staging_dir.clone()));
 
     let render_result = render_via_available_engine(&effective, &staging_dir);
     match render_result {
         Ok(pngs) if !pngs.is_empty() => {
-            let _ = fs::remove_dir_all(&slides_dir);
-            if fs::rename(&staging_dir, &slides_dir).is_err() {
-                fs::create_dir_all(&slides_dir)?;
-                for src in pngs {
-                    if let Some(name) = src.file_name() {
-                        let _ = fs::copy(&src, slides_dir.join(name));
+            if fs::rename(&staging_dir, &slides_dir).is_ok() {
+                staging_guard.disarm();
+            } else if collect_sorted_pngs(&slides_dir).is_empty() {
+                let _ = fs::remove_dir_all(&slides_dir);
+                if fs::rename(&staging_dir, &slides_dir).is_ok() {
+                    staging_guard.disarm();
+                } else {
+                    fs::create_dir_all(&slides_dir)?;
+                    for src in pngs {
+                        if let Some(name) = src.file_name() {
+                            fs::copy(&src, slides_dir.join(name))
+                                .context("复制高保真幻灯片缓存失败")?;
+                        }
                     }
                 }
-                let _ = fs::remove_dir_all(&staging_dir);
             }
             let final_pngs = collect_sorted_pngs(&slides_dir);
             if final_pngs.is_empty() {
@@ -523,14 +594,8 @@ pub fn render_ppt_high_fidelity(path: &Path) -> Result<Vec<PathBuf>> {
             }
             Ok(final_pngs)
         }
-        Ok(_) => {
-            let _ = fs::remove_dir_all(&staging_dir);
-            bail!("高保真引擎未能导出任何幻灯片图片")
-        }
-        Err(err) => {
-            let _ = fs::remove_dir_all(&staging_dir);
-            Err(err)
-        }
+        Ok(_) => bail!("高保真引擎未能导出任何幻灯片图片"),
+        Err(err) => Err(err),
     }
 }
 
@@ -609,6 +674,73 @@ fn find_in_path(bin: &str) -> Option<PathBuf> {
     None
 }
 
+/// Runs a headless conversion subprocess with `Stdio::null()` stdin, hidden console on Windows,
+/// bounded pipe draining, and a hard timeout that kills & reaps stuck processes.
+fn run_command_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+    label: &str,
+) -> Result<std::process::Output> {
+    configure_hidden_command(cmd);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("启动 {label} 失败"))?;
+
+    let stdout_handle = child.stdout.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.by_ref().take(512 * 1024).read_to_end(&mut buf);
+            let mut sink = std::io::sink();
+            let _ = std::io::copy(&mut pipe, &mut sink);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.by_ref().take(512 * 1024).read_to_end(&mut buf);
+            let mut sink = std::io::sink();
+            let _ = std::io::copy(&mut pipe, &mut sink);
+            buf
+        })
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("{label} 执行超时（超过 {} 秒）", timeout.as_secs());
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(err).with_context(|| format!("等待 {label} 退出失败"));
+            }
+        }
+    };
+
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 fn render_via_libreoffice(soffice: &Path, input_path: &Path, out_dir: &Path) -> Result<Vec<PathBuf>> {
     let pdf_dir = out_dir.join("pdf");
     let profile_dir = out_dir.join("lo-profile");
@@ -627,9 +759,7 @@ fn render_via_libreoffice(soffice: &Path, input_path: &Path, out_dir: &Path) -> 
 
     let profile_url = file_url_for_path(&profile_dir);
     let mut cmd = Command::new(soffice);
-    configure_hidden_command(&mut cmd);
-    let output = cmd
-        .arg(format!("-env:UserInstallation={profile_url}"))
+    cmd.arg(format!("-env:UserInstallation={profile_url}"))
         .arg("--headless")
         .arg("--norestore")
         .arg("--nolockcheck")
@@ -637,9 +767,8 @@ fn render_via_libreoffice(soffice: &Path, input_path: &Path, out_dir: &Path) -> 
         .arg("pdf")
         .arg("--outdir")
         .arg(&pdf_dir)
-        .arg(&local_input)
-        .output()
-        .context("启动 LibreOffice 转换失败")?;
+        .arg(&local_input);
+    let output = run_command_with_timeout(&mut cmd, HD_RENDER_TIMEOUT, "LibreOffice")?;
     let _ = fs::remove_file(&local_input);
     let _ = fs::remove_dir_all(&profile_dir);
 
@@ -659,6 +788,7 @@ fn render_via_libreoffice(soffice: &Path, input_path: &Path, out_dir: &Path) -> 
 }
 
 fn rasterize_pdf_to_pngs(pdf_path: &Path, out_dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut errors = Vec::new();
     // 1. Prefer `pdftoppm` (poppler-utils) if installed on any OS.
     if let Some(pdftoppm) = find_in_path(if cfg!(windows) { "pdftoppm.exe" } else { "pdftoppm" })
         .or_else(|| {
@@ -674,20 +804,24 @@ fn rasterize_pdf_to_pngs(pdf_path: &Path, out_dir: &Path) -> Result<Vec<PathBuf>
     {
         let prefix = out_dir.join("slide");
         let mut cmd = Command::new(pdftoppm);
-        configure_hidden_command(&mut cmd);
-        let status = cmd
-            .arg("-png")
+        cmd.arg("-png")
             .arg("-r")
             .arg("150")
             .arg(pdf_path)
-            .arg(&prefix)
-            .output()
-            .context("执行 pdftoppm 失败")?;
-        if status.status.success() {
-            let pngs = collect_sorted_pngs(out_dir);
-            if !pngs.is_empty() {
-                return Ok(pngs);
+            .arg(&prefix);
+        match run_command_with_timeout(&mut cmd, HD_RENDER_TIMEOUT, "pdftoppm") {
+            Ok(out) if out.status.success() => {
+                let pngs = collect_sorted_pngs(out_dir);
+                if !pngs.is_empty() {
+                    return Ok(pngs);
+                }
+                errors.push("pdftoppm 未输出图片".to_owned());
             }
+            Ok(out) => errors.push(format!(
+                "pdftoppm: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )),
+            Err(err) => errors.push(format!("pdftoppm: {err}")),
         }
     }
 
@@ -731,18 +865,21 @@ for i in 0..<doc.pageCount {
     }
 }
 "#;
-        let output = Command::new("swift")
-            .arg("-e")
-            .arg(script)
-            .arg(pdf_path)
-            .arg(out_dir)
-            .output()
-            .context("调用 macOS PDFKit 渲染 PDF 页面失败")?;
-        if output.status.success() {
-            let pngs = collect_sorted_pngs(out_dir);
-            if !pngs.is_empty() {
-                return Ok(pngs);
+        let mut cmd = Command::new("swift");
+        cmd.arg("-e").arg(script).arg(pdf_path).arg(out_dir);
+        match run_command_with_timeout(&mut cmd, HD_RENDER_TIMEOUT, "macOS PDFKit") {
+            Ok(out) if out.status.success() => {
+                let pngs = collect_sorted_pngs(out_dir);
+                if !pngs.is_empty() {
+                    return Ok(pngs);
+                }
+                errors.push("macOS PDFKit 未输出图片".to_owned());
             }
+            Ok(out) => errors.push(format!(
+                "macOS PDFKit: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )),
+            Err(err) => errors.push(format!("macOS PDFKit: {err}")),
         }
     }
 
@@ -750,25 +887,32 @@ for i in 0..<doc.pageCount {
     if let Some(mutool) = find_in_path(if cfg!(windows) { "mutool.exe" } else { "mutool" }) {
         let pattern = out_dir.join("slide-%03d.png");
         let mut cmd = Command::new(mutool);
-        configure_hidden_command(&mut cmd);
-        let status = cmd
-            .arg("draw")
+        cmd.arg("draw")
             .arg("-r")
             .arg("150")
             .arg("-o")
             .arg(&pattern)
-            .arg(pdf_path)
-            .output()
-            .context("执行 mutool 失败")?;
-        if status.status.success() {
-            let pngs = collect_sorted_pngs(out_dir);
-            if !pngs.is_empty() {
-                return Ok(pngs);
+            .arg(pdf_path);
+        match run_command_with_timeout(&mut cmd, HD_RENDER_TIMEOUT, "mutool") {
+            Ok(out) if out.status.success() => {
+                let pngs = collect_sorted_pngs(out_dir);
+                if !pngs.is_empty() {
+                    return Ok(pngs);
+                }
+                errors.push("mutool 未输出图片".to_owned());
             }
+            Ok(out) => errors.push(format!(
+                "mutool: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )),
+            Err(err) => errors.push(format!("mutool: {err}")),
         }
     }
 
-    bail!("未找到 PDF 转图片工具（请安装 poppler / pdftoppm）")
+    if errors.is_empty() {
+        bail!("未找到 PDF 转图片工具（请安装 poppler / pdftoppm）")
+    }
+    bail!("PDF 转图片失败（{}）", errors.join("；"))
 }
 
 #[cfg(target_os = "windows")]
@@ -821,23 +965,19 @@ try {
     fs::write(&script_path, ps_script)?;
 
     let mut cmd = Command::new("powershell.exe");
-    configure_hidden_command(&mut cmd);
-    let output = cmd
-        .stdin(std::process::Stdio::null())
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-InputFormat",
-            "None",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-        ])
-        .arg(&script_path)
-        .arg(&local_input)
-        .arg(&export_dir)
-        .output()
-        .context("调用 PowerShell COM 导出 PPT 失败")?;
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-InputFormat",
+        "None",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+    ])
+    .arg(&script_path)
+    .arg(&local_input)
+    .arg(&export_dir);
+    let output = run_command_with_timeout(&mut cmd, HD_RENDER_TIMEOUT, "PowerShell COM 导出 PPT")?;
 
     let _ = fs::remove_file(&script_path);
     let _ = fs::remove_file(&local_input);
@@ -850,21 +990,13 @@ try {
     let exported = collect_sorted_pngs(&export_dir);
     for (idx, src) in exported.iter().enumerate() {
         let dst = out_dir.join(format!("slide-{:03}.png", idx + 1));
-        let _ = fs::rename(src, &dst).or_else(|_| fs::copy(src, &dst).map(|_| ()));
+        fs::rename(src, &dst)
+            .or_else(|_| fs::copy(src, &dst).map(|_| ()))
+            .with_context(|| format!("整理导出的第 {} 页幻灯片失败", idx + 1))?;
     }
     let _ = fs::remove_dir_all(&export_dir);
     Ok(collect_sorted_pngs(out_dir))
 }
-
-#[cfg(target_os = "windows")]
-fn configure_hidden_command(cmd: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    cmd.creation_flags(CREATE_NO_WINDOW);
-}
-
-#[cfg(not(target_os = "windows"))]
-fn configure_hidden_command(_cmd: &mut Command) {}
 
 fn file_url_for_path(path: &Path) -> String {
     let clean = strip_windows_extended_prefix(&path.to_string_lossy());
@@ -883,9 +1015,71 @@ fn ppt_cache_root_for_file(path: &Path, meta: &fs::Metadata) -> Result<PathBuf> 
     let mtime_ms = ide_vfs::mtime_ms(meta).to_bits();
     mtime_ms.hash(&mut hasher);
     let key = format!("{:016x}", hasher.finish());
-    let root = std::env::temp_dir().join("aio-ppt-cache").join(key);
+    let cache_base = std::env::temp_dir().join("aio-ppt-cache");
+    let root = cache_base.join(&key);
     fs::create_dir_all(&root).context("创建 PPT 预览缓存目录失败")?;
+    prune_ppt_cache_buckets(&cache_base, &key);
     Ok(root)
+}
+
+fn dir_size_bounded(dir: &Path, depth: usize) -> u64 {
+    if depth > 3 {
+        return 0;
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in rd.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_file() {
+            total = total.saturating_add(meta.len());
+        } else if meta.is_dir() {
+            total = total.saturating_add(dir_size_bounded(&entry.path(), depth + 1));
+        }
+    }
+    total
+}
+
+fn prune_ppt_cache_buckets(cache_base: &Path, keep_key: &str) {
+    let Ok(rd) = fs::read_dir(cache_base) else {
+        return;
+    };
+    let mut kept_bytes = 0u64;
+    let mut buckets: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let size = dir_size_bounded(&p, 0);
+        if p.file_name().and_then(|n| n.to_str()) == Some(keep_key) {
+            kept_bytes = kept_bytes.saturating_add(size);
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .unwrap_or(UNIX_EPOCH);
+        buckets.push((mtime, size, p));
+    }
+    let mut total_bytes = kept_bytes.saturating_add(buckets.iter().map(|(_, s, _)| *s).sum());
+    if buckets.len() < MAX_PPT_CACHE_BUCKETS && total_bytes <= MAX_PPT_CACHE_TOTAL_BYTES {
+        return;
+    }
+    buckets.sort_by_key(|(mtime, _, _)| *mtime);
+    let mut remaining = buckets.len();
+    for (_, size, old_dir) in buckets {
+        if remaining < MAX_PPT_CACHE_BUCKETS && total_bytes <= MAX_PPT_CACHE_TOTAL_BYTES {
+            break;
+        }
+        let _ = fs::remove_dir_all(old_dir);
+        remaining = remaining.saturating_sub(1);
+        total_bytes = total_bytes.saturating_sub(size);
+    }
 }
 
 fn collect_sorted_pngs(dir: &Path) -> Vec<PathBuf> {
@@ -1023,30 +1217,49 @@ struct SlideParseCtx<'a> {
 }
 
 fn read_zip_bytes<R: Read + std::io::Seek>(
-    archive: &mut ZipArchive<R>,
+    archive: &mut BudgetedZip<R>,
     name: &str,
     max_bytes: usize,
+    kind: ZipBudgetKind,
 ) -> Result<Vec<u8>> {
+    let remaining = match kind {
+        ZipBudgetKind::Xml => archive.xml_remaining,
+        ZipBudgetKind::Media => archive.media_remaining,
+    };
+    let effective_max = max_bytes.min(remaining);
+    if effective_max == 0 {
+        bail!("PPTX 压缩包累计解压体积超过安全上限");
+    }
     let mut entry = archive
+        .inner
         .by_name(name)
         .with_context(|| format!("ZIP 中缺少 {name}"))?;
-    let cap = (entry.size() as usize).min(max_bytes);
+    // Cap initial allocation so a forged ZIP header claiming gigabytes never triggers OOM.
+    let cap = (entry.size() as usize)
+        .min(effective_max)
+        .min(MAX_ZIP_INITIAL_ALLOC);
     let mut buf = Vec::with_capacity(cap);
     entry
         .by_ref()
-        .take((max_bytes + 1) as u64)
+        .take((effective_max + 1) as u64)
         .read_to_end(&mut buf)?;
-    if buf.len() > max_bytes {
+    if buf.len() > effective_max {
         bail!("ZIP 条目 {name} 超过大小上限");
+    }
+    match kind {
+        ZipBudgetKind::Xml => archive.xml_remaining = archive.xml_remaining.saturating_sub(buf.len()),
+        ZipBudgetKind::Media => {
+            archive.media_remaining = archive.media_remaining.saturating_sub(buf.len())
+        }
     }
     Ok(buf)
 }
 
 fn read_zip_text<R: Read + std::io::Seek>(
-    archive: &mut ZipArchive<R>,
+    archive: &mut BudgetedZip<R>,
     name: &str,
 ) -> Result<String> {
-    let bytes = read_zip_bytes(archive, name, MAX_XML_ENTRY_BYTES)?;
+    let bytes = read_zip_bytes(archive, name, MAX_XML_ENTRY_BYTES, ZipBudgetKind::Xml)?;
     String::from_utf8(bytes).or_else(|e| Ok(String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
@@ -1078,7 +1291,7 @@ fn resolve_zip_target(base_part: &str, target: &str) -> String {
 }
 
 fn parse_relationships<R: Read + std::io::Seek>(
-    archive: &mut ZipArchive<R>,
+    archive: &mut BudgetedZip<R>,
     rels_path: &str,
 ) -> HashMap<String, Relationship> {
     let mut map = HashMap::new();
@@ -1147,7 +1360,7 @@ fn parse_slide_order(pres_doc: &Document, pres_rels: &HashMap<String, Relationsh
 }
 
 fn parse_theme_colors<R: Read + std::io::Seek>(
-    archive: &mut ZipArchive<R>,
+    archive: &mut BudgetedZip<R>,
     pres_rels: &HashMap<String, Relationship>,
 ) -> HashMap<String, PptColor> {
     let mut map = default_office_theme_colors();
@@ -1219,7 +1432,7 @@ fn default_office_theme_colors() -> HashMap<String, PptColor> {
 }
 
 fn parse_layout_info<R: Read + std::io::Seek>(
-    archive: &mut ZipArchive<R>,
+    archive: &mut BudgetedZip<R>,
     layout_path: &str,
     theme: &HashMap<String, PptColor>,
     media_dir: Option<&Path>,
@@ -1256,7 +1469,7 @@ fn parse_layout_info<R: Read + std::io::Seek>(
 }
 
 fn parse_master_info<R: Read + std::io::Seek>(
-    archive: &mut ZipArchive<R>,
+    archive: &mut BudgetedZip<R>,
     master_path: &str,
     theme: &HashMap<String, PptColor>,
     media_dir: Option<&Path>,
@@ -1329,7 +1542,7 @@ fn extract_background<R: Read + std::io::Seek>(
     part_path: &str,
     rels: &HashMap<String, Relationship>,
     theme: &HashMap<String, PptColor>,
-    archive: &mut ZipArchive<R>,
+    archive: &mut BudgetedZip<R>,
     media_dir: Option<&Path>,
     extracted_media: &mut HashMap<String, PathBuf>,
 ) -> Option<PptBackground> {
@@ -1374,7 +1587,7 @@ fn collect_sp_tree_elements<R: Read + std::io::Seek>(
     container: Node,
     transform: Transform2D,
     ctx: &SlideParseCtx<'_>,
-    archive: &mut ZipArchive<R>,
+    archive: &mut BudgetedZip<R>,
     media_dir: Option<&Path>,
     extracted_media: &mut HashMap<String, PathBuf>,
     out: &mut Vec<PptElement>,
@@ -1689,7 +1902,7 @@ fn parse_picture<R: Read + std::io::Seek>(
     pic: Node,
     transform: Transform2D,
     ctx: &SlideParseCtx<'_>,
-    archive: &mut ZipArchive<R>,
+    archive: &mut BudgetedZip<R>,
     media_dir: Option<&Path>,
     extracted_media: &mut HashMap<String, PathBuf>,
 ) -> Option<PptElement> {
@@ -1720,7 +1933,7 @@ fn parse_graphic_frame<R: Read + std::io::Seek>(
     frame: Node,
     transform: Transform2D,
     ctx: &SlideParseCtx<'_>,
-    archive: &mut ZipArchive<R>,
+    archive: &mut BudgetedZip<R>,
 ) -> Option<PptElement> {
     let xfrm = frame
         .children()
@@ -1828,7 +2041,7 @@ fn parse_graphic_frame<R: Read + std::io::Seek>(
 }
 
 fn parse_chart_summary<R: Read + std::io::Seek>(
-    archive: &mut ZipArchive<R>,
+    archive: &mut BudgetedZip<R>,
     chart_path: &str,
 ) -> (String, Vec<String>) {
     let Ok(xml) = read_zip_text(archive, chart_path) else {
@@ -2098,7 +2311,7 @@ fn parse_bullet(p_pr: Option<Node>, auto_num_counter: &mut u32) -> Option<String
 }
 
 fn parse_notes_slide<R: Read + std::io::Seek>(
-    archive: &mut ZipArchive<R>,
+    archive: &mut BudgetedZip<R>,
     notes_path: &str,
 ) -> Option<String> {
     let xml = read_zip_text(archive, notes_path).ok()?;
@@ -2203,7 +2416,7 @@ fn find_rel_id<'a>(node: Node<'a, 'a>) -> Option<&'a str> {
 }
 
 fn extract_media_target<R: Read + std::io::Seek>(
-    archive: &mut ZipArchive<R>,
+    archive: &mut BudgetedZip<R>,
     base_part: &str,
     target: &str,
     media_dir: Option<&Path>,
@@ -2230,11 +2443,33 @@ fn extract_media_target<R: Read + std::io::Seek>(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| format!("media.{ext}"));
+    // Isolate each `zip_path` inside a short hash subdirectory so distinct non-ASCII or nested
+    // media entries (`图1.png` vs `表1.png`) never collide while preserving the clean filename.
+    let mut hasher = DefaultHasher::new();
+    zip_path.hash(&mut hasher);
+    let bucket_dir = media_dir.join(format!("{:08x}", hasher.finish() as u32));
+    fs::create_dir_all(&bucket_dir).ok()?;
     let safe_name = sanitize_cache_filename(&file_name);
-    let out_path = media_dir.join(safe_name);
+    let out_path = bucket_dir.join(safe_name);
     if !out_path.is_file() {
-        let bytes = read_zip_bytes(archive, &zip_path, MAX_MEDIA_ENTRY_BYTES).ok()?;
-        fs::write(&out_path, bytes).ok()?;
+        let bytes = read_zip_bytes(
+            archive,
+            &zip_path,
+            MAX_MEDIA_ENTRY_BYTES,
+            ZipBudgetKind::Media,
+        )
+        .ok()?;
+        static MEDIA_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = MEDIA_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = bucket_dir.join(format!(".tmp-{}-{seq}.{ext}", std::process::id()));
+        if fs::write(&tmp_path, &bytes).is_err() {
+            let _ = fs::remove_file(&tmp_path);
+            return None;
+        }
+        if fs::rename(&tmp_path, &out_path).is_err() && !out_path.is_file() {
+            let _ = fs::write(&out_path, &bytes);
+            let _ = fs::remove_file(&tmp_path);
+        }
     }
     extracted_media.insert(zip_path, out_path.clone());
     Some(out_path)

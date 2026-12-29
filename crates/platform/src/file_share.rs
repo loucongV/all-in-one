@@ -16,70 +16,74 @@
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use anyhow::{Context, Result, bail};
 
-use crate::env::resolve_wsl_symlink_host_path;
+use crate::env::{parse_wsl_unc_path, resolve_wsl_symlink_host_path};
+pub use crate::env::strip_windows_verbatim;
 
 /// Maximum WSL file size copied into local Windows temp staging (200 MiB). Larger files are
 /// passed through directly via their UNC path to avoid multi-second copies.
 const MAX_WSL_STAGE_BYTES: u64 = 200 * 1024 * 1024;
-/// Maximum cached staged-file buckets kept under `<temp>/aio-share`.
+/// Maximum cached staged-file buckets kept under `<temp>/<namespace>-share`.
 const MAX_STAGED_BUCKETS: usize = 64;
-
-/// Strips Windows verbatim extended-length prefixes (`\\?\`, `\\?\UNC\`) so Shell & Clipboard
-/// APIs receive standard paths (`C:\...` or `\\server\share\...`).
-pub fn strip_windows_verbatim(path: &Path) -> PathBuf {
-    let Some(raw) = path.to_str() else {
-        return path.to_path_buf();
-    };
-    if let Some(unc) = raw
-        .strip_prefix(r"\\?\UNC\")
-        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
-    {
-        return PathBuf::from(format!(r"\\{unc}"));
-    }
-    if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        return PathBuf::from(rest);
-    }
-    path.to_path_buf()
-}
+/// Maximum cumulative staged bytes kept under `<temp>/<namespace>-share` (512 MiB).
+const MAX_STAGED_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Returns `true` when `path` points into a WSL 9P UNC share (`\\wsl.localhost\...` or `\\wsl$\...`).
 pub fn is_wsl_unc_path(path: &Path) -> bool {
-    let Some(raw) = path.to_str() else {
-        return false;
+    parse_wsl_unc_path(path).is_some()
+}
+
+/// Sanitizes a filename so it is safe to create on Windows NTFS while preserving readability.
+fn sanitize_staged_file_name(raw: Option<&str>) -> String {
+    let Some(name) = raw else {
+        return "shared-file".to_owned();
     };
-    let clean = raw
-        .strip_prefix(r"\\?\UNC\")
-        .or_else(|| raw.strip_prefix(r"\\?\unc\"))
-        .map(|u| format!(r"\\{u}"))
-        .unwrap_or_else(|| raw.to_owned());
-    let lower = clean.to_ascii_lowercase();
-    lower.starts_with(r"\\wsl.localhost\") || lower.starts_with(r"\\wsl$\")
+    let mut cleaned: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+                || c.is_control()
+            {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    while cleaned.ends_with(['.', ' ']) {
+        cleaned.pop();
+    }
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        return "shared-file".to_owned();
+    }
+    cleaned
 }
 
 /// Prepares a clean Windows-shareable path for OLE drag-and-drop or `CF_HDROP` clipboard transfer.
 ///
 /// - Resolves WSL symlinks and strips `\\?\` / `\\?\UNC\` verbatim prefixes.
 /// - For regular files residing on a WSL UNC share (`\\wsl.localhost\...` / `\\wsl$\...`), copies
-///   the file into `<temp>/aio-share/<hash>/<original_filename>` (with mtime/size deduplication)
+///   the file into `<temp>/<namespace>-share/<hash>/<original_filename>` (with mtime/size deduplication)
 ///   so apps like WeChat and DingTalk receive a local drive path with the exact original filename.
-/// - Local drive files (`C:\...`) and directories are returned directly with zero copy.
+/// - Local drive files (`C:\...`), directories, and special files are returned directly with zero copy.
 pub fn prepare_windows_shareable_path(path: &Path, is_dir: bool) -> Result<PathBuf> {
     let resolved = resolve_wsl_symlink_host_path(path);
     let clean = strip_windows_verbatim(&resolved);
     let meta =
         fs::metadata(&clean).with_context(|| format!("无法访问目标路径: {}", clean.display()))?;
 
-    if is_dir || meta.is_dir() || !is_wsl_unc_path(&clean) || meta.len() > MAX_WSL_STAGE_BYTES {
+    if is_dir || !meta.is_file() || !is_wsl_unc_path(&clean) || meta.len() > MAX_WSL_STAGE_BYTES {
         return Ok(clean);
     }
 
-    stage_file_preserving_name(&clean, &meta, &std::env::temp_dir().join("aio-share"))
+    let stage_root = std::env::temp_dir().join(format!("{}-share", crate::profile::app_namespace()));
+    stage_file_preserving_name(&clean, &meta, &stage_root)
 }
 
 fn stage_file_preserving_name(
@@ -87,11 +91,7 @@ fn stage_file_preserving_name(
     meta: &fs::Metadata,
     stage_root: &Path,
 ) -> Result<PathBuf> {
-    let file_name = source
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|n| !n.is_empty() && !n.contains(['/', '\\', '\0']))
-        .unwrap_or("shared-file");
+    let file_name = sanitize_staged_file_name(source.file_name().and_then(|n| n.to_str()));
 
     let mut hasher = DefaultHasher::new();
     source.to_string_lossy().hash(&mut hasher);
@@ -104,7 +104,7 @@ fn stage_file_preserving_name(
     }
     let bucket_name = format!("{:016x}", hasher.finish());
     let bucket_dir = stage_root.join(&bucket_name);
-    let staged_path = bucket_dir.join(file_name);
+    let staged_path = bucket_dir.join(&file_name);
 
     if staged_path
         .metadata()
@@ -117,49 +117,103 @@ fn stage_file_preserving_name(
     static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path = bucket_dir.join(format!(".staging-{}-{seq}", std::process::id()));
-    if let Err(err) = fs::copy(source, &tmp_path) {
+
+    let copy_res = (|| -> std::io::Result<u64> {
+        let src = fs::File::open(source)?;
+        let mut dst = fs::File::create(&tmp_path)?;
+        std::io::copy(&mut src.take(MAX_WSL_STAGE_BYTES + 1), &mut dst)
+    })();
+    let written = match copy_res {
+        Ok(n) => n,
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err)
+                .with_context(|| format!("复制 WSL 文件到暂存目录失败: {}", source.display()));
+        }
+    };
+    if written > MAX_WSL_STAGE_BYTES {
         let _ = fs::remove_file(&tmp_path);
-        return Err(err)
-            .with_context(|| format!("复制 WSL 文件到暂存目录失败: {}", source.display()));
+        return Ok(source.to_path_buf());
     }
-    let _ = fs::remove_file(&staged_path);
-    if let Err(err) = fs::rename(&tmp_path, &staged_path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err).context("提交本地暂存文件失败");
+
+    if let Err(first_err) = fs::rename(&tmp_path, &staged_path) {
+        // Another concurrent stager may have already committed the exact same bucket/file,
+        // or Windows may refuse to overwrite an existing destination file directly.
+        if staged_path
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() == written)
+        {
+            let _ = fs::remove_file(&tmp_path);
+            return Ok(staged_path);
+        }
+        let _ = fs::remove_file(&staged_path);
+        if let Err(err) = fs::rename(&tmp_path, &staged_path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err).with_context(|| format!("提交本地暂存文件失败（首次错误: {first_err}）"));
+        }
     }
-    prune_staged_buckets(stage_root, &bucket_name, MAX_STAGED_BUCKETS);
+    prune_staged_buckets(
+        stage_root,
+        &bucket_name,
+        MAX_STAGED_BUCKETS,
+        MAX_STAGED_TOTAL_BYTES,
+    );
     Ok(staged_path)
 }
 
-fn prune_staged_buckets(stage_root: &Path, keep_name: &str, max_buckets: usize) {
+fn dir_size_shallow(dir: &Path) -> u64 {
+    fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok()?.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
+}
+
+fn prune_staged_buckets(
+    stage_root: &Path,
+    keep_name: &str,
+    max_buckets: usize,
+    max_total_bytes: u64,
+) {
     let Ok(rd) = fs::read_dir(stage_root) else {
         return;
     };
-    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = rd
-        .filter_map(|e| e.ok())
-        .filter_map(|entry| {
-            let p = entry.path();
-            if !p.is_dir() {
-                return None;
-            }
-            if p.file_name().and_then(|n| n.to_str()) == Some(keep_name) {
-                return None;
-            }
-            let modified = entry
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .unwrap_or(UNIX_EPOCH);
-            Some((modified, p))
-        })
-        .collect();
-    if dirs.len() < max_buckets {
+    let mut kept_bytes = 0u64;
+    let mut dirs: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
+    for entry in rd.filter_map(|e| e.ok()) {
+        let p = entry.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let bytes = dir_size_shallow(&p);
+        if p.file_name().and_then(|n| n.to_str()) == Some(keep_name) {
+            kept_bytes = kept_bytes.saturating_add(bytes);
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .unwrap_or(UNIX_EPOCH);
+        dirs.push((modified, bytes, p));
+    }
+    let mut total_bytes: u64 = kept_bytes
+        .saturating_add(dirs.iter().map(|(_, bytes, _)| *bytes).sum());
+    if dirs.len() < max_buckets && total_bytes <= max_total_bytes {
         return;
     }
-    dirs.sort_by_key(|(mtime, _)| *mtime);
-    let remove_count = dirs.len().saturating_sub(max_buckets.saturating_sub(1));
-    for (_, old_dir) in dirs.into_iter().take(remove_count) {
+    dirs.sort_by_key(|(mtime, _, _)| *mtime);
+    let mut remaining = dirs.len();
+    for (_, bytes, old_dir) in dirs {
+        if remaining < max_buckets && total_bytes <= max_total_bytes {
+            break;
+        }
         let _ = fs::remove_dir_all(old_dir);
+        remaining = remaining.saturating_sub(1);
+        total_bytes = total_bytes.saturating_sub(bytes);
     }
 }
 
@@ -322,32 +376,38 @@ fn write_macos_file_pasteboard(path: &Path, is_dir: bool) -> Result<()> {
 fn write_linux_uri_list_clipboard(path: &Path) -> Result<()> {
     use std::io::Write;
     use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
 
-    if !path.exists() {
-        bail!("无法访问目标路径: {}", path.display());
+    let abs_path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        fs::canonicalize(path)
+            .with_context(|| format!("无法解析绝对路径: {}", path.display()))?
+    };
+    if !abs_path.exists() {
+        bail!("无法访问目标路径: {}", abs_path.display());
     }
-    let uri_list = format!("{}\r\n", encode_file_uri(path));
+    let uri_list = format!("{}\r\n", encode_file_uri(&abs_path));
 
     let candidates: &[(&str, &[&str])] = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         &[
             ("wl-copy", &["--type", "text/uri-list"]),
             ("xclip", &["-selection", "clipboard", "-t", "text/uri-list"]),
-            ("xsel", &["--clipboard", "--input"]),
         ]
     } else {
         &[
             ("xclip", &["-selection", "clipboard", "-t", "text/uri-list"]),
             ("wl-copy", &["--type", "text/uri-list"]),
-            ("xsel", &["--clipboard", "--input"]),
         ]
     };
 
+    let mut errors = Vec::new();
     for (bin, args) in candidates {
         let Ok(mut child) = Command::new(bin)
             .args(*args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
         else {
             continue;
@@ -355,11 +415,33 @@ fn write_linux_uri_list_clipboard(path: &Path) -> Result<()> {
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(uri_list.as_bytes());
         }
-        if child.wait().is_ok_and(|s| s.success()) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break Some(st),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+            }
+        };
+        if status.is_some_and(|s| s.success()) {
             return Ok(());
         }
+        let mut stderr = String::new();
+        if let Some(mut err_pipe) = child.stderr.take() {
+            let _ = err_pipe.read_to_string(&mut stderr);
+        }
+        errors.push(format!("{bin}: {}", stderr.trim()));
     }
-    bail!("未找到可用的剪贴板工具（请安装 wl-copy 或 xclip）")
+    if errors.is_empty() {
+        bail!("未找到可用的剪贴板工具（请安装 wl-copy 或 xclip）")
+    }
+    bail!("写入 Linux 文件剪贴板失败（{}）", errors.join("; "))
 }
 
 /// Starts a native Windows OLE outbound file drag (`SHDoDragDrop`) on the STA UI thread for an
@@ -371,26 +453,54 @@ fn write_linux_uri_list_clipboard(path: &Path) -> Result<()> {
 #[cfg(target_os = "windows")]
 pub fn start_windows_ole_file_drag_prepared(prepared_path: &Path) -> Result<bool> {
     use windows::Win32::System::Com::IDataObject;
-    use windows::Win32::System::Ole::{DROPEFFECT_COPY, IDropSource};
+    use windows::Win32::System::Ole::{
+        DROPEFFECT_COPY, IDropSource, OleInitialize, OleUninitialize,
+    };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, ReleaseCapture, VK_LBUTTON,
+        GetAsyncKeyState, ReleaseCapture, VK_LBUTTON, VK_RBUTTON,
     };
     use windows::Win32::UI::Shell::{
         BHID_DataObject, IShellItem, SHCreateItemFromParsingName, SHDoDragDrop,
     };
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
     use windows::core::HSTRING;
 
-    // Abort cleanly if the user already released the left button while staging finished.
-    let left_down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 };
-    if !left_down {
+    // Respect left-handed mouse button swap (`SM_SWAPBUTTON`) and abort cleanly if the user
+    // already released the primary button while WSL staging finished.
+    // SAFETY: Pure Win32 queries with no pointer arguments or aliasing requirements.
+    let primary_vk = unsafe {
+        if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+            VK_RBUTTON.0 as i32
+        } else {
+            VK_LBUTTON.0 as i32
+        }
+    };
+    let primary_down = unsafe { GetAsyncKeyState(primary_vk) < 0 };
+    if !primary_down {
         return Ok(false);
     }
 
+    // Ensure OLE is initialized on this STA thread and balanced on drop.
+    struct OleInitGuard(bool);
+    impl Drop for OleInitGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: Matches the successful `OleInitialize(None)` call on this thread.
+                unsafe { OleUninitialize() };
+            }
+        }
+    }
+    // SAFETY: `OleInitialize(None)` is safe to call on an STA thread; returns `S_FALSE` when
+    // already initialized (still requires a matching `OleUninitialize`).
+    let _ole_guard = OleInitGuard(unsafe { OleInitialize(None).is_ok() });
+
     let wide_path = HSTRING::from(prepared_path.as_os_str());
+    // SAFETY: `wide_path` is a valid null-terminated UTF-16 `HSTRING` living for the call.
     let shell_item: IShellItem = unsafe {
         SHCreateItemFromParsingName(&wide_path, None)
             .with_context(|| format!("创建 Shell 拖拽对象失败: {}", prepared_path.display()))?
     };
+    // SAFETY: `shell_item` is a valid COM `IShellItem` requesting its standard `IDataObject`.
     let data_object: IDataObject = unsafe {
         shell_item
             .BindToHandler(None, &BHID_DataObject)
@@ -398,10 +508,12 @@ pub fn start_windows_ole_file_drag_prepared(prepared_path: &Path) -> Result<bool
     };
 
     // Hand mouse capture cleanly from GPUI's Win32 window to Shell's OLE drag modal loop.
+    // SAFETY: Releases Win32 mouse capture on the calling UI thread prior to `SHDoDragDrop`.
     unsafe {
         let _ = ReleaseCapture();
     }
 
+    // SAFETY: Called on an OLE-initialized STA thread with a valid `IDataObject` and no GPUI borrows.
     let effect = unsafe {
         SHDoDragDrop(None, &data_object, None::<&IDropSource>, DROPEFFECT_COPY)
             .context("Windows OLE SHDoDragDrop 失败")?

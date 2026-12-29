@@ -82,151 +82,88 @@ pub fn install_spec_for(kind: AgentKind, env: &ExecutionEnv) -> AgentInstallSpec
     install_spec_for_platform(kind, is_windows_local)
 }
 
-/// Platform-explicit helper so unit tests can verify both Windows and POSIX/WSL commands on any host.
-pub fn install_spec_for_platform(kind: AgentKind, is_windows_local: bool) -> AgentInstallSpec {
-    match (kind, is_windows_local) {
-        (AgentKind::Agy, true) => {
-            let ps_cmd = "irm https://antigravity.google/cli/install.ps1 | iex";
-            AgentInstallSpec {
-                kind,
-                tagline: "Google Antigravity CLI · Gemini 系列模型",
-                display_command: ps_cmd.to_owned(),
-                program: "powershell.exe".to_owned(),
-                args: vec![
-                    "-NoProfile".to_owned(),
-                    "-NonInteractive".to_owned(),
-                    "-InputFormat".to_owned(),
-                    "None".to_owned(),
-                    "-ExecutionPolicy".to_owned(),
-                    "Bypass".to_owned(),
-                    "-Command".to_owned(),
-                    format!("$ErrorActionPreference = 'Stop'; {ps_cmd}"),
-                ],
-                login_command: "agy login".to_owned(),
-                docs_url: "https://antigravity.google/docs/getting-started",
-            }
-        }
-        (AgentKind::Agy, false) => {
-            let sh_cmd = "curl -fsSL https://antigravity.google/cli/install.sh | bash";
-            AgentInstallSpec {
-                kind,
-                tagline: "Google Antigravity CLI · Gemini 系列模型",
-                display_command: sh_cmd.to_owned(),
-                program: "bash".to_owned(),
-                // Enable `pipefail` so a failed `curl` (e.g. exit 28 timeout) never gets masked
-                // by `bash`/`sh` reading empty stdin and returning exit code 0.
-                args: vec!["-lc".to_owned(), format!("set -o pipefail; {sh_cmd}")],
-                login_command: "agy login".to_owned(),
-                docs_url: "https://antigravity.google/docs/getting-started",
-            }
-        }
-        (AgentKind::Codex, true) => {
-            let ps_cmd = "irm https://chatgpt.com/codex/install.ps1 | iex";
-            AgentInstallSpec {
-                kind,
-                tagline: "OpenAI Codex CLI · GPT / o 系列模型",
-                display_command: ps_cmd.to_owned(),
-                program: "powershell.exe".to_owned(),
-                args: vec![
-                    "-NoProfile".to_owned(),
-                    "-NonInteractive".to_owned(),
-                    "-InputFormat".to_owned(),
-                    "None".to_owned(),
-                    "-ExecutionPolicy".to_owned(),
-                    "Bypass".to_owned(),
-                    "-Command".to_owned(),
-                    format!("$ErrorActionPreference = 'Stop'; {ps_cmd}"),
-                ],
-                login_command: "codex login".to_owned(),
-                docs_url: "https://chatgpt.com/codex",
-            }
-        }
-        (AgentKind::Codex, false) => {
-            let sh_cmd = "curl -fsSL https://chatgpt.com/codex/install.sh | sh";
-            AgentInstallSpec {
-                kind,
-                tagline: "OpenAI Codex CLI · GPT / o 系列模型",
-                display_command: sh_cmd.to_owned(),
-                program: "bash".to_owned(),
-                args: vec!["-lc".to_owned(), format!("set -o pipefail; {sh_cmd}")],
-                login_command: "codex login".to_owned(),
-                docs_url: "https://chatgpt.com/codex",
-            }
-        }
-        (AgentKind::Claude, true) => {
-            let ps_cmd = "irm https://claude.ai/install.ps1 | iex";
-            AgentInstallSpec {
-                kind,
-                tagline: "Claude Code · Claude 系列模型",
-                display_command: ps_cmd.to_owned(),
-                program: "powershell.exe".to_owned(),
-                args: vec![
-                    "-NoProfile".to_owned(),
-                    "-NonInteractive".to_owned(),
-                    "-InputFormat".to_owned(),
-                    "None".to_owned(),
-                    "-ExecutionPolicy".to_owned(),
-                    "Bypass".to_owned(),
-                    "-Command".to_owned(),
-                    format!("$ErrorActionPreference = 'Stop'; {ps_cmd}"),
-                ],
-                login_command: "claude auth login".to_owned(),
-                docs_url: "https://code.claude.com/docs/en/setup",
-            }
-        }
-        (AgentKind::Claude, false) => {
-            let sh_cmd = "curl -fsSL https://claude.ai/install.sh | bash";
-            AgentInstallSpec {
-                kind,
-                tagline: "Claude Code · Claude 系列模型",
-                display_command: sh_cmd.to_owned(),
-                program: "bash".to_owned(),
-                args: vec!["-lc".to_owned(), format!("set -o pipefail; {sh_cmd}")],
-                login_command: "claude auth login".to_owned(),
-                docs_url: "https://code.claude.com/docs/en/setup",
-            }
-        }
-        (AgentKind::Kimi, true) => {
-            let ps_cmd = "irm https://code.kimi.ai/kimi-code/install.ps1 | iex";
-            AgentInstallSpec {
-                kind,
-                tagline: "Kimi Code CLI · Kimi K 系列模型",
-                display_command: ps_cmd.to_owned(),
-                program: "powershell.exe".to_owned(),
-                args: vec![
-                    "-NoProfile".to_owned(),
-                    "-NonInteractive".to_owned(),
-                    "-InputFormat".to_owned(),
-                    "None".to_owned(),
-                    "-ExecutionPolicy".to_owned(),
-                    "Bypass".to_owned(),
-                    "-Command".to_owned(),
-                    format!("$ErrorActionPreference = 'Stop'; {ps_cmd}"),
-                ],
-                login_command: "kimi login".to_owned(),
-                docs_url: "https://moonshotai.github.io/kimi-code/",
-            }
-        }
-        (AgentKind::Kimi, false) => {
-            let sh_cmd = "curl -fsSL https://code.kimi.ai/kimi-code/install.sh | bash";
-            AgentInstallSpec {
-                kind,
-                tagline: "Kimi Code CLI · Kimi K 系列模型",
-                display_command: sh_cmd.to_owned(),
-                program: "bash".to_owned(),
-                args: vec!["-lc".to_owned(), format!("set -o pipefail; {sh_cmd}")],
-                login_command: "kimi login".to_owned(),
-                docs_url: "https://moonshotai.github.io/kimi-code/",
-            }
-        }
+struct AgentInstallMeta {
+    tagline: &'static str,
+    ps_cmd: &'static str,
+    sh_cmd: &'static str,
+    docs_url: &'static str,
+}
+
+fn install_meta(kind: AgentKind) -> AgentInstallMeta {
+    match kind {
+        AgentKind::Agy => AgentInstallMeta {
+            tagline: "Google Antigravity CLI · Gemini 系列模型",
+            ps_cmd: "irm https://antigravity.google/cli/install.ps1 | iex",
+            sh_cmd: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+            docs_url: "https://antigravity.google/docs/getting-started",
+        },
+        AgentKind::Codex => AgentInstallMeta {
+            tagline: "OpenAI Codex CLI · GPT / o 系列模型",
+            ps_cmd: "irm https://chatgpt.com/codex/install.ps1 | iex",
+            sh_cmd: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+            docs_url: "https://chatgpt.com/codex",
+        },
+        AgentKind::Claude => AgentInstallMeta {
+            tagline: "Claude Code · Claude 系列模型",
+            ps_cmd: "irm https://claude.ai/install.ps1 | iex",
+            sh_cmd: "curl -fsSL https://claude.ai/install.sh | bash",
+            docs_url: "https://code.claude.com/docs/en/setup",
+        },
+        AgentKind::Kimi => AgentInstallMeta {
+            tagline: "Kimi Code CLI · Kimi K 系列模型",
+            ps_cmd: "irm https://code.kimi.ai/kimi-code/install.ps1 | iex",
+            sh_cmd: "curl -fsSL https://code.kimi.ai/kimi-code/install.sh | bash",
+            docs_url: "https://moonshotai.github.io/kimi-code/",
+        },
     }
 }
 
-/// Interactive sign-in arguments appended to the resolved binary (`claude` nests this under `auth`).
-fn login_args(kind: AgentKind) -> &'static str {
+/// Interactive/background sign-in arguments passed to the CLI binary (`claude` nests under `auth`).
+pub fn login_args(kind: AgentKind) -> &'static [&'static str] {
     match kind {
-        AgentKind::Claude => "auth login",
-        AgentKind::Agy | AgentKind::Codex | AgentKind::Kimi => "login",
+        AgentKind::Claude => &["auth", "login"],
+        AgentKind::Agy | AgentKind::Codex | AgentKind::Kimi => &["login"],
+    }
+}
+
+/// Platform-explicit helper so unit tests can verify both Windows and POSIX/WSL commands on any host.
+pub fn install_spec_for_platform(kind: AgentKind, is_windows_local: bool) -> AgentInstallSpec {
+    let meta = install_meta(kind);
+    let login_command = format!("{} {}", kind.id(), login_args(kind).join(" "));
+    if is_windows_local {
+        AgentInstallSpec {
+            kind,
+            tagline: meta.tagline,
+            display_command: meta.ps_cmd.to_owned(),
+            program: "powershell.exe".to_owned(),
+            args: vec![
+                "-NoProfile".to_owned(),
+                "-NonInteractive".to_owned(),
+                "-InputFormat".to_owned(),
+                "None".to_owned(),
+                "-ExecutionPolicy".to_owned(),
+                "Bypass".to_owned(),
+                "-Command".to_owned(),
+                format!("$ErrorActionPreference = 'Stop'; {}", meta.ps_cmd),
+            ],
+            login_command,
+            docs_url: meta.docs_url,
+        }
+    } else {
+        AgentInstallSpec {
+            kind,
+            tagline: meta.tagline,
+            display_command: meta.sh_cmd.to_owned(),
+            program: "bash".to_owned(),
+            // Enable `pipefail` so a failed `curl` (e.g. exit 28 timeout) never gets masked
+            // by `bash`/`sh` reading empty stdin and returning exit code 0.
+            args: vec![
+                "-lc".to_owned(),
+                format!("set -o pipefail; {}", meta.sh_cmd),
+            ],
+            login_command,
+            docs_url: meta.docs_url,
+        }
     }
 }
 
@@ -238,10 +175,10 @@ pub fn format_login_command(
     resolved_binary: Option<&str>,
     is_windows_local: bool,
 ) -> String {
+    let args = login_args(kind).join(" ");
     let Some(bin) = resolved_binary.map(str::trim).filter(|s| !s.is_empty()) else {
-        return format!("{} {}", kind.id(), login_args(kind));
+        return format!("{} {args}", kind.id());
     };
-    let args = login_args(kind);
     if is_windows_local {
         if bin.contains(' ') {
             format!("& '{}' {args}", bin.replace('\'', "''"))
@@ -449,6 +386,45 @@ pub fn posix_proxy_prelude(proxy: &ResolvedAgentProxy) -> String {
     }
 }
 
+/// Waits for a piped child process with a hard timeout, killing and reaping the child AND
+/// aborting reader tasks on timeout so inherited pipe descriptors never deadlock `wait`.
+async fn wait_piped_child_with_timeout(
+    child: &mut tokio::process::Child,
+    timeout: Duration,
+    stdout_task: Option<tokio::task::JoinHandle<()>>,
+    stderr_task: Option<tokio::task::JoinHandle<()>>,
+) -> Result<std::process::ExitStatus, Option<std::io::Error>> {
+    match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(Ok(status)) => {
+            // Drain any buffered pipe output briefly without deadlocking on background grandchildren.
+            for task in [stdout_task, stderr_task].into_iter().flatten() {
+                let abort = task.abort_handle();
+                if tokio::time::timeout(Duration::from_secs(2), task)
+                    .await
+                    .is_err()
+                {
+                    abort.abort();
+                }
+            }
+            Ok(status)
+        }
+        Ok(Err(err)) => {
+            for task in [stdout_task, stderr_task].into_iter().flatten() {
+                task.abort();
+            }
+            Err(Some(err))
+        }
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            for task in [stdout_task, stderr_task].into_iter().flatten() {
+                task.abort();
+            }
+            Err(None)
+        }
+    }
+}
+
 /// Executes the official installer for `kind` in `env`, streaming stdout/stderr lines over `tx`
 /// and verifying the installed binary path upon exit.
 pub async fn run_agent_install(
@@ -523,26 +499,22 @@ pub async fn run_agent_install(
         })
     });
 
-    let wait_res = tokio::time::timeout(INSTALL_TIMEOUT, handle.child.wait()).await;
-
-    if let Some(t) = stdout_task {
-        let _ = t.await;
-    }
-    if let Some(t) = stderr_task {
-        let _ = t.await;
-    }
-
-    let status = match wait_res {
-        Ok(Ok(status)) => status,
-        Ok(Err(err)) => {
+    let status = match wait_piped_child_with_timeout(
+        &mut handle.child,
+        INSTALL_TIMEOUT,
+        stdout_task,
+        stderr_task,
+    )
+    .await
+    {
+        Ok(status) => status,
+        Err(Some(err)) => {
             let _ = tx.send(AgentInstallEvent::Finished(AgentInstallOutcome::Failed {
                 error: format!("安装进程异常中断：{err}"),
             }));
             return;
         }
-        Err(_) => {
-            let _ = handle.child.kill().await;
-            let _ = handle.child.wait().await;
+        Err(None) => {
             let _ = tx.send(AgentInstallEvent::Finished(AgentInstallOutcome::Failed {
                 error: "安装超时（超过 5 分钟），请检查网络连接或代理配置后重试".to_owned(),
             }));
@@ -600,7 +572,7 @@ pub fn extract_first_https_url(raw: &str) -> Option<String> {
     (trimmed.len() > "https://".len()).then(|| trimmed.to_owned())
 }
 
-/// Runs `<binary> login` in the background (triggering the CLI's native browser OAuth flow)
+/// Runs `<binary> <login_args>` in the background (triggering the CLI's native browser OAuth flow)
 /// without opening a visible terminal drawer. Any `https://` auth URL emitted by the CLI is
 /// forwarded over `tx` as a fallback link.
 pub async fn run_agent_login(
@@ -625,7 +597,7 @@ pub async fn run_agent_login(
     };
 
     let overlay = proxy.to_env_overlay();
-    let mut handle = match env.spawn_piped_with_env(&binary, &["login"], None, &overlay) {
+    let mut handle = match env.spawn_piped_with_env(&binary, login_args(kind), None, &overlay) {
         Ok(h) => h,
         Err(err) => {
             let _ = tx.send(AgentLoginEvent::Finished(Err(format!(
@@ -660,20 +632,18 @@ pub async fn run_agent_login(
         })
     });
 
-    let wait_res = tokio::time::timeout(INSTALL_TIMEOUT, handle.child.wait()).await;
-
-    if let Some(t) = stdout_task {
-        let _ = t.await;
-    }
-    if let Some(t) = stderr_task {
-        let _ = t.await;
-    }
-
-    match wait_res {
-        Ok(Ok(status)) if status.success() => {
+    match wait_piped_child_with_timeout(
+        &mut handle.child,
+        INSTALL_TIMEOUT,
+        stdout_task,
+        stderr_task,
+    )
+    .await
+    {
+        Ok(status) if status.success() => {
             let _ = tx.send(AgentLoginEvent::Finished(Ok(())));
         }
-        Ok(Ok(status)) => {
+        Ok(status) => {
             let code = status
                 .code()
                 .map(|c| format!("退出码 {c}"))
@@ -683,15 +653,13 @@ pub async fn run_agent_login(
                 kind.name()
             ))));
         }
-        Ok(Err(err)) => {
+        Err(Some(err)) => {
             let _ = tx.send(AgentLoginEvent::Finished(Err(format!(
                 "{} 登录进程异常中断：{err}",
                 kind.name()
             ))));
         }
-        Err(_) => {
-            let _ = handle.child.kill().await;
-            let _ = handle.child.wait().await;
+        Err(None) => {
             let _ = tx.send(AgentLoginEvent::Finished(Err(format!(
                 "{} 登录等待超时，请重试",
                 kind.name()

@@ -22,6 +22,7 @@ async fn live_agy_acp_roundtrip_and_config_switch() {
             args: &["acp", "--stdio"],
             label: "agy acp",
             compact_command: None,
+            compact_grace: false,
         },
         &cwd,
         &[],

@@ -1108,8 +1108,11 @@ impl SqlWorkbenchView {
         }));
         let completion_provider = Rc::new(SqlCompletionProvider::new(Arc::clone(&completion)));
         let hover_provider = Rc::new(SqlHoverProvider::new(Arc::clone(&completion)));
-        let factory: InputHighlighterFactory =
-            Rc::new(|_| Some(Box::new(SqlInputHighlighter::new()) as Box<dyn InputHighlighter>));
+        let comp_for_hl = Arc::clone(&completion);
+        let factory: InputHighlighterFactory = Rc::new(move |_| {
+            Some(Box::new(SqlInputHighlighter::with_shared(Arc::clone(&comp_for_hl)))
+                as Box<dyn InputHighlighter>)
+        });
         let editor = cx.new(|cx| {
             let mut st = EditorState::new(window, cx)
                 .line_number(true)
@@ -1128,12 +1131,29 @@ impl SqlWorkbenchView {
         });
         let comp_for_diag = Arc::clone(&completion);
         let editor_for_diag = editor.clone();
+        let diag_seq = std::rc::Rc::new(std::cell::Cell::new(0u64));
         let editor_sub = cx.subscribe_in(
             &editor,
             window,
             move |_this, _, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
-                    apply_sql_diagnostics(&editor_for_diag, &comp_for_diag, cx);
+                    let seq = diag_seq.get().wrapping_add(1);
+                    diag_seq.set(seq);
+                    let diag_seq_bg = std::rc::Rc::clone(&diag_seq);
+                    let editor_bg = editor_for_diag.clone();
+                    let comp_bg = Arc::clone(&comp_for_diag);
+                    cx.spawn(async move |_, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(180))
+                            .await;
+                        if diag_seq_bg.get() != seq {
+                            return;
+                        }
+                        cx.update(|cx| {
+                            apply_sql_diagnostics(&editor_bg, &comp_bg, cx);
+                        });
+                    })
+                    .detach();
                 }
             },
         );
@@ -1481,6 +1501,12 @@ impl SqlWorkbenchView {
             apply_sql_diagnostics(&editor, &completion_slot, cx);
             return;
         }
+        // Clear any stale model from a previously selected database while the new schema loads.
+        {
+            let mut guard = completion_slot.lock().unwrap_or_else(|e| e.into_inner());
+            guard.model = None;
+        }
+        apply_sql_diagnostics(&editor, &completion_slot, cx);
 
         if !self.completion_loading.insert(cache_key.clone()) {
             return;
@@ -1505,6 +1531,27 @@ impl SqlWorkbenchView {
             let _ = this.update(cx, |view, cx| {
                 view.completion_loading.remove(&cache_key);
                 if let Some(model) = model {
+                    const MAX_COMPLETION_CACHE_ENTRIES: usize = 24;
+                    if view.completion_cache.len() >= MAX_COMPLETION_CACHE_ENTRIES
+                        && !view.completion_cache.contains_key(&cache_key)
+                    {
+                        let active_keys: HashSet<(String, Option<String>)> = view
+                            .tabs
+                            .iter()
+                            .filter_map(|t| {
+                                t.source_id
+                                    .as_ref()
+                                    .map(|sid| (sid.clone(), t.database.clone()))
+                            })
+                            .collect();
+                        view.completion_cache
+                            .retain(|k, _| active_keys.contains(k));
+                        if view.completion_cache.len() >= MAX_COMPLETION_CACHE_ENTRIES
+                            && let Some(first_key) = view.completion_cache.keys().next().cloned()
+                        {
+                            view.completion_cache.remove(&first_key);
+                        }
+                    }
                     let arc = Arc::new(model);
                     view.completion_cache.insert(cache_key, Arc::clone(&arc));
                     view.apply_completion_model_to_tabs(
@@ -2092,15 +2139,28 @@ impl SqlWorkbenchView {
             st.set_cursor_position(Position::new(0, new_caret_utf16), window, cx);
             st.focus(window, cx);
         });
-        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id)
-            && let SqlTabKind::TableData {
-                suppress_clause_completion,
-                ..
-            } = &mut tab.kind
-        {
-            *suppress_clause_completion = false;
-        }
+        self.defer_unsuppress_clause_completion(tab_id.to_owned(), cx);
         cx.notify();
+    }
+
+    pub(super) fn defer_unsuppress_clause_completion(
+        &self,
+        tab_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = weak.update(cx, |this, _| {
+                if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id)
+                    && let SqlTabKind::TableData {
+                        suppress_clause_completion,
+                        ..
+                    } = &mut tab.kind
+                {
+                    *suppress_clause_completion = false;
+                }
+            });
+        });
     }
 
     #[allow(clippy::too_many_arguments)]

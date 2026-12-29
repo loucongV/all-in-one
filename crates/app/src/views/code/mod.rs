@@ -1124,6 +1124,17 @@ impl CodeWorkbenchView {
             ws.split_files = split_files;
             ws.active_split_file = active_split_file;
             ws.cursors.extend(cursors);
+            const MAX_SAVED_CURSORS: usize = 256;
+            if ws.cursors.len() > MAX_SAVED_CURSORS {
+                let keep: HashSet<&str> = ws
+                    .open_files
+                    .iter()
+                    .chain(ws.split_files.iter())
+                    .chain(ws.recent_files.iter())
+                    .map(String::as_str)
+                    .collect();
+                ws.cursors.retain(|k, _| keep.contains(k.as_str()));
+            }
         }
 
         if let Err(err) = self.store.save(&self.db) {
@@ -1137,8 +1148,22 @@ impl CodeWorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.buffers.clear();
+        let closing_docs: Vec<_> = self
+            .buffers
+            .drain()
+            .filter_map(|(_, buf)| buf.lsp_doc.lock().ok().and_then(|g| g.clone()))
+            .collect();
+        if !closing_docs.is_empty() {
+            let kernel = Arc::clone(&self.kernel);
+            self.runtime.spawn(async move {
+                for doc in closing_docs {
+                    kernel.lsp_pool().did_close(&doc).await;
+                }
+            });
+        }
         self.ppt_viewers.clear();
+        self.markdown_modes.clear();
+        self.markdown_cache = crate::views::markdown::MarkdownTextViewCache::default();
         self.primary_pane.clear();
         self.split_pane.clear();
         self.active_pane = EditorPane::Primary;

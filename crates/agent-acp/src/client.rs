@@ -1,17 +1,17 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use aio_agent::{McpServerInjection, McpServerInjectionTransport};
 use aio_agent::stdio_rpc::StdioProcess;
 use aio_agent::{
-    AgentEvent, ConfigKey, NativeSessionSummary, PromptInput, SessionConfigState, TurnUsage,
+    AgentEvent, ConfigKey, McpServerInjection, McpServerInjectionTransport, NativeSessionSummary,
+    PromptInput, SessionConfigState, TurnUsage, filter_mcp_injections, is_valid_http_header,
 };
 use aio_platform::{EnvOverlay, ExecutionEnv};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::protocol::{
     IncomingMessage, OutgoingNotification, OutgoingRequest, OutgoingResponse, RpcError, RpcId,
@@ -44,7 +44,30 @@ pub struct PromptOutcome {
     pub empty_reply: bool,
 }
 
-type PendingMap = Arc<Mutex<HashMap<RpcId, oneshot::Sender<Result<Value>>>>>;
+type PendingMap = Arc<StdMutex<HashMap<RpcId, oneshot::Sender<Result<Value>>>>>;
+
+struct PendingGuard<'a> {
+    pending: &'a PendingMap,
+    id: RpcId,
+    active: bool,
+}
+
+impl PendingGuard<'_> {
+    fn disarm(mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for PendingGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.id);
+        }
+    }
+}
 
 /// Asynchronous client for any ACP (Agent Client Protocol) agent speaking JSON-RPC over stdio
 /// (`agy acp --stdio`, `kimi acp`, ...) running inside any `ExecutionEnv` (Local or WSL).
@@ -59,8 +82,10 @@ pub struct AcpClient {
     event_tx: mpsc::UnboundedSender<AgentEvent>,
     mcp_servers: Vec<McpServerInjection>,
     /// Raw `configOptions[].id` per workbench slot, learned from the agent's advertisement.
-    config_ids: std::sync::Mutex<HashMap<&'static str, String>>,
+    config_ids: StdMutex<HashMap<&'static str, String>>,
     compact_command: Option<&'static str>,
+    compact_grace: bool,
+    cancel_notify: Arc<Notify>,
 }
 
 /// How long a `/compact` turn stays open after the agent acknowledged it. Kimi answers the
@@ -82,6 +107,8 @@ pub struct AcpSpawn<'a> {
     /// Slash command sent as a regular prompt when the user requests context compaction,
     /// for agents without a dedicated ACP method (Kimi: `"/compact"`). `None` disables it.
     pub compact_command: Option<&'static str>,
+    /// Whether `/compact` requires a post-ack background summarisation grace sleep (true for Kimi).
+    pub compact_grace: bool,
 }
 
 impl AcpClient {
@@ -100,9 +127,10 @@ impl AcpClient {
             env_overlay,
         )?;
         let (event_tx, event_rx) = mpsc::unbounded_channel::<AgentEvent>();
-        let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
+        let pending: PendingMap = Arc::new(StdMutex::new(HashMap::new()));
         let turn_saw_output = Arc::new(AtomicBool::new(false));
         let context_used = Arc::new(AtomicU64::new(0));
+        let cancel_notify = Arc::new(Notify::new());
 
         // Reader & dispatcher loop. Hold only a `Weak<StdioProcess>` so dropping `AgyAcpClient`
         // (e.g. on failed/timed-out `open_session`) terminates the child process instead of
@@ -130,7 +158,10 @@ impl AcpClient {
                 };
                 match msg {
                     IncomingMessage::Response { id, result, error } => {
-                        let tx = reader_pending.lock().await.remove(&id);
+                        let tx = reader_pending
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&id);
                         if let Some(tx) = tx {
                             if let Some(err) = error {
                                 let _ = tx.send(Err(anyhow!(
@@ -192,8 +223,11 @@ impl AcpClient {
                 ),
                 None => (String::new(), false),
             };
-            let mut waiters = reader_pending.lock().await;
-            for (_, tx) in waiters.drain() {
+            let drained: Vec<_> = {
+                let mut waiters = reader_pending.lock().unwrap_or_else(|e| e.into_inner());
+                waiters.drain().collect()
+            };
+            for (_, tx) in drained {
                 let _ = tx.send(Err(anyhow!(
                     "{reader_label} process closed unexpectedly"
                 )));
@@ -214,8 +248,10 @@ impl AcpClient {
             context_used,
             event_tx,
             mcp_servers: mcp_servers.to_vec(),
-            config_ids: std::sync::Mutex::default(),
+            config_ids: StdMutex::default(),
             compact_command: spawn.compact_command,
+            compact_grace: spawn.compact_grace,
+            cancel_notify,
         });
 
         let init = match client.initialize().await {
@@ -401,11 +437,9 @@ impl AcpClient {
     fn record_config_ids(&self, res: &Value) {
         let learned = config_ids(res);
         if !learned.is_empty() {
-            self.config_ids.lock().unwrap().clear();
-            self.config_ids
-                .lock()
-                .unwrap()
-                .extend(learned);
+            let mut ids = self.config_ids.lock().unwrap_or_else(|e| e.into_inner());
+            ids.clear();
+            ids.extend(learned);
         }
     }
 
@@ -451,7 +485,7 @@ impl AcpClient {
     ) -> Result<Option<SessionConfigState>> {
         let slot = Self::slot_for_key(key);
         let raw_id = {
-            let ids = self.config_ids.lock().unwrap();
+            let ids = self.config_ids.lock().unwrap_or_else(|e| e.into_inner());
             ids.get(slot).cloned().unwrap_or_else(|| slot.to_string())
         };
         let res = self
@@ -527,8 +561,12 @@ impl AcpClient {
             )
             .await?;
 
-        if compacting {
-            tokio::time::sleep(compaction_grace(self.context_used.load(Ordering::SeqCst))).await;
+        if compacting && self.compact_grace {
+            let grace = compaction_grace(self.context_used.load(Ordering::SeqCst));
+            tokio::select! {
+                _ = tokio::time::sleep(grace) => {}
+                _ = self.cancel_notify.notified() => {}
+            }
         }
         let remaining = guard.release();
         let mut stop_reason = res
@@ -560,6 +598,7 @@ impl AcpClient {
     }
 
     pub fn cancel(&self, session_id: &str) -> Result<()> {
+        self.cancel_notify.notify_waiters();
         self.notify("session/cancel", json!({ "sessionId": session_id }))
     }
 
@@ -587,6 +626,7 @@ impl AcpClient {
     }
 
     pub async fn shutdown(&self) {
+        self.cancel_notify.notify_waiters();
         self.process.shutdown().await;
     }
 
@@ -608,7 +648,15 @@ impl AcpClient {
     ) -> Result<Value> {
         let id = RpcId::Number(self.next_id.fetch_add(1, Ordering::SeqCst));
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(id.clone(), tx);
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.clone(), tx);
+        let guard = PendingGuard {
+            pending: &self.pending,
+            id: id.clone(),
+            active: true,
+        };
 
         let req = OutgoingRequest {
             jsonrpc: "2.0",
@@ -618,18 +666,21 @@ impl AcpClient {
         };
         let line = serde_json::to_string(&req)?;
         if self.process.send_line(line).is_err() {
-            self.pending.lock().await.remove(&id);
             bail!("ACP process stdin is closed");
         }
         match timeout {
             Some(dur) => match tokio::time::timeout(dur, rx).await {
-                Ok(received) => received.context("ACP response channel dropped")?,
-                Err(_) => {
-                    self.pending.lock().await.remove(&id);
-                    bail!("ACP `{method}` timed out after {}s", dur.as_secs());
+                Ok(received) => {
+                    guard.disarm();
+                    received.context("ACP response channel dropped")?
                 }
+                Err(_) => bail!("ACP `{method}` timed out after {}s", dur.as_secs()),
             },
-            None => rx.await.context("ACP response channel dropped")?,
+            None => {
+                let res = rx.await.context("ACP response channel dropped")?;
+                guard.disarm();
+                res
+            }
         }
     }
 
@@ -821,34 +872,14 @@ fn send_rpc_error(stdin_tx: &mpsc::UnboundedSender<String>, id: RpcId, code: i64
     }
 }
 
-fn is_valid_acp_http_header(name: &str, value: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 128
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
-        && !value.contains(['\r', '\n', '\0'])
-}
-
 fn serialize_mcp_servers_payload(servers: &[McpServerInjection]) -> Vec<Value> {
-    let mut seen_norm_names = std::collections::HashSet::with_capacity(servers.len());
     let mut out = Vec::with_capacity(servers.len());
-    for srv in servers {
-        let norm_name = aio_agent::normalize_mcp_server_name(&srv.name);
-        if norm_name.is_empty() {
-            continue;
-        }
-        if !srv.is_builtin && aio_agent::is_reserved_builtin_mcp_name(&srv.name) {
-            continue;
-        }
-        if !seen_norm_names.insert(norm_name) {
-            continue;
-        }
+    for srv in filter_mcp_injections(servers) {
         let item = match &srv.transport {
             McpServerInjectionTransport::Http { url, headers, .. } => {
                 let header_items: Vec<Value> = headers
                     .iter()
-                    .filter(|(k, v)| is_valid_acp_http_header(k, v))
+                    .filter(|(k, v)| is_valid_http_header(k, v))
                     .map(|(k, v)| json!({ "name": k, "value": v }))
                     .collect();
                 json!({
@@ -861,7 +892,7 @@ fn serialize_mcp_servers_payload(servers: &[McpServerInjection]) -> Vec<Value> {
             McpServerInjectionTransport::Sse { url, headers } => {
                 let header_items: Vec<Value> = headers
                     .iter()
-                    .filter(|(k, v)| is_valid_acp_http_header(k, v))
+                    .filter(|(k, v)| is_valid_http_header(k, v))
                     .map(|(k, v)| json!({ "name": k, "value": v }))
                     .collect();
                 json!({

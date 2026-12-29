@@ -10,10 +10,10 @@ use aio_db::{
     SqlCandidateKind, SqlDiagnosticSeverity, diagnose_sql, sql_completions, sql_hover_at,
 };
 use anyhow::Result;
-use gpui::{App, Context, Entity, HighlightStyle, SharedString, Task, Window};
+use gpui::{App, AppContext as _, Context, Entity, HighlightStyle, SharedString, Task, Window};
 use gpui_base::input::{
     CompletionProvider, Diagnostic, DiagnosticSeverity, EditorState, FoldRange,
-    HighlightStyleResolver, HoverProvider, InputEdit, InputHighlighter, Position,
+    HighlightStyleResolver, HoverProvider, InputEdit, InputHighlighter, Position, RopeExt as _,
 };
 use lsp_types::{
     CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit,
@@ -72,25 +72,47 @@ const SQL_FUNCTIONS: &[&str] = &[
     "SUM", "TO_CHAR", "TO_DATE", "TRIM", "UPPER",
 ];
 
-fn is_sql_keyword(word_upper: &str) -> bool {
-    SQL_KEYWORDS.binary_search(&word_upper).is_ok()
+/// Checks an ASCII identifier word against `SQL_KEYWORDS` / `SQL_FUNCTIONS` using a stack buffer
+/// (zero heap allocations per token).
+fn match_ascii_upper_in_sorted(word: &str, sorted: &[&str]) -> bool {
+    let bytes = word.as_bytes();
+    if bytes.is_empty() || bytes.len() > 32 {
+        return false;
+    }
+    let mut buf = [0u8; 32];
+    for (dst, &src) in buf.iter_mut().zip(bytes.iter()) {
+        *dst = src.to_ascii_uppercase();
+    }
+    let Ok(upper) = std::str::from_utf8(&buf[..bytes.len()]) else {
+        return false;
+    };
+    sorted.binary_search(&upper).is_ok()
 }
 
-fn is_sql_function(word_upper: &str) -> bool {
-    SQL_FUNCTIONS.binary_search(&word_upper).is_ok()
+fn is_sql_keyword_word(word: &str) -> bool {
+    match_ascii_upper_in_sorted(word, SQL_KEYWORDS)
 }
 
-/// Tokenizes SQL text into ordered, non-overlapping UTF-8 byte spans for syntax highlighting.
-fn lex_sql(text: &str) -> Vec<(Range<usize>, SqlTokenKind)> {
+fn is_sql_function_word(word: &str) -> bool {
+    match_ascii_upper_in_sorted(word, SQL_FUNCTIONS)
+}
+
+/// Tokenizes SQL text into ordered, non-overlapping UTF-8 byte spans for syntax highlighting
+/// using driver-aware comment, quoting, and string-escape rules.
+fn lex_sql(text: &str, driver: DbDriver) -> Vec<(Range<usize>, SqlTokenKind)> {
     let bytes = text.as_bytes();
     let len = bytes.len();
     let mut i = 0;
     let mut spans = Vec::new();
+    let hash_comments = matches!(driver, DbDriver::Mysql | DbDriver::Clickhouse);
+    let backslash_escapes = matches!(driver, DbDriver::Mysql | DbDriver::Clickhouse);
+    let bracket_idents = matches!(driver, DbDriver::SqlServer | DbDriver::Sqlite);
+    let dollar_strings = driver == DbDriver::Postgres;
 
     while i < len {
         let b = bytes[i];
-        // Line comment `--` or `#`
-        if (b == b'-' && i + 1 < len && bytes[i + 1] == b'-') || b == b'#' {
+        // Line comment `--` (all dialects) or `#` (MySQL / ClickHouse)
+        if (b == b'-' && i + 1 < len && bytes[i + 1] == b'-') || (hash_comments && b == b'#') {
             let start = i;
             while i < len && bytes[i] != b'\n' {
                 i += 1;
@@ -109,12 +131,33 @@ fn lex_sql(text: &str) -> Vec<(Range<usize>, SqlTokenKind)> {
             spans.push((start..i, SqlTokenKind::Comment));
             continue;
         }
+        // Postgres dollar-quoted string (`$$...$$` or `$tag$...$tag$`)
+        if dollar_strings && b == b'$' {
+            let mut tag_end = i + 1;
+            while tag_end < len
+                && (bytes[tag_end].is_ascii_alphanumeric() || bytes[tag_end] == b'_')
+            {
+                tag_end += 1;
+            }
+            if tag_end < len && bytes[tag_end] == b'$' {
+                let tag = &text[i..=tag_end];
+                let start = i;
+                i = tag_end + 1;
+                if let Some(rel) = text[i..].find(tag) {
+                    i += rel + tag.len();
+                } else {
+                    i = len;
+                }
+                spans.push((start..i, SqlTokenKind::String));
+                continue;
+            }
+        }
         // Single-quoted string literal
         if b == b'\'' {
             let start = i;
             i += 1;
             while i < len {
-                if bytes[i] == b'\\' && i + 1 < len {
+                if backslash_escapes && bytes[i] == b'\\' && i + 1 < len {
                     i += 2;
                     continue;
                 }
@@ -150,6 +193,19 @@ fn lex_sql(text: &str) -> Vec<(Range<usize>, SqlTokenKind)> {
             spans.push((start..i, SqlTokenKind::IdentifierQuoted));
             continue;
         }
+        // Bracket-quoted identifier (`[col]`) for SQL Server / SQLite
+        if bracket_idents && b == b'[' {
+            let start = i;
+            i += 1;
+            while i < len && bytes[i] != b']' && bytes[i] != b'\n' {
+                i += 1;
+            }
+            if i < len && bytes[i] == b']' {
+                i += 1;
+            }
+            spans.push((start..i, SqlTokenKind::IdentifierQuoted));
+            continue;
+        }
         // Number literal
         if b.is_ascii_digit() {
             let start = i;
@@ -168,8 +224,7 @@ fn lex_sql(text: &str) -> Vec<(Range<usize>, SqlTokenKind)> {
                 i += 1;
             }
             let word = &text[start..i];
-            let upper = word.to_ascii_uppercase();
-            if is_sql_keyword(&upper) {
+            if is_sql_keyword_word(word) {
                 spans.push((start..i, SqlTokenKind::Keyword));
             } else {
                 // Highlight built-in functions or identifiers followed immediately by `(`.
@@ -177,7 +232,7 @@ fn lex_sql(text: &str) -> Vec<(Range<usize>, SqlTokenKind)> {
                 while look < len && bytes[look].is_ascii_whitespace() {
                     look += 1;
                 }
-                if (look < len && bytes[look] == b'(') || is_sql_function(&upper) {
+                if (look < len && bytes[look] == b'(') || is_sql_function_word(word) {
                     spans.push((start..i, SqlTokenKind::Function));
                 }
             }
@@ -199,12 +254,37 @@ fn lex_sql(text: &str) -> Vec<(Range<usize>, SqlTokenKind)> {
 
 /// Lightweight SQL `InputHighlighter` for `gpui-component::input::Editor`.
 pub struct SqlInputHighlighter {
+    driver: DbDriver,
+    shared: Option<SharedSqlCompletion>,
     spans: Vec<(Range<usize>, SqlTokenKind)>,
 }
 
 impl SqlInputHighlighter {
     pub fn new() -> Self {
-        Self { spans: Vec::new() }
+        Self {
+            driver: DbDriver::Mysql,
+            shared: None,
+            spans: Vec::new(),
+        }
+    }
+
+    pub fn with_shared(shared: SharedSqlCompletion) -> Self {
+        let driver = shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .driver;
+        Self {
+            driver,
+            shared: Some(shared),
+            spans: Vec::new(),
+        }
+    }
+
+    fn effective_driver(&self) -> DbDriver {
+        self.shared
+            .as_ref()
+            .map(|s| s.lock().unwrap_or_else(|e| e.into_inner()).driver)
+            .unwrap_or(self.driver)
     }
 }
 
@@ -221,7 +301,7 @@ impl InputHighlighter for SqlInputHighlighter {
         _window: &mut Window,
         _cx: &mut Context<EditorState>,
     ) {
-        self.spans = lex_sql(&text.to_string());
+        self.spans = lex_sql(&text.to_string(), self.effective_driver());
     }
 
     fn styles(
@@ -296,11 +376,6 @@ fn byte_range_to_lsp_range(text: &str, range: &Range<usize>) -> lsp_types::Range
     }
 }
 
-fn byte_offset_to_editor_position(text: &str, byte_offset: usize) -> Position {
-    let pos = byte_offset_to_lsp_position(text, byte_offset);
-    Position::new(pos.line, pos.character)
-}
-
 /// OpenIDEA-style SQL completion provider backed by `aio_db::sql_completions`.
 pub struct SqlCompletionProvider {
     state: SharedSqlCompletion,
@@ -319,7 +394,7 @@ impl CompletionProvider for SqlCompletionProvider {
         offset: usize,
         _trigger: CompletionContext,
         _window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Task<Result<CompletionResponse>> {
         let snap = self
             .state
@@ -327,43 +402,45 @@ impl CompletionProvider for SqlCompletionProvider {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let full = text.to_string();
-        let res = sql_completions(&full, offset, snap.driver, snap.model.as_deref());
-        let edit_range = byte_range_to_lsp_range(&full, &res.replace_range);
+        cx.background_spawn(async move {
+            let res = sql_completions(&full, offset, snap.driver, snap.model.as_deref());
+            let edit_range = byte_range_to_lsp_range(&full, &res.replace_range);
 
-        let items: Vec<CompletionItem> = res
-            .items
-            .into_iter()
-            .enumerate()
-            .map(|(idx, cand)| CompletionItem {
-                label: cand.label,
-                kind: Some(match cand.kind {
-                    SqlCandidateKind::Table => CompletionItemKind::CLASS,
-                    SqlCandidateKind::View => CompletionItemKind::INTERFACE,
-                    SqlCandidateKind::Column => CompletionItemKind::FIELD,
-                    SqlCandidateKind::Columns => CompletionItemKind::SNIPPET,
-                    SqlCandidateKind::Keyword => CompletionItemKind::KEYWORD,
-                    SqlCandidateKind::Function => CompletionItemKind::FUNCTION,
-                    SqlCandidateKind::Schema => CompletionItemKind::MODULE,
-                    SqlCandidateKind::Alias => CompletionItemKind::VARIABLE,
-                    SqlCandidateKind::Join => CompletionItemKind::OPERATOR,
-                }),
-                detail: cand.detail,
-                documentation: cand.doc_markdown.map(|md| {
-                    Documentation::MarkupContent(MarkupContent {
-                        kind: MarkupKind::Markdown,
-                        value: md,
-                    })
-                }),
-                sort_text: Some(format!("{idx:04}")),
-                text_edit: Some(CompletionTextEdit::Edit(TextEdit {
-                    range: edit_range,
-                    new_text: cand.insert_text,
-                })),
-                ..Default::default()
-            })
-            .collect();
+            let items: Vec<CompletionItem> = res
+                .items
+                .into_iter()
+                .enumerate()
+                .map(|(idx, cand)| CompletionItem {
+                    label: cand.label,
+                    kind: Some(match cand.kind {
+                        SqlCandidateKind::Table => CompletionItemKind::CLASS,
+                        SqlCandidateKind::View => CompletionItemKind::INTERFACE,
+                        SqlCandidateKind::Column => CompletionItemKind::FIELD,
+                        SqlCandidateKind::Columns => CompletionItemKind::SNIPPET,
+                        SqlCandidateKind::Keyword => CompletionItemKind::KEYWORD,
+                        SqlCandidateKind::Function => CompletionItemKind::FUNCTION,
+                        SqlCandidateKind::Schema => CompletionItemKind::MODULE,
+                        SqlCandidateKind::Alias => CompletionItemKind::VARIABLE,
+                        SqlCandidateKind::Join => CompletionItemKind::OPERATOR,
+                    }),
+                    detail: cand.detail,
+                    documentation: cand.doc_markdown.map(|md| {
+                        Documentation::MarkupContent(MarkupContent {
+                            kind: MarkupKind::Markdown,
+                            value: md,
+                        })
+                    }),
+                    sort_text: Some(format!("{idx:04}")),
+                    text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                        range: edit_range,
+                        new_text: cand.insert_text,
+                    })),
+                    ..Default::default()
+                })
+                .collect();
 
-        Task::ready(Ok(CompletionResponse::Array(items)))
+            Ok(CompletionResponse::Array(items))
+        })
     }
 
     fn is_completion_trigger(&self, _offset: usize, new_text: &str, _cx: &mut App) -> bool {
@@ -392,7 +469,7 @@ impl HoverProvider for SqlHoverProvider {
         text: &Rope,
         offset: usize,
         _window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Task<Result<Option<Hover>>> {
         let snap = self
             .state
@@ -400,20 +477,22 @@ impl HoverProvider for SqlHoverProvider {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let full = text.to_string();
-        let hover = sql_hover_at(&full, offset, snap.driver, snap.model.as_deref()).map(|info| {
-            Hover {
-                contents: HoverContents::Markup(MarkupContent {
-                    kind: MarkupKind::Markdown,
-                    value: info.markdown,
-                }),
-                range: Some(byte_range_to_lsp_range(&full, &info.range)),
-            }
-        });
-        Task::ready(Ok(hover))
+        cx.background_spawn(async move {
+            let hover =
+                sql_hover_at(&full, offset, snap.driver, snap.model.as_deref()).map(|info| Hover {
+                    contents: HoverContents::Markup(MarkupContent {
+                        kind: MarkupKind::Markdown,
+                        value: info.markdown,
+                    }),
+                    range: Some(byte_range_to_lsp_range(&full, &info.range)),
+                });
+            Ok(hover)
+        })
     }
 }
 
-/// Recomputes lexical SQL syntax diagnostics & unresolved symbol warnings onto `editor`.
+/// Recomputes lexical SQL syntax diagnostics & unresolved symbol warnings onto `editor`
+/// off the UI thread using `RopeExt::offset_to_position` (O(log L), exact char positions).
 pub fn apply_sql_diagnostics(
     editor: &Entity<EditorState>,
     completion: &SharedSqlCompletion,
@@ -423,30 +502,50 @@ pub fn apply_sql_diagnostics(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    editor.update(cx, |st, cx| {
-        let full = st.value().to_string();
-        let found = diagnose_sql(&full, snap.driver, snap.model.as_deref());
-        let rope = Rope::from(full.as_str());
-        let entries: Vec<Diagnostic> = found
-            .into_iter()
-            .map(|d| {
-                let start = byte_offset_to_editor_position(&full, d.range.start);
-                let end = byte_offset_to_editor_position(&full, d.range.end.max(d.range.start + 1).min(full.len()));
-                let severity = match d.severity {
-                    SqlDiagnosticSeverity::Error => DiagnosticSeverity::Error,
-                    SqlDiagnosticSeverity::Warning => DiagnosticSeverity::Warning,
-                };
-                Diagnostic::new(start..end, d.message)
-                    .with_severity(severity)
-                    .with_source("sql")
+    let (full, rope) = {
+        let st = editor.read(cx);
+        let rope = st.text().clone();
+        (rope.to_string(), rope)
+    };
+    let expected_len = full.len();
+    let weak_editor = editor.downgrade();
+    cx.spawn(async move |cx| {
+        let entries = cx
+            .background_executor()
+            .spawn(async move {
+                let found = diagnose_sql(&full, snap.driver, snap.model.as_deref());
+                found
+                    .into_iter()
+                    .map(|d| {
+                        let start_off = d.range.start.min(full.len());
+                        let end_off = d.range.end.max(start_off.saturating_add(1)).min(full.len());
+                        let start = rope.offset_to_position(start_off);
+                        let end = rope.offset_to_position(end_off);
+                        let severity = match d.severity {
+                            SqlDiagnosticSeverity::Error => DiagnosticSeverity::Error,
+                            SqlDiagnosticSeverity::Warning => DiagnosticSeverity::Warning,
+                        };
+                        Diagnostic::new(Position::new(start.line, start.character)..Position::new(end.line, end.character), d.message)
+                            .with_severity(severity)
+                            .with_source("sql")
+                    })
+                    .collect::<Vec<_>>()
             })
-            .collect();
-        if let Some(diags) = st.diagnostics_mut() {
-            diags.reset(&rope);
-            diags.extend(entries);
-        }
-        cx.notify();
-    });
+            .await;
+        let _ = weak_editor.update(cx, |st, cx| {
+            // Skip stale diagnostics if the user already edited the buffer further.
+            if st.text().len() != expected_len {
+                return;
+            }
+            let rope = st.text().clone();
+            if let Some(diags) = st.diagnostics_mut() {
+                diags.reset(&rope);
+                diags.extend(entries);
+            }
+            cx.notify();
+        });
+    })
+    .detach();
 }
 
 #[cfg(test)]
@@ -456,7 +555,7 @@ mod tests {
     #[test]
     fn lexes_sql_keywords_strings_numbers_comments_and_functions() {
         let sql = "-- 注释\nSELECT COUNT(id), `name` FROM users WHERE age >= 18 AND status = 'ok'";
-        let spans = lex_sql(sql);
+        let spans = lex_sql(sql, DbDriver::Mysql);
         assert!(spans.iter().any(|(r, k)| &sql[r.clone()] == "-- 注释" && *k == SqlTokenKind::Comment));
         assert!(spans.iter().any(|(r, k)| &sql[r.clone()] == "SELECT" && *k == SqlTokenKind::Keyword));
         assert!(spans.iter().any(|(r, k)| &sql[r.clone()] == "COUNT" && *k == SqlTokenKind::Function));

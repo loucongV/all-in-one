@@ -7,7 +7,7 @@ use std::sync::Arc;
 use aio_db::ide_core::CancellationToken;
 use aio_db::ide_db::{DbColor, QueryResult, SortKey};
 use aio_db::{DbKernel, SqlRisk, TableClauseKind, classify_sql_risk, format_order_by, parse_order_by};
-use gpui::{App, AppContext as _, ClipboardItem, Context, EntityInputHandler as _, Window};
+use gpui::{App, AppContext as _, ClipboardItem, Context, Window};
 use gpui_base::input::{EditorState, InputHighlighter, InputHighlighterFactory};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::table::{ColumnSort, TableDelegate as _, TableEvent, TableState};
@@ -49,13 +49,11 @@ impl SqlWorkbenchView {
         let (full_text, selected_text) = match &tab.kind {
             SqlTabKind::Console { editor, .. } => {
                 let editor = editor.clone();
-                editor.update(cx, |st, cx| {
+                editor.update(cx, |st, _cx| {
                     let full = st.value().to_string();
-                    let sel = st.selected_text_range(false, window, cx).and_then(|r| {
-                        let s = r.range.start.min(full.len());
-                        let e = r.range.end.min(full.len());
-                        (e > s).then(|| full[s..e].to_owned())
-                    });
+                    // `selected_text()` safely handles UTF-16 <-> UTF-8 conversion for multi-byte CJK text.
+                    let sel_str = st.selected_text().to_string();
+                    let sel = (!sel_str.is_empty()).then_some(sel_str);
                     (full, sel)
                 })
             }
@@ -909,15 +907,10 @@ impl SqlWorkbenchView {
                                                 order_input.update(cx, |st, cx| {
                                                     st.set_value(formatted, window, cx);
                                                 });
-                                                if let Some(t) =
-                                                    v.tabs.iter_mut().find(|t| t.id == tid)
-                                                    && let SqlTabKind::TableData {
-                                                        suppress_clause_completion,
-                                                        ..
-                                                    } = &mut t.kind
-                                                {
-                                                    *suppress_clause_completion = false;
-                                                }
+                                                v.defer_unsuppress_clause_completion(
+                                                    tid.clone(),
+                                                    cx,
+                                                );
                                             }
                                             v.reload_table_data_tab(tid, window, cx);
                                         });

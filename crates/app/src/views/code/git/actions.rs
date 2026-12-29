@@ -102,10 +102,7 @@ impl CodeWorkbenchView {
         }
         self.git.diff_mode = mode;
         if let Some(ref mut active) = self.git.active_diff {
-            active.h_scroll_px = 0.0;
-            active.h_scrollbar_drag = None;
-            active.selection = None;
-            active.hovered_ctrl_symbol = None;
+            active.reset_mode_interaction_state();
         }
         self.sync_diff_wrap_list_counts(false, cx);
         if let Some(hunk_idx) = self.git.active_diff.as_ref().and_then(|d| d.active_hunk) {
@@ -272,7 +269,30 @@ impl CodeWorkbenchView {
         let Some(active) = self.git.active_diff.as_ref() else {
             return 0;
         };
-        self.diff_sibling_files(active).len()
+        match &active.source {
+            DiffSource::WorkingTree { kind } => {
+                let include_untracked =
+                    self.git.show_unversioned || *kind == GitFileKind::Untracked;
+                self.git
+                    .snapshots
+                    .iter()
+                    .flat_map(|s| s.changes.iter())
+                    .filter(|c| include_untracked || c.primary_kind() != GitFileKind::Untracked)
+                    .count()
+            }
+            DiffSource::Stash { stash_ref } => self
+                .git
+                .stash_files_cache
+                .get(&(active.repo_root.clone(), stash_ref.clone()))
+                .map_or(0, Vec::len),
+            DiffSource::Commit { hash, .. } => {
+                if self.git.selected_commit_hash.as_deref() == Some(hash.as_str()) {
+                    self.git.selected_commit_files.len()
+                } else {
+                    0
+                }
+            }
+        }
     }
 
     fn diff_sibling_files(&self, active: &ActiveDiffView) -> Vec<DiffFileEntry> {
@@ -513,15 +533,8 @@ impl CodeWorkbenchView {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match res {
                 Ok(Ok(reloaded)) => {
-                    if let Some(loaded) = reloaded
-                        && let Some(buf) = this.buffers.get_mut(&full_path)
-                    {
-                        buf.saved_text = loaded.text.clone();
-                        buf.mtime_ms = loaded.mtime_ms;
-                        buf.dirty = false;
-                        buf.editor.update(cx, |st, cx| {
-                            st.set_value(loaded.text, window, cx);
-                        });
+                    if let Some(loaded) = reloaded {
+                        this.apply_reloaded_buffer(&full_path, loaded, true, window, cx);
                     }
                     this.set_transient_notice("已撤销该处差异块".to_owned(), 2, cx);
                     this.refresh_git(cx);
@@ -1211,14 +1224,7 @@ impl CodeWorkbenchView {
                     Ok(Ok(reloaded)) => {
                         // Apply preloaded disk contents to any open editor buffers without UI-thread I/O.
                         for (full_path, loaded) in reloaded {
-                            if let Some(buf) = this.buffers.get_mut(&full_path) {
-                                buf.saved_text = loaded.text.clone();
-                                buf.mtime_ms = loaded.mtime_ms;
-                                buf.dirty = false;
-                                buf.editor.update(cx, |st, cx| {
-                                    st.set_value(loaded.text, window, cx);
-                                });
-                            }
+                            this.apply_reloaded_buffer(&full_path, loaded, true, window, cx);
                         }
                         if let Some(ref active) = this.git.active_diff
                             && active.repo_root == repo_root
