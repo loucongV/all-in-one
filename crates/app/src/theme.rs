@@ -579,6 +579,7 @@ pub fn apply_input_theme(theme: &mut Theme) {
     };
     theme.colors.popover = c(BG_FLOAT);
     theme.colors.popover_foreground = c(TEXT_PRIMARY);
+    theme.tokens.popover = c(BG_FLOAT).into();
     theme.colors.list = c(BG_PANEL);
     theme.colors.list_hover = c(BG_HOVER);
     theme.colors.list_active = c(BG_ACTIVE);

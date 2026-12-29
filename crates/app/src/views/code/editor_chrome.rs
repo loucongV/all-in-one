@@ -357,9 +357,13 @@ pub(super) fn build_code_area_context_menu(
                 }),
         );
 
+    let p_find = path.clone();
+    let p_replace = path.clone();
     let mut menu = append_copy_path_submenu(menu, path, false, view.clone(), window, cx);
 
     if let Some(ed) = editor {
+        let v_find = view.clone();
+        let v_replace = view.clone();
         let v_def = view.clone();
         let v_impl = view.clone();
         let v_usages = view;
@@ -370,6 +374,25 @@ pub(super) fn build_code_area_context_menu(
         let has_selection = !ed.read(cx).selected_range().is_empty();
 
         menu = menu
+            .separator()
+            .item(
+                PopupMenuItem::new("文件内查找 (Ctrl+F)")
+                    .icon(IconName::Search)
+                    .on_click(move |_, w, cx| {
+                        let _ = v_find.update(cx, |this, cx| {
+                            this.open_editor_search_for_path(p_find.clone(), false, w, cx);
+                        });
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("文件内替换 (Ctrl+R)")
+                    .disabled(readonly)
+                    .on_click(move |_, w, cx| {
+                        let _ = v_replace.update(cx, |this, cx| {
+                            this.open_editor_search_for_path(p_replace.clone(), true, w, cx);
+                        });
+                    }),
+            )
             .separator()
             .item(PopupMenuItem::new("跳转到定义 / 调用处 (Ctrl+B)").on_click(
                 move |_, w, cx| {

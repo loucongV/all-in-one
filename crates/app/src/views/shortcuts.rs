@@ -191,6 +191,24 @@ pub const SHORTCUT_CATALOG: &[ShortcutEntry] = &[
     },
     ShortcutEntry {
         category: ShortcutCategory::Code,
+        title: "文件内查找",
+        description: "在当前打开的文件内查找文本，支持大小写敏感与全字匹配，按 Esc 关闭",
+        keys: &["Ctrl+F"],
+    },
+    ShortcutEntry {
+        category: ShortcutCategory::Code,
+        title: "文件内查找与替换",
+        description: "在当前文件内查找并逐个或全部替换（IDEA Ctrl+R / Ctrl+H，Tab 切换输入框，Ctrl+Alt+Enter 全部替换）",
+        keys: &["Ctrl+R", "Ctrl+H"],
+    },
+    ShortcutEntry {
+        category: ShortcutCategory::Code,
+        title: "下一个 / 上一个匹配项",
+        description: "在文件内查找结果之间前后跳转",
+        keys: &["F3", "Shift+F3"],
+    },
+    ShortcutEntry {
+        category: ShortcutCategory::Code,
         title: "跳转到定义 / 调用处",
         description: "在调用处跳转到定义；在方法或类声明处直接查找所有调用处与用法（IDEA 默认）",
         keys: &["Ctrl+B", "Ctrl+左键"],

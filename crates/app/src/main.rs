@@ -45,8 +45,35 @@ fn main() -> anyhow::Result<()> {
         .with_assets(gpui_kit_assets::AllAssets);
     app.run(move |cx| {
         gpui_component::init(cx);
+        gpui_component::set_locale("zh-CN");
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+        cx.bind_keys([
+            KeyBinding::new("cmd-q", Quit, None),
+            #[cfg(target_os = "macos")]
+            KeyBinding::new(
+                "cmd-alt-enter",
+                gpui_component::input::ReplaceAll,
+                Some("SearchPanel"),
+            ),
+            #[cfg(not(target_os = "macos"))]
+            KeyBinding::new(
+                "ctrl-alt-enter",
+                gpui_component::input::ReplaceAll,
+                Some("SearchPanel"),
+            ),
+            #[cfg(not(target_os = "macos"))]
+            KeyBinding::new(
+                "alt-p",
+                gpui_component::input::ReplaceNext,
+                Some("SearchPanel"),
+            ),
+            #[cfg(not(target_os = "macos"))]
+            KeyBinding::new(
+                "alt-a",
+                gpui_component::input::ReplaceAll,
+                Some("SearchPanel"),
+            ),
+        ]);
         cx.bind_keys(views::terminal::tab_bindings());
         cx.set_menus(vec![
             Menu::new("All-in-One").items([MenuItem::action("Quit All-in-One", Quit)]),

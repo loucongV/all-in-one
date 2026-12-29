@@ -1511,11 +1511,13 @@ impl CodeWorkbenchView {
                             .as_ref()
                             .is_some_and(|(p, _)| p == &path);
                         let editor_state = buf.editor.read(cx);
-                        let selection_pill_pos = if !self.editor_dragging_selection {
-                            selection_toolbar_position(editor_state)
-                        } else {
-                            None
-                        };
+                        let selection_pill_pos =
+                            if !self.editor_dragging_selection && !editor_state.search_session().open
+                            {
+                                selection_toolbar_position(editor_state)
+                            } else {
+                                None
+                            };
                         let sel_chip_label = selection_pill_pos
                             .and_then(|_| selection_chip_label_fast(editor_state, &path));
                         let make_editor = |cx: &mut Context<Self>| {
