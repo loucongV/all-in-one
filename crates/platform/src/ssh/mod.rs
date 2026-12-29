@@ -183,7 +183,7 @@ impl Host {
         ]);
         // Static, local marker after authentication. Never alter a remote login shell or startup files.
         args.push(if cfg!(windows) && !self.env.is_wsl() {
-            r#"-oLocalCommand=powershell.exe -NoProfile -NonInteractive -Command "[Console]::Write([string][char]27+']777;AIO-SSH'+[char]7)""#.into()
+            r#"-oLocalCommand=powershell.exe -NoProfile -NonInteractive -InputFormat None -Command "[Console]::Write([string][char]27+']777;AIO-SSH'+[char]7)""#.into()
         } else {
             r"-oLocalCommand=printf '\033]777;AIO-SSH\007'".into()
         });

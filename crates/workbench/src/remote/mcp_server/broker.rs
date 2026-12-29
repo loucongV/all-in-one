@@ -1147,7 +1147,14 @@ async fn execute_with_secrets(
     let (program, prog_args): (&str, Vec<&str>) = match ps_wrapped_command.as_deref() {
         Some(ps_cmd) => (
             "powershell.exe",
-            vec!["-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+            vec![
+                "-NoProfile",
+                "-NonInteractive",
+                "-InputFormat",
+                "None",
+                "-Command",
+                ps_cmd,
+            ],
         ),
         None => ("sh", vec!["-c", &command]),
     };

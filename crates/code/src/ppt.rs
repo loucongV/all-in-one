@@ -823,9 +823,12 @@ try {
     let mut cmd = Command::new("powershell.exe");
     configure_hidden_command(&mut cmd);
     let output = cmd
+        .stdin(std::process::Stdio::null())
         .args([
             "-NoProfile",
             "-NonInteractive",
+            "-InputFormat",
+            "None",
             "-ExecutionPolicy",
             "Bypass",
             "-File",

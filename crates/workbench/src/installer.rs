@@ -93,6 +93,9 @@ pub fn install_spec_for_platform(kind: AgentKind, is_windows_local: bool) -> Age
                 program: "powershell.exe".to_owned(),
                 args: vec![
                     "-NoProfile".to_owned(),
+                    "-NonInteractive".to_owned(),
+                    "-InputFormat".to_owned(),
+                    "None".to_owned(),
                     "-ExecutionPolicy".to_owned(),
                     "Bypass".to_owned(),
                     "-Command".to_owned(),
@@ -125,6 +128,9 @@ pub fn install_spec_for_platform(kind: AgentKind, is_windows_local: bool) -> Age
                 program: "powershell.exe".to_owned(),
                 args: vec![
                     "-NoProfile".to_owned(),
+                    "-NonInteractive".to_owned(),
+                    "-InputFormat".to_owned(),
+                    "None".to_owned(),
                     "-ExecutionPolicy".to_owned(),
                     "Bypass".to_owned(),
                     "-Command".to_owned(),
@@ -626,6 +632,7 @@ mod tests {
     fn install_specs_match_official_commands_per_platform() {
         let agy_win = install_spec_for_platform(AgentKind::Agy, true);
         assert_eq!(agy_win.program, "powershell.exe");
+        assert!(agy_win.args.windows(2).any(|w| w == ["-InputFormat", "None"]));
         assert!(agy_win.display_command.contains("antigravity.google/cli/install.ps1"));
         assert!(agy_win.args.iter().any(|a| a.contains("$ErrorActionPreference = 'Stop'")));
         assert_eq!(agy_win.login_command, "agy login");
@@ -637,6 +644,7 @@ mod tests {
 
         let codex_win = install_spec_for_platform(AgentKind::Codex, true);
         assert_eq!(codex_win.program, "powershell.exe");
+        assert!(codex_win.args.windows(2).any(|w| w == ["-InputFormat", "None"]));
         assert!(codex_win.display_command.contains("chatgpt.com/codex/install.ps1"));
         assert!(codex_win.args.iter().any(|a| a.contains("$ErrorActionPreference = 'Stop'")));
         assert_eq!(codex_win.login_command, "codex login");

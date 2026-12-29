@@ -260,7 +260,14 @@ impl ExecutionEnv {
             if let Ok(ps_out) = self
                 .exec(
                     "powershell.exe",
-                    &["-NoProfile", "-NonInteractive", "-Command", &ps_script],
+                    &[
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-InputFormat",
+                        "None",
+                        "-Command",
+                        &ps_script,
+                    ],
                     None,
                 )
                 .await
