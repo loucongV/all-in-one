@@ -1,18 +1,23 @@
-//! SQL syntax highlighter (`InputHighlighter`) and schema-aware completion provider
-//! (`CompletionProvider`) for AIO's SQL Workbench editors using the Islands Dark theme.
+//! SQL syntax highlighter (`InputHighlighter`), OpenIDEA-style schema/alias/FK-aware
+//! completion provider (`CompletionProvider`), quick hover documentation (`HoverProvider`),
+//! and live SQL diagnostics for AIO's SQL Workbench editors.
 
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
-use aio_db::ide_db::CompletionModel;
+use aio_db::ide_db::{CompletionModel, DbDriver};
+use aio_db::{
+    SqlCandidateKind, SqlDiagnosticSeverity, diagnose_sql, sql_completions, sql_hover_at,
+};
 use anyhow::Result;
-use gpui::{App, Context, HighlightStyle, SharedString, Task, Window};
+use gpui::{App, Context, Entity, HighlightStyle, SharedString, Task, Window};
 use gpui_base::input::{
-    CompletionProvider, EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter,
+    CompletionProvider, Diagnostic, DiagnosticSeverity, EditorState, FoldRange,
+    HighlightStyleResolver, HoverProvider, InputEdit, InputHighlighter, Position,
 };
 use lsp_types::{
-    CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, Documentation,
-    MarkupContent, MarkupKind,
+    CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit,
+    Documentation, Hover, HoverContents, MarkupContent, MarkupKind, TextEdit,
 };
 use ropey::Rope;
 
@@ -256,17 +261,54 @@ impl InputHighlighter for SqlInputHighlighter {
     }
 }
 
-/// Shared schema completion cache updated asynchronously when a data source connects.
-pub type SharedSqlCompletion = Arc<Mutex<Option<Arc<CompletionModel>>>>;
+/// Live SQL intelligence context shared between a console's editor providers and `SqlWorkbenchView`.
+#[derive(Clone)]
+pub struct SqlCompletionState {
+    pub driver: DbDriver,
+    pub model: Option<Arc<CompletionModel>>,
+}
 
-/// Schema-aware SQL completion provider backed by `ide-db`'s `CompletionModel`.
+impl Default for SqlCompletionState {
+    fn default() -> Self {
+        Self {
+            driver: DbDriver::Mysql,
+            model: None,
+        }
+    }
+}
+
+pub type SharedSqlCompletion = Arc<Mutex<SqlCompletionState>>;
+
+/// Converts a UTF-8 byte offset in `text` to a 0-based LSP UTF-16 `(line, character)` position.
+fn byte_offset_to_lsp_position(text: &str, byte_offset: usize) -> lsp_types::Position {
+    let clamped = text.floor_char_boundary(byte_offset.min(text.len()));
+    let prefix = &text[..clamped];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() as u32;
+    let line_start = prefix.rfind('\n').map_or(0, |i| i + 1);
+    let character = prefix[line_start..].encode_utf16().count() as u32;
+    lsp_types::Position::new(line, character)
+}
+
+fn byte_range_to_lsp_range(text: &str, range: &Range<usize>) -> lsp_types::Range {
+    lsp_types::Range {
+        start: byte_offset_to_lsp_position(text, range.start),
+        end: byte_offset_to_lsp_position(text, range.end),
+    }
+}
+
+fn byte_offset_to_editor_position(text: &str, byte_offset: usize) -> Position {
+    let pos = byte_offset_to_lsp_position(text, byte_offset);
+    Position::new(pos.line, pos.character)
+}
+
+/// OpenIDEA-style SQL completion provider backed by `aio_db::sql_completions`.
 pub struct SqlCompletionProvider {
-    model: SharedSqlCompletion,
+    state: SharedSqlCompletion,
 }
 
 impl SqlCompletionProvider {
-    pub fn new(model: SharedSqlCompletion) -> Self {
-        Self { model }
+    pub fn new(state: SharedSqlCompletion) -> Self {
+        Self { state }
     }
 }
 
@@ -279,12 +321,48 @@ impl CompletionProvider for SqlCompletionProvider {
         _window: &mut Window,
         _cx: &mut App,
     ) -> Task<Result<CompletionResponse>> {
-        let model = self.model.lock().expect("sql completion lock").clone();
+        let snap = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let full = text.to_string();
-        let clamped = offset.min(full.len());
-        let prefix_slice = &full[..full.floor_char_boundary(clamped)];
+        let res = sql_completions(&full, offset, snap.driver, snap.model.as_deref());
+        let edit_range = byte_range_to_lsp_range(&full, &res.replace_range);
 
-        let items = build_sql_completions(prefix_slice, model.as_deref());
+        let items: Vec<CompletionItem> = res
+            .items
+            .into_iter()
+            .enumerate()
+            .map(|(idx, cand)| CompletionItem {
+                label: cand.label,
+                kind: Some(match cand.kind {
+                    SqlCandidateKind::Table => CompletionItemKind::CLASS,
+                    SqlCandidateKind::View => CompletionItemKind::INTERFACE,
+                    SqlCandidateKind::Column => CompletionItemKind::FIELD,
+                    SqlCandidateKind::Columns => CompletionItemKind::SNIPPET,
+                    SqlCandidateKind::Keyword => CompletionItemKind::KEYWORD,
+                    SqlCandidateKind::Function => CompletionItemKind::FUNCTION,
+                    SqlCandidateKind::Schema => CompletionItemKind::MODULE,
+                    SqlCandidateKind::Alias => CompletionItemKind::VARIABLE,
+                    SqlCandidateKind::Join => CompletionItemKind::OPERATOR,
+                }),
+                detail: cand.detail,
+                documentation: cand.doc_markdown.map(|md| {
+                    Documentation::MarkupContent(MarkupContent {
+                        kind: MarkupKind::Markdown,
+                        value: md,
+                    })
+                }),
+                sort_text: Some(format!("{idx:04}")),
+                text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                    range: edit_range,
+                    new_text: cand.insert_text,
+                })),
+                ..Default::default()
+            })
+            .collect();
+
         Task::ready(Ok(CompletionResponse::Array(items)))
     }
 
@@ -293,140 +371,82 @@ impl CompletionProvider for SqlCompletionProvider {
             || new_text
                 .chars()
                 .last()
-                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+                .is_some_and(|c| c.is_alphanumeric() || c == '_')
     }
 }
 
-fn build_sql_completions(prefix_text: &str, model: Option<&CompletionModel>) -> Vec<CompletionItem> {
-    // Detect `<qualifier>.<partial>` vs plain `<partial>`.
-    let mut word_start = prefix_text.len();
-    for (idx, ch) in prefix_text.char_indices().rev() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
-            word_start = idx;
-        } else {
-            break;
-        }
-    }
-    let partial = &prefix_text[word_start..];
-    let partial_lower = partial.to_ascii_lowercase();
-
-    let qualifier = if word_start > 0 && prefix_text.as_bytes()[word_start - 1] == b'.' {
-        let before_dot = &prefix_text[..word_start - 1];
-        let mut q_start = before_dot.len();
-        for (idx, ch) in before_dot.char_indices().rev() {
-            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '`' || ch == '"' {
-                q_start = idx;
-            } else {
-                break;
-            }
-        }
-        Some(before_dot[q_start..].trim_matches(['`', '"']))
-    } else {
-        None
-    };
-
-    let mut items = Vec::new();
-
-    if let Some(model) = model {
-        if let Some(qual) = qualifier {
-            let qual_lower = qual.to_ascii_lowercase();
-            // Match either schema.table or table.column.
-            for t in &model.tables {
-                if t.schema.to_ascii_lowercase() == qual_lower
-                    && (partial_lower.is_empty()
-                        || t.name.to_ascii_lowercase().contains(&partial_lower))
-                {
-                    items.push(CompletionItem {
-                        label: t.name.clone(),
-                        kind: Some(CompletionItemKind::CLASS),
-                        detail: Some(format!("{} · {} 列", t.schema, t.columns.len())),
-                        ..Default::default()
-                    });
-                }
-                if t.name.to_ascii_lowercase() == qual_lower {
-                    for col in &t.columns {
-                        if partial_lower.is_empty()
-                            || col.name.to_ascii_lowercase().contains(&partial_lower)
-                        {
-                            items.push(column_completion_item(&t.name, col));
-                        }
-                    }
-                }
-            }
-            if !items.is_empty() {
-                return items;
-            }
-        }
-
-        // Unqualified: tables first, then columns matching the typed prefix.
-        for t in &model.tables {
-            if partial_lower.is_empty() || t.name.to_ascii_lowercase().contains(&partial_lower) {
-                items.push(CompletionItem {
-                    label: t.name.clone(),
-                    kind: Some(CompletionItemKind::CLASS),
-                    detail: Some(format!("{} ({} 列)", t.schema, t.columns.len())),
-                    ..Default::default()
-                });
-            }
-        }
-        if !partial_lower.is_empty() {
-            for t in &model.tables {
-                for col in &t.columns {
-                    if col.name.to_ascii_lowercase().contains(&partial_lower) {
-                        items.push(column_completion_item(&t.name, col));
-                    }
-                }
-            }
-        }
-    }
-
-    // SQL keywords & functions.
-    if !partial_lower.is_empty() {
-        for &kw in SQL_KEYWORDS {
-            if kw.to_ascii_lowercase().starts_with(&partial_lower) {
-                items.push(CompletionItem {
-                    label: kw.to_owned(),
-                    kind: Some(CompletionItemKind::KEYWORD),
-                    detail: Some("SQL 关键字".to_owned()),
-                    ..Default::default()
-                });
-            }
-        }
-        for &func in SQL_FUNCTIONS {
-            if func.to_ascii_lowercase().starts_with(&partial_lower) {
-                items.push(CompletionItem {
-                    label: format!("{func}()"),
-                    insert_text: Some(format!("{func}(")),
-                    kind: Some(CompletionItemKind::FUNCTION),
-                    detail: Some("SQL 函数".to_owned()),
-                    ..Default::default()
-                });
-            }
-        }
-    }
-
-    items.truncate(80);
-    items
+/// Quick hover documentation provider showing table columns and column types/comments.
+pub struct SqlHoverProvider {
+    state: SharedSqlCompletion,
 }
 
-fn column_completion_item(
-    table_name: &str,
-    col: &aio_db::ide_db::CompletionColumn,
-) -> CompletionItem {
-    let pk = if col.primary_key { " PK" } else { "" };
-    let null = if col.nullable { "" } else { " NOT NULL" };
-    CompletionItem {
-        label: col.name.clone(),
-        kind: Some(CompletionItemKind::FIELD),
-        detail: Some(format!("{table_name} · {}{pk}{null}", col.data_type)),
-        documentation: col.comment.as_ref().map(|c| {
-            Documentation::MarkupContent(MarkupContent {
-                kind: MarkupKind::PlainText,
-                value: c.clone(),
+impl SqlHoverProvider {
+    pub fn new(state: SharedSqlCompletion) -> Self {
+        Self { state }
+    }
+}
+
+impl HoverProvider for SqlHoverProvider {
+    fn hover(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Task<Result<Option<Hover>>> {
+        let snap = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let full = text.to_string();
+        let hover = sql_hover_at(&full, offset, snap.driver, snap.model.as_deref()).map(|info| {
+            Hover {
+                contents: HoverContents::Markup(MarkupContent {
+                    kind: MarkupKind::Markdown,
+                    value: info.markdown,
+                }),
+                range: Some(byte_range_to_lsp_range(&full, &info.range)),
+            }
+        });
+        Task::ready(Ok(hover))
+    }
+}
+
+/// Recomputes lexical SQL syntax diagnostics & unresolved symbol warnings onto `editor`.
+pub fn apply_sql_diagnostics(
+    editor: &Entity<EditorState>,
+    completion: &SharedSqlCompletion,
+    cx: &mut App,
+) {
+    let snap = completion
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    editor.update(cx, |st, cx| {
+        let full = st.value().to_string();
+        let found = diagnose_sql(&full, snap.driver, snap.model.as_deref());
+        let rope = Rope::from(full.as_str());
+        let entries: Vec<Diagnostic> = found
+            .into_iter()
+            .map(|d| {
+                let start = byte_offset_to_editor_position(&full, d.range.start);
+                let end = byte_offset_to_editor_position(&full, d.range.end.max(d.range.start + 1).min(full.len()));
+                let severity = match d.severity {
+                    SqlDiagnosticSeverity::Error => DiagnosticSeverity::Error,
+                    SqlDiagnosticSeverity::Warning => DiagnosticSeverity::Warning,
+                };
+                Diagnostic::new(start..end, d.message)
+                    .with_severity(severity)
+                    .with_source("sql")
             })
-        }),
-        ..Default::default()
-    }
+            .collect();
+        if let Some(diags) = st.diagnostics_mut() {
+            diags.reset(&rope);
+            diags.extend(entries);
+        }
+        cx.notify();
+    });
 }
 
 #[cfg(test)]
@@ -443,5 +463,14 @@ mod tests {
         assert!(spans.iter().any(|(r, k)| &sql[r.clone()] == "`name`" && *k == SqlTokenKind::IdentifierQuoted));
         assert!(spans.iter().any(|(r, k)| &sql[r.clone()] == "18" && *k == SqlTokenKind::Number));
         assert!(spans.iter().any(|(r, k)| &sql[r.clone()] == "'ok'" && *k == SqlTokenKind::String));
+    }
+
+    #[test]
+    fn converts_multibyte_utf8_offsets_to_utf16_lsp_positions() {
+        let sql = "-- 注释\nSELECT u.id FROM users u";
+        let offset = sql.find("id").unwrap();
+        let pos = byte_offset_to_lsp_position(sql, offset);
+        assert_eq!(pos.line, 1);
+        assert_eq!(pos.character, "SELECT u.".len() as u32);
     }
 }

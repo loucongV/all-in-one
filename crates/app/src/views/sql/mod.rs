@@ -18,26 +18,31 @@ use std::sync::{Arc, Mutex};
 
 use aio_db::ide_core::CancellationToken;
 use aio_db::ide_db::{
-    DataSource, Databases, HistoryEntry, QueryResult, TableDetails, TableInfo,
+    CompletionModel, DataSource, Databases, DbDriver, HistoryEntry, QueryResult, SortKey,
+    TableDetails, TableInfo,
 };
 use aio_db::{
     ConnectionType, DatabaseVisibility, DbKernel, DbPreset, RedisDeployMode, RedisSource,
-    ResultPaneDock, SavedConsoleTab, SqlRisk, SqlWorkbenchStoreState, is_system_database,
-    map_aio_host_to_ssh, resolve_visible_databases,
+    ResultPaneDock, SavedConsoleTab, SqlRisk, SqlWorkbenchStoreState, TableClauseKind,
+    is_system_database, map_aio_host_to_ssh, resolve_visible_databases,
 };
 use aio_platform::Database;
 use aio_platform::ssh::Host as SshHost;
 use aio_workbench::WorkbenchService;
 use gpui::{
-    App, AppContext as _, Context, Entity, Pixels, Point, ScrollHandle, Subscription, Window,
+    App, AppContext as _, Context, Entity, Focusable as _, Pixels, Point, ScrollHandle,
+    Subscription, Window,
 };
-use gpui_base::input::{EditorState, InputHighlighter, InputHighlighterFactory};
+use gpui_base::input::{EditorState, InputHighlighter, InputHighlighterFactory, Position};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::table::TableState;
 use uuid::Uuid;
 
 use self::grid::SqlResultTableDelegate;
-use self::highlight::{SharedSqlCompletion, SqlCompletionProvider, SqlInputHighlighter};
+use self::highlight::{
+    SharedSqlCompletion, SqlCompletionProvider, SqlCompletionState, SqlHoverProvider,
+    SqlInputHighlighter, apply_sql_diagnostics,
+};
 
 /// DataGrip-style active data extractor used by `Ctrl+C` on selected result rows and
 /// by one-click full-result copy.
@@ -218,6 +223,13 @@ pub enum SqlOverlay {
     },
 }
 
+/// Active inline completion popup attached to a Table Data `WHERE` or `ORDER BY` bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableClauseCompletionPopup {
+    pub kind: TableClauseKind,
+    pub selected_idx: usize,
+}
+
 pub enum SqlTabKind {
     Console {
         editor: Entity<EditorState>,
@@ -227,6 +239,7 @@ pub enum SqlTabKind {
         last_message: Option<String>,
         last_error: Option<String>,
         bottom_tab: BottomPaneTab,
+        _editor_sub: Subscription,
     },
     TableData {
         source_id: String,
@@ -234,7 +247,10 @@ pub enum SqlTabKind {
         schema: String,
         table_name: String,
         filter_input: Entity<InputState>,
-        sort: Option<(String, bool)>,
+        order_input: Entity<InputState>,
+        sort: Vec<SortKey>,
+        clause_completion: Option<TableClauseCompletionPopup>,
+        suppress_clause_completion: bool,
         offset: u64,
         limit: u64,
         table: Entity<TableState<SqlResultTableDelegate>>,
@@ -327,6 +343,8 @@ pub struct SqlWorkbenchView {
     pub(super) schemas_by_db: HashMap<(String, String), Vec<String>>,
     pub(super) tables_by_schema: HashMap<(String, String, String), Vec<TableInfo>>,
     pub(super) details_by_table: HashMap<(String, String, String, String), TableDetails>,
+    pub(super) completion_cache: HashMap<(String, Option<String>), Arc<CompletionModel>>,
+    pub(super) completion_loading: HashSet<(String, Option<String>)>,
     pub(super) loading_nodes: HashSet<String>,
     pub(super) source_errors: HashMap<String, String>,
 
@@ -434,6 +452,8 @@ impl SqlWorkbenchView {
             schemas_by_db: HashMap::new(),
             tables_by_schema: HashMap::new(),
             details_by_table: HashMap::new(),
+            completion_cache: HashMap::new(),
+            completion_loading: HashSet::new(),
             loading_nodes: HashSet::new(),
             source_errors: HashMap::new(),
             tree_scroll: ScrollHandle::new(),
@@ -481,6 +501,20 @@ impl SqlWorkbenchView {
             view.active_tab_id = Some(active);
         } else {
             view.active_tab_id = view.tabs.first().map(|t| t.id.clone());
+        }
+
+        // Hydrate SQL completion & diagnostics for the restored active console tab immediately
+        // instead of waiting for the user to re-pick the datasource/database dropdown.
+        if let Some(active_id) = view.active_tab_id.clone()
+            && let Some((sid, db)) = view.tabs.iter().find_map(|t| {
+                if t.id == active_id && matches!(t.kind, SqlTabKind::Console { .. }) {
+                    t.source_id.clone().map(|s| (s, t.database.clone()))
+                } else {
+                    None
+                }
+            })
+        {
+            view.load_completion_for_tab(active_id, sid, db, window, cx);
         }
 
         view
@@ -687,6 +721,10 @@ impl SqlWorkbenchView {
             .retain(|(sid, _, _, _)| sid != &source_id);
         self.details_by_table
             .retain(|(sid, _, _, _), _| sid != &source_id);
+        self.completion_cache
+            .retain(|(sid, _), _| sid != &source_id);
+        self.completion_loading
+            .retain(|(sid, _)| sid != &source_id);
         self.source_errors.remove(&source_id);
         self.set_transient_notice("已断开数据源连接", 2, cx);
         cx.notify();
@@ -1056,8 +1094,20 @@ impl SqlWorkbenchView {
             database,
             initial_sql,
         } = spec;
-        let completion: SharedSqlCompletion = Arc::new(Mutex::new(None));
+        let driver = source_id
+            .as_deref()
+            .and_then(|sid| self.source_by_id(sid))
+            .map(|s| s.driver)
+            .unwrap_or(DbDriver::Mysql);
+        let cached_model = source_id
+            .as_deref()
+            .and_then(|sid| self.cached_completion_model(sid, database.as_deref()));
+        let completion: SharedSqlCompletion = Arc::new(Mutex::new(SqlCompletionState {
+            driver,
+            model: cached_model,
+        }));
         let completion_provider = Rc::new(SqlCompletionProvider::new(Arc::clone(&completion)));
+        let hover_provider = Rc::new(SqlHoverProvider::new(Arc::clone(&completion)));
         let factory: InputHighlighterFactory =
             Rc::new(|_| Some(Box::new(SqlInputHighlighter::new()) as Box<dyn InputHighlighter>));
         let editor = cx.new(|cx| {
@@ -1070,8 +1120,23 @@ impl SqlWorkbenchView {
             st.set_highlighter_factory(factory, cx);
             st.set_highlighter("sql", cx);
             st.lsp_mut().completion_provider = Some(completion_provider);
+            st.lsp_mut().hover_provider = Some(hover_provider);
+            st.lsp_mut()
+                .set_completion_highlighter(Rc::new(gpui_base::input::highlight_contains));
             st
         });
+        let comp_for_diag = Arc::clone(&completion);
+        let editor_for_diag = editor.clone();
+        let editor_sub = cx.subscribe_in(
+            &editor,
+            window,
+            move |_this, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    apply_sql_diagnostics(&editor_for_diag, &comp_for_diag, cx);
+                }
+            },
+        );
+        apply_sql_diagnostics(&editor, &completion, cx);
 
         self.tabs.push(SqlTab {
             id,
@@ -1089,6 +1154,7 @@ impl SqlWorkbenchView {
                 last_message: None,
                 last_error: None,
                 bottom_tab: BottomPaneTab::Result(0),
+                _editor_sub: editor_sub,
             },
         });
     }
@@ -1192,8 +1258,26 @@ impl SqlWorkbenchView {
         }
     }
 
-    pub fn select_tab(&mut self, tab_id: String, cx: &mut Context<Self>) {
-        self.active_tab_id = Some(tab_id);
+    pub fn select_tab(&mut self, tab_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.active_tab_id = Some(tab_id.clone());
+        // Lazily hydrate completion metadata when switching onto a console tab that has not
+        // loaded its schema catalog yet (e.g. non-active restored tabs).
+        if let Some((sid, db)) = self.tabs.iter().find_map(|t| {
+            if t.id == tab_id
+                && let SqlTabKind::Console { completion, .. } = &t.kind
+                && completion
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .model
+                    .is_none()
+            {
+                t.source_id.clone().map(|s| (s, t.database.clone()))
+            } else {
+                None
+            }
+        }) {
+            self.load_completion_for_tab(tab_id, sid, db, window, cx);
+        }
         self.persist_state(cx);
         cx.notify();
     }
@@ -1261,6 +1345,87 @@ impl SqlWorkbenchView {
         cx.notify();
     }
 
+    fn cached_completion_model(
+        &self,
+        source_id: &str,
+        database: Option<&str>,
+    ) -> Option<Arc<CompletionModel>> {
+        let db_norm = database
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(ToOwned::to_owned);
+        self.completion_cache
+            .get(&(source_id.to_owned(), db_norm.clone()))
+            .or_else(|| {
+                db_norm
+                    .is_some()
+                    .then(|| self.completion_cache.get(&(source_id.to_owned(), None)))
+                    .flatten()
+            })
+            .cloned()
+    }
+
+    fn apply_completion_model_to_tabs(
+        &self,
+        source_id: &str,
+        database: Option<&str>,
+        driver: DbDriver,
+        model: Arc<CompletionModel>,
+        cx: &mut App,
+    ) {
+        let target_db = database.map(str::trim).filter(|d| !d.is_empty());
+        for tab in &self.tabs {
+            if tab.source_id.as_deref() != Some(source_id) {
+                continue;
+            }
+            let tab_db = tab.database.as_deref().map(str::trim).filter(|d| !d.is_empty());
+            let matches_db = tab_db == target_db || (tab_db.is_none() && target_db.is_some());
+            if matches_db
+                && let SqlTabKind::Console {
+                    editor, completion, ..
+                } = &tab.kind
+            {
+                {
+                    let mut guard = completion.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.driver = driver;
+                    guard.model = Some(Arc::clone(&model));
+                }
+                apply_sql_diagnostics(editor, completion, cx);
+            }
+        }
+    }
+
+    fn refresh_completions_for_source(
+        &mut self,
+        source_id: &str,
+        force_refresh: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if force_refresh {
+            self.completion_cache
+                .retain(|(sid, _), _| sid != source_id);
+            self.completion_loading
+                .retain(|(sid, _)| sid != source_id);
+        }
+        let matching_tabs: Vec<(String, Option<String>)> = self
+            .tabs
+            .iter()
+            .filter_map(|t| {
+                if t.source_id.as_deref() == Some(source_id)
+                    && matches!(t.kind, SqlTabKind::Console { .. })
+                {
+                    Some((t.id.clone(), t.database.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for (tid, db) in matching_tabs {
+            self.load_completion_for_tab(tid, source_id.to_owned(), db, window, cx);
+        }
+    }
+
     fn load_completion_for_tab(
         &mut self,
         tab_id: String,
@@ -1269,11 +1434,13 @@ impl SqlWorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(completion_slot) = self.tabs.iter().find_map(|t| {
+        let Some((editor, completion_slot)) = self.tabs.iter().find_map(|t| {
             if t.id == tab_id
-                && let SqlTabKind::Console { completion, .. } = &t.kind
+                && let SqlTabKind::Console {
+                    editor, completion, ..
+                } = &t.kind
             {
-                Some(Arc::clone(completion))
+                Some((editor.clone(), Arc::clone(completion)))
             } else {
                 None
             }
@@ -1281,23 +1448,74 @@ impl SqlWorkbenchView {
             return;
         };
 
+        let driver = self
+            .source_by_id(&source_id)
+            .map(|s| s.driver)
+            .unwrap_or(DbDriver::Mysql);
+
+        // Prefer explicit tab database, else configured default database, else first visible DB.
+        let effective_db = database
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                self.source_by_id(&source_id)
+                    .map(|s| s.database.trim().to_owned())
+                    .filter(|d| !d.is_empty())
+            })
+            .or_else(|| self.visible_databases_for_source(&source_id).into_iter().next());
+
+        {
+            let mut guard = completion_slot.lock().unwrap_or_else(|e| e.into_inner());
+            guard.driver = driver;
+        }
+
+        let cache_key = (source_id.clone(), effective_db.clone());
+        if let Some(cached) = self.completion_cache.get(&cache_key).cloned() {
+            {
+                let mut guard = completion_slot.lock().unwrap_or_else(|e| e.into_inner());
+                guard.model = Some(cached);
+            }
+            apply_sql_diagnostics(&editor, &completion_slot, cx);
+            return;
+        }
+
+        if !self.completion_loading.insert(cache_key.clone()) {
+            return;
+        }
+
         let kernel = Arc::clone(&self.kernel);
         let runtime = self.runtime.clone();
-        let target = DbKernel::target_id(&source_id, database.as_deref());
+        let target = DbKernel::target_id(&source_id, effective_db.as_deref());
         let ssh_secret = self.resolve_aio_ssh_secret(&source_id);
+        let sid_bg = source_id.clone();
 
-        cx.spawn_in(window, async move |_this, _cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let model = runtime
                 .spawn(async move {
-                    Self::sync_linked_ssh_secret(&kernel, &source_id, ssh_secret).await;
+                    Self::sync_linked_ssh_secret(&kernel, &sid_bg, ssh_secret).await;
                     kernel.manager().completion(&target).await
                 })
                 .await
                 .ok()
                 .and_then(|r| r.ok());
-            if let Some(model) = model {
-                *completion_slot.lock().expect("completion lock") = Some(Arc::new(model));
-            }
+
+            let _ = this.update(cx, |view, cx| {
+                view.completion_loading.remove(&cache_key);
+                if let Some(model) = model {
+                    let arc = Arc::new(model);
+                    view.completion_cache.insert(cache_key, Arc::clone(&arc));
+                    view.apply_completion_model_to_tabs(
+                        &source_id,
+                        effective_db.as_deref(),
+                        driver,
+                        arc,
+                        cx,
+                    );
+                    cx.notify();
+                }
+            });
         })
         .detach();
     }
@@ -1411,7 +1629,7 @@ impl SqlWorkbenchView {
                 })
                 .await;
 
-            let _ = this.update(cx, |view, cx| {
+            let _ = this.update_in(cx, |view, window, cx| {
                 view.loading_nodes.remove(&load_key);
                 match res {
                     Ok(Ok((dbs, initial_schemas, first_tables))) => {
@@ -1434,6 +1652,7 @@ impl SqlWorkbenchView {
                             view.tables_by_schema
                                 .insert((source_id.clone(), db, schema), tables);
                         }
+                        view.refresh_completions_for_source(&source_id, force_refresh, window, cx);
                     }
                     Ok(Err(err)) => {
                         view.source_errors.insert(source_id.clone(), err.message.clone());
@@ -1716,6 +1935,27 @@ impl SqlWorkbenchView {
             }
         }
 
+        // Table Data WHERE / ORDER BY inline completion popup keyboard navigation & Ctrl+Space trigger.
+        if let Some(tab_id) = self.active_tab_id.clone()
+            && let Some(outcome) =
+                self.handle_table_clause_key_down(&tab_id, key, ctrl, alt, shift, window, cx)
+        {
+            return outcome;
+        }
+
+        // Ctrl+Space or Alt+/: Trigger SQL completion manually in the active console editor
+        if ((ctrl && !alt && !shift && key == "space")
+            || (!ctrl && alt && !shift && key == "/"))
+            && let Some(editor) = self.active_tab().and_then(|t| match &t.kind {
+                SqlTabKind::Console { editor, .. } => Some(editor.clone()),
+                _ => None,
+            })
+            && editor.read(cx).focus_handle(cx).is_focused(window)
+        {
+            editor.update(cx, |st, cx| st.show_completions(window, cx));
+            return SqlKeyOutcome::Handled;
+        }
+
         // Ctrl+Enter / Ctrl+Shift+Enter: Run selected SQL or all statements
         if ctrl && !alt && key == "enter" {
             self.run_active_console(window, cx);
@@ -1750,6 +1990,215 @@ impl SqlWorkbenchView {
         }
 
         SqlKeyOutcome::Ignored
+    }
+
+    pub(super) fn table_clause_completion_for_tab(
+        &self,
+        tab_id: &str,
+        cx: &App,
+    ) -> Option<(TableClauseKind, usize, aio_db::TableClauseCompletion)> {
+        let tab = self.tabs.iter().find(|t| t.id == tab_id)?;
+        let SqlTabKind::TableData {
+            source_id,
+            filter_input,
+            order_input,
+            clause_completion,
+            details,
+            ..
+        } = &tab.kind
+        else {
+            return None;
+        };
+        let popup = clause_completion.as_ref()?;
+        let cols = details.as_deref().map(|d| d.columns.as_slice()).unwrap_or(&[]);
+        if cols.is_empty() && popup.kind == TableClauseKind::OrderBy {
+            return None;
+        }
+        let input = match popup.kind {
+            TableClauseKind::Where => filter_input,
+            TableClauseKind::OrderBy => order_input,
+        };
+        let state = input.read(cx);
+        let text = state.value().to_string();
+        let caret = state.cursor();
+        let driver = self
+            .source_by_id(source_id)
+            .map(|s| s.driver)
+            .unwrap_or(DbDriver::Mysql);
+        let comp = aio_db::complete_table_clause(popup.kind, &text, caret, cols, driver);
+        if comp.items.is_empty() {
+            return None;
+        }
+        let selected = popup.selected_idx.min(comp.items.len() - 1);
+        Some((popup.kind, selected, comp))
+    }
+
+    pub(super) fn accept_table_clause_completion(
+        &mut self,
+        tab_id: &str,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((kind, _, comp)) = self.table_clause_completion_for_tab(tab_id, cx) else {
+            return;
+        };
+        let Some(item) = comp.items.get(index) else {
+            return;
+        };
+        let insert = item.insert_text.clone();
+        let replace_range = comp.replace_range;
+
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
+            return;
+        };
+        let SqlTabKind::TableData {
+            filter_input,
+            order_input,
+            clause_completion,
+            suppress_clause_completion,
+            ..
+        } = &mut tab.kind
+        else {
+            return;
+        };
+
+        let input = match kind {
+            TableClauseKind::Where => filter_input.clone(),
+            TableClauseKind::OrderBy => order_input.clone(),
+        };
+        let cur = input.read(cx).value().to_string();
+        let start = cur.floor_char_boundary(replace_range.start.min(cur.len()));
+        let end = cur.floor_char_boundary(replace_range.end.min(cur.len()));
+        let mut next = String::with_capacity(cur.len() + insert.len() + 2);
+        next.push_str(&cur[..start]);
+        next.push_str(&insert);
+        // Append a trailing space after inserting a column in ORDER BY so typing ASC/DESC is 1 keystroke.
+        let needs_space = kind == TableClauseKind::OrderBy
+            && item.is_column
+            && !cur[end..].starts_with(|c: char| c.is_whitespace() || c == ',');
+        if needs_space {
+            next.push(' ');
+        }
+        let new_caret_byte = next.len();
+        next.push_str(&cur[end..]);
+        let new_caret_utf16 = next[..new_caret_byte].encode_utf16().count() as u32;
+
+        *suppress_clause_completion = true;
+        *clause_completion = None;
+        input.update(cx, |st, cx| {
+            st.set_value(next, window, cx);
+            st.set_cursor_position(Position::new(0, new_caret_utf16), window, cx);
+            st.focus(window, cx);
+        });
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id)
+            && let SqlTabKind::TableData {
+                suppress_clause_completion,
+                ..
+            } = &mut tab.kind
+        {
+            *suppress_clause_completion = false;
+        }
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_table_clause_key_down(
+        &mut self,
+        tab_id: &str,
+        key: &str,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<SqlKeyOutcome> {
+        let focused_kind = self.tabs.iter().find_map(|t| {
+            if t.id != tab_id {
+                return None;
+            }
+            if let SqlTabKind::TableData {
+                filter_input,
+                order_input,
+                ..
+            } = &t.kind
+            {
+                if filter_input.read(cx).focus_handle(cx).is_focused(window) {
+                    Some(TableClauseKind::Where)
+                } else if order_input.read(cx).focus_handle(cx).is_focused(window) {
+                    Some(TableClauseKind::OrderBy)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        })?;
+
+        // Ctrl+Space or Alt+/: manually open clause completion
+        if (ctrl && !alt && !shift && key == "space") || (!ctrl && alt && !shift && key == "/") {
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id)
+                && let SqlTabKind::TableData {
+                    clause_completion, ..
+                } = &mut tab.kind
+            {
+                *clause_completion = Some(TableClauseCompletionPopup {
+                    kind: focused_kind,
+                    selected_idx: 0,
+                });
+                cx.notify();
+            }
+            return Some(SqlKeyOutcome::Handled);
+        }
+
+        let (_, selected, comp) = self.table_clause_completion_for_tab(tab_id, cx)?;
+        let len = comp.items.len();
+
+        if !ctrl && !alt && !shift {
+            match key {
+                "down" => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id)
+                        && let SqlTabKind::TableData {
+                            clause_completion: Some(popup),
+                            ..
+                        } = &mut tab.kind
+                    {
+                        popup.selected_idx = (selected + 1) % len;
+                        cx.notify();
+                    }
+                    return Some(SqlKeyOutcome::Handled);
+                }
+                "up" => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id)
+                        && let SqlTabKind::TableData {
+                            clause_completion: Some(popup),
+                            ..
+                        } = &mut tab.kind
+                    {
+                        popup.selected_idx = (selected + len - 1) % len;
+                        cx.notify();
+                    }
+                    return Some(SqlKeyOutcome::Handled);
+                }
+                "tab" | "enter" => {
+                    self.accept_table_clause_completion(tab_id, selected, window, cx);
+                    return Some(SqlKeyOutcome::Handled);
+                }
+                "escape" => {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id)
+                        && let SqlTabKind::TableData {
+                            clause_completion, ..
+                        } = &mut tab.kind
+                    {
+                        *clause_completion = None;
+                        cx.notify();
+                    }
+                    return Some(SqlKeyOutcome::Handled);
+                }
+                _ => {}
+            }
+        }
+        None
     }
 }
 

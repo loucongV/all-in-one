@@ -8,6 +8,7 @@ pub mod kernel;
 pub mod redis_engine;
 pub mod safety;
 pub mod secrets;
+pub mod sql_intel;
 pub mod ssh_bridge;
 pub mod state;
 
@@ -24,6 +25,12 @@ pub use redis_engine::{
 };
 pub use safety::{SqlRisk, classify_sql_risk, is_strictly_read_only_sql};
 pub use secrets::DbSecretStore;
+pub use sql_intel::{
+    SqlCandidate, SqlCandidateKind, SqlCompletionResult, SqlDiagnostic, SqlDiagnosticSeverity,
+    SqlHoverInfo, TableClauseCandidate, TableClauseCompletion, TableClauseKind,
+    complete_table_clause, diagnose_sql, format_order_by, parse_order_by, sql_completions,
+    sql_hover_at,
+};
 pub use ssh_bridge::{MappedSshTunnel, map_aio_host_to_ssh};
 pub use state::{
     DEFAULT_PAGE_SIZE, DEFAULT_RESULT_HEIGHT, DEFAULT_RESULT_WIDTH, DatabaseVisibility,

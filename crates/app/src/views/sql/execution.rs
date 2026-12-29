@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use aio_db::ide_core::CancellationToken;
 use aio_db::ide_db::{DbColor, QueryResult, SortKey};
-use aio_db::{DbKernel, SqlRisk, classify_sql_risk};
+use aio_db::{DbKernel, SqlRisk, TableClauseKind, classify_sql_risk, format_order_by, parse_order_by};
 use gpui::{App, AppContext as _, ClipboardItem, Context, EntityInputHandler as _, Window};
 use gpui_base::input::{EditorState, InputHighlighter, InputHighlighterFactory};
 use gpui_component::input::{InputEvent, InputState};
@@ -17,8 +17,8 @@ use super::grid::{RemoteSortHandler, SqlResultTableDelegate};
 use super::highlight::SqlInputHighlighter;
 use super::{
     BottomPaneTab, ConsoleResultSet, DataExtractor, HistoryDrawerState, ResultSetMeta, SqlOverlay,
-    SqlTab, SqlTabKind, SqlWorkbenchView, extract_sql_table_hint, result_tab_title,
-    sql_log_snippet,
+    SqlTab, SqlTabKind, SqlWorkbenchView, TableClauseCompletionPopup, extract_sql_table_hint,
+    result_tab_title, sql_log_snippet,
 };
 
 struct ActiveResultTable {
@@ -527,20 +527,155 @@ impl SqlWorkbenchView {
         }
 
         let filter_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("WHERE 过滤条件，例如 status = 1 AND id > 100（回车生效）")
+            InputState::new(window, cx)
+                .placeholder("WHERE 过滤条件，例如 status = 1 AND id > 100（回车生效）")
         });
-        let tid_enter = tab_id.clone();
+        let order_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("ORDER BY，例如 gmt_time DESC（回车生效）")
+        });
+
+        let tid_where = tab_id.clone();
         let sub_filter = cx.subscribe_in(
             &filter_input,
             window,
-            move |this, _, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tid_enter)
-                        && let SqlTabKind::TableData { offset, .. } = &mut tab.kind
+            move |this, state, ev: &InputEvent, window, cx| match ev {
+                InputEvent::PressEnter { .. } => {
+                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tid_where)
+                        && let SqlTabKind::TableData {
+                            offset,
+                            clause_completion,
+                            ..
+                        } = &mut tab.kind
                     {
                         *offset = 0;
+                        *clause_completion = None;
                     }
-                    this.reload_table_data_tab(tid_enter.clone(), window, cx);
+                    this.reload_table_data_tab(tid_where.clone(), window, cx);
+                }
+                InputEvent::Focus => {
+                    let empty = state.read(cx).value().trim().is_empty();
+                    if empty
+                        && let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tid_where)
+                        && let SqlTabKind::TableData {
+                            clause_completion,
+                            suppress_clause_completion,
+                            ..
+                        } = &mut tab.kind
+                        && !*suppress_clause_completion
+                    {
+                        *clause_completion = Some(TableClauseCompletionPopup {
+                            kind: TableClauseKind::Where,
+                            selected_idx: 0,
+                        });
+                        cx.notify();
+                    }
+                }
+                InputEvent::Change => {
+                    let val = state.read(cx).value().to_string();
+                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tid_where)
+                        && let SqlTabKind::TableData {
+                            clause_completion,
+                            suppress_clause_completion,
+                            ..
+                        } = &mut tab.kind
+                    {
+                        if *suppress_clause_completion {
+                            return;
+                        }
+                        if val.trim().is_empty() {
+                            *clause_completion = None;
+                        } else {
+                            *clause_completion = Some(TableClauseCompletionPopup {
+                                kind: TableClauseKind::Where,
+                                selected_idx: 0,
+                            });
+                        }
+                        cx.notify();
+                    }
+                }
+                InputEvent::Blur => {
+                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tid_where)
+                        && let SqlTabKind::TableData {
+                            clause_completion, ..
+                        } = &mut tab.kind
+                        && clause_completion
+                            .as_ref()
+                            .is_some_and(|p| p.kind == TableClauseKind::Where)
+                    {
+                        *clause_completion = None;
+                        cx.notify();
+                    }
+                }
+            },
+        );
+
+        let tid_order = tab_id.clone();
+        let sub_order = cx.subscribe_in(
+            &order_input,
+            window,
+            move |this, state, ev: &InputEvent, window, cx| match ev {
+                InputEvent::PressEnter { .. } => {
+                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tid_order)
+                        && let SqlTabKind::TableData {
+                            offset,
+                            clause_completion,
+                            ..
+                        } = &mut tab.kind
+                    {
+                        *offset = 0;
+                        *clause_completion = None;
+                    }
+                    this.reload_table_data_tab(tid_order.clone(), window, cx);
+                }
+                InputEvent::Focus => {
+                    let empty = state.read(cx).value().trim().is_empty();
+                    if empty
+                        && let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tid_order)
+                        && let SqlTabKind::TableData {
+                            clause_completion,
+                            suppress_clause_completion,
+                            ..
+                        } = &mut tab.kind
+                        && !*suppress_clause_completion
+                    {
+                        *clause_completion = Some(TableClauseCompletionPopup {
+                            kind: TableClauseKind::OrderBy,
+                            selected_idx: 0,
+                        });
+                        cx.notify();
+                    }
+                }
+                InputEvent::Change => {
+                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tid_order)
+                        && let SqlTabKind::TableData {
+                            clause_completion,
+                            suppress_clause_completion,
+                            ..
+                        } = &mut tab.kind
+                    {
+                        if *suppress_clause_completion {
+                            return;
+                        }
+                        *clause_completion = Some(TableClauseCompletionPopup {
+                            kind: TableClauseKind::OrderBy,
+                            selected_idx: 0,
+                        });
+                        cx.notify();
+                    }
+                }
+                InputEvent::Blur => {
+                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tid_order)
+                        && let SqlTabKind::TableData {
+                            clause_completion, ..
+                        } = &mut tab.kind
+                        && clause_completion
+                            .as_ref()
+                            .is_some_and(|p| p.kind == TableClauseKind::OrderBy)
+                    {
+                        *clause_completion = None;
+                        cx.notify();
+                    }
                 }
             },
         );
@@ -589,7 +724,10 @@ impl SqlWorkbenchView {
                 schema,
                 table_name,
                 filter_input,
-                sort: None,
+                order_input,
+                sort: Vec::new(),
+                clause_completion: None,
+                suppress_clause_completion: false,
                 offset: 0,
                 limit,
                 table,
@@ -597,7 +735,7 @@ impl SqlWorkbenchView {
                 details: None,
                 last_error: None,
                 selected_cell: None,
-                _subs: vec![sub_filter, sub_table, sub_table_obs],
+                _subs: vec![sub_filter, sub_order, sub_table, sub_table_obs],
             },
         });
         self.active_tab_id = Some(tab_id.clone());
@@ -614,34 +752,53 @@ impl SqlWorkbenchView {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
             return;
         };
-        let (source_id, database, schema, table_name, filter, sort, offset, limit) = match &tab.kind
-        {
-            SqlTabKind::TableData {
-                source_id,
-                database,
-                schema,
-                table_name,
-                filter_input,
-                sort,
-                offset,
-                limit,
-                ..
-            } => {
-                let raw = filter_input.read(cx).value().trim().to_owned();
-                let filter = (!raw.is_empty()).then_some(raw);
-                (
-                    source_id.clone(),
-                    database.clone(),
-                    schema.clone(),
-                    table_name.clone(),
-                    filter,
-                    sort.clone(),
-                    *offset,
-                    *limit,
-                )
-            }
-            _ => return,
-        };
+        let (source_id, database, schema, table_name, filter, sort_keys, offset, limit) =
+            match &mut tab.kind {
+                SqlTabKind::TableData {
+                    source_id,
+                    database,
+                    schema,
+                    table_name,
+                    filter_input,
+                    order_input,
+                    sort,
+                    details,
+                    last_error,
+                    offset,
+                    limit,
+                    ..
+                } => {
+                    let raw_where = filter_input.read(cx).value().trim().to_owned();
+                    let filter = (!raw_where.is_empty()).then_some(raw_where);
+                    let raw_order = order_input.read(cx).value().trim().to_owned();
+                    let valid_cols: Vec<String> = details
+                        .as_deref()
+                        .map(|d| d.columns.iter().map(|c| c.name.clone()).collect())
+                        .unwrap_or_default();
+                    match parse_order_by(&raw_order, &valid_cols) {
+                        Ok(parsed) => {
+                            *sort = parsed;
+                            *last_error = None;
+                        }
+                        Err(err_msg) => {
+                            *last_error = Some(err_msg);
+                            cx.notify();
+                            return;
+                        }
+                    }
+                    (
+                        source_id.clone(),
+                        database.clone(),
+                        schema.clone(),
+                        table_name.clone(),
+                        filter,
+                        sort.clone(),
+                        *offset,
+                        *limit,
+                    )
+                }
+                _ => return,
+            };
 
         let cancel = CancellationToken::new();
         if let Some(prev) = &tab.cancel {
@@ -660,23 +817,16 @@ impl SqlWorkbenchView {
         let weak_self = cx.entity().downgrade();
         let tid_sort = tab_id.clone();
 
-        let active_sort = sort.as_ref().map(|(column, ascending)| {
+        let active_sort = sort_keys.first().map(|k| {
             (
-                column.clone(),
-                if *ascending {
-                    ColumnSort::Ascending
-                } else {
+                k.column.clone(),
+                if k.descending {
                     ColumnSort::Descending
+                } else {
+                    ColumnSort::Ascending
                 },
             )
         });
-        let sort_keys: Vec<SortKey> = sort
-            .into_iter()
-            .map(|(column, ascending)| SortKey {
-                column,
-                descending: !ascending,
-            })
-            .collect();
 
         cx.spawn_in(window, async move |this, cx| {
             let res = runtime
@@ -728,19 +878,48 @@ impl SqlWorkbenchView {
                                     let tid = tid.clone();
                                     window.defer(cx, move |window, cx| {
                                         let _ = weak.update(cx, |v, cx| {
-                                            if let Some(t) =
+                                            let sync_order = if let Some(t) =
                                                 v.tabs.iter_mut().find(|t| t.id == tid)
-                                                && let SqlTabKind::TableData { sort, offset, .. } =
-                                                    &mut t.kind
+                                                && let SqlTabKind::TableData {
+                                                    sort,
+                                                    order_input,
+                                                    clause_completion,
+                                                    suppress_clause_completion,
+                                                    offset,
+                                                    ..
+                                                } = &mut t.kind
                                             {
                                                 *offset = 0;
+                                                *clause_completion = None;
                                                 *sort = match sort_dir {
-                                                    ColumnSort::Ascending => Some((col_name, true)),
-                                                    ColumnSort::Descending => {
-                                                        Some((col_name, false))
-                                                    }
-                                                    ColumnSort::Default => None,
+                                                    ColumnSort::Ascending => vec![SortKey {
+                                                        column: col_name,
+                                                        descending: false,
+                                                    }],
+                                                    ColumnSort::Descending => vec![SortKey {
+                                                        column: col_name,
+                                                        descending: true,
+                                                    }],
+                                                    ColumnSort::Default => Vec::new(),
                                                 };
+                                                *suppress_clause_completion = true;
+                                                Some((order_input.clone(), format_order_by(sort)))
+                                            } else {
+                                                None
+                                            };
+                                            if let Some((order_input, formatted)) = sync_order {
+                                                order_input.update(cx, |st, cx| {
+                                                    st.set_value(formatted, window, cx);
+                                                });
+                                                if let Some(t) =
+                                                    v.tabs.iter_mut().find(|t| t.id == tid)
+                                                    && let SqlTabKind::TableData {
+                                                        suppress_clause_completion,
+                                                        ..
+                                                    } = &mut t.kind
+                                                {
+                                                    *suppress_clause_completion = false;
+                                                }
                                             }
                                             v.reload_table_data_tab(tid, window, cx);
                                         });

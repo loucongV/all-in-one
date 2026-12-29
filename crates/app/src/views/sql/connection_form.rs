@@ -950,6 +950,10 @@ impl SqlWorkbenchView {
                 view.expanded_sources.remove(&source_id);
                 view.connected_sources.remove(&source_id);
                 view.databases_by_source.remove(&source_id);
+                view.completion_cache
+                    .retain(|(sid, _), _| sid != &source_id);
+                view.completion_loading
+                    .retain(|(sid, _)| sid != &source_id);
                 view.source_errors.remove(&source_id);
                 if view
                     .schema_picker
