@@ -1257,47 +1257,154 @@ fn suggest_alias(table_name: &str, taken: &HashSet<String>) -> String {
     cand
 }
 
-fn format_table_markdown(t: &CompletionTable) -> String {
+const COMPLETION_TABLE_MAX_COLS: usize = 10;
+const COMPLETION_DOC_LINE_COLS: usize = 56;
+const HOVER_TABLE_MAX_COLS: usize = 32;
+const HOVER_DOC_LINE_COLS: usize = 66;
+
+fn char_display_width(ch: char) -> usize {
+    let cp = ch as u32;
+    let wide = matches!(
+        cp,
+        0x1100..=0x115F
+            | 0x2E80..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE6F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x3FFFF
+    );
+    if wide { 2 } else { 1 }
+}
+
+fn display_width(s: &str) -> usize {
+    s.chars().map(char_display_width).sum()
+}
+
+fn truncate_display_width(s: &str, max_cols: usize) -> String {
+    if display_width(s) <= max_cols {
+        return s.to_owned();
+    }
+    if max_cols <= 1 {
+        return "…".to_owned();
+    }
+    let budget = max_cols - 1;
+    let mut out = String::new();
+    let mut used = 0;
+    for ch in s.chars() {
+        let w = char_display_width(ch);
+        if used + w > budget {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    out.push('…');
+    out
+}
+
+fn collapse_inline_comment(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn format_table_markdown_with_limits(
+    t: &CompletionTable,
+    max_cols: usize,
+    line_cols: usize,
+    is_completion_card: bool,
+) -> String {
     let kind = match t.kind {
         DbTableKind::View => "VIEW",
         DbTableKind::MaterializedView => "MATERIALIZED VIEW",
         DbTableKind::Table => "TABLE",
     };
-    let mut out = if t.schema.is_empty() {
-        format!("**{kind}** `{}`\n\n", t.name)
+    let full_name = if t.schema.is_empty() {
+        t.name.clone()
     } else {
-        format!("**{kind}** `{}.{}`\n\n", t.schema, t.name)
+        format!("{}.{}", t.schema, t.name)
     };
-    let max_cols = 24;
-    for col in t.columns.iter().take(max_cols) {
-        let pk = if col.primary_key { " `PK`" } else { "" };
-        let nn = if col.nullable { "" } else { " NOT NULL" };
-        let cmt = col
-            .comment
-            .as_deref()
-            .filter(|c| !c.trim().is_empty())
-            .map(|c| format!(" — {}", c.trim()))
-            .unwrap_or_default();
-        out.push_str(&format!(
-            "- `{}` `{}`{pk}{nn}{cmt}\n",
-            col.name, col.data_type
-        ));
+    let mut out = format!("**{kind}** `{full_name}` · {} 列\n\n", t.columns.len());
+    if t.columns.is_empty() {
+        out.push_str("*暂无已加载字段信息*");
+        return out;
     }
-    if t.columns.len() > max_cols {
-        out.push_str(&format!("\n*… 共 {} 列*", t.columns.len()));
+
+    let shown: Vec<&CompletionColumn> = t.columns.iter().take(max_cols).collect();
+    let name_pad = shown
+        .iter()
+        .map(|c| c.name.chars().count())
+        .max()
+        .unwrap_or(8)
+        .clamp(8, 20);
+    let type_pad = shown
+        .iter()
+        .map(|c| c.data_type.chars().count())
+        .max()
+        .unwrap_or(8)
+        .clamp(8, 14);
+
+    out.push_str("```sql\n");
+    for col in &shown {
+        let mut line = format!("{:<name_pad$} {:<type_pad$}", col.name, col.data_type);
+        if col.primary_key {
+            line.push_str(" PK");
+        }
+        if !col.nullable && display_width(&line) + 9 <= line_cols {
+            line.push_str(" NOT NULL");
+        }
+        if let Some(raw_comment) = col.comment.as_deref() {
+            let clean = collapse_inline_comment(raw_comment);
+            if !clean.is_empty() {
+                let used = display_width(&line);
+                if used + 8 <= line_cols {
+                    let rem = line_cols - used - 4;
+                    line.push_str(" -- ");
+                    line.push_str(&truncate_display_width(&clean, rem));
+                }
+            }
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out.push_str("```");
+
+    if t.columns.len() > shown.len() {
+        let remaining = t.columns.len() - shown.len();
+        if is_completion_card {
+            out.push_str(&format!("\n\n*… 还有 {remaining} 列（悬停表名查看全部）*"));
+        } else {
+            out.push_str(&format!("\n\n*… 还有 {remaining} 列（共 {} 列）*", t.columns.len()));
+        }
     }
     out
 }
 
+fn format_table_completion_markdown(t: &CompletionTable) -> String {
+    format_table_markdown_with_limits(
+        t,
+        COMPLETION_TABLE_MAX_COLS,
+        COMPLETION_DOC_LINE_COLS,
+        true,
+    )
+}
+
+fn format_table_hover_markdown(t: &CompletionTable) -> String {
+    format_table_markdown_with_limits(t, HOVER_TABLE_MAX_COLS, HOVER_DOC_LINE_COLS, false)
+}
+
 fn format_column_markdown(owner: &str, col: &CompletionColumn) -> String {
-    let pk = if col.primary_key { " · `PRIMARY KEY`" } else { "" };
     let nn = if col.nullable { "NULL" } else { "NOT NULL" };
+    let pk = if col.primary_key { " PRIMARY KEY" } else { "" };
     let mut out = format!(
-        "`{owner}.{}`\n\n类型：`{}` · {nn}{pk}",
-        col.name, col.data_type
+        "**COLUMN** `{owner}.{}`\n\n```sql\n{} {} {nn}{pk}\n```",
+        col.name, col.name, col.data_type
     );
-    if let Some(comment) = col.comment.as_deref().filter(|c| !c.trim().is_empty()) {
-        out.push_str(&format!("\n\n{}", comment.trim()));
+    if let Some(comment) = col.comment.as_deref() {
+        let clean = collapse_inline_comment(comment);
+        if !clean.is_empty() {
+            out.push_str(&format!("\n\n{clean}"));
+        }
     }
     out
 }
@@ -1361,7 +1468,7 @@ fn table_candidate(
         insert_text,
         kind,
         detail: Some(detail),
-        doc_markdown: Some(format_table_markdown(t)),
+        doc_markdown: Some(format_table_completion_markdown(t)),
         boost,
     }
 }
@@ -2189,13 +2296,13 @@ pub fn sql_hover_at(
         {
             return Some(SqlHoverInfo {
                 range,
-                markdown: format_table_markdown(t),
+                markdown: format_table_hover_markdown(t),
             });
         }
         if let Some(t) = find_table(model, None, &name, driver) {
             return Some(SqlHoverInfo {
                 range,
-                markdown: format_table_markdown(t),
+                markdown: format_table_hover_markdown(t),
             });
         }
         return None;
@@ -2220,7 +2327,7 @@ pub fn sql_hover_at(
         if let Some(t) = find_table(model, Some(qual), &name, driver) {
             return Some(SqlHoverInfo {
                 range,
-                markdown: format_table_markdown(t),
+                markdown: format_table_hover_markdown(t),
             });
         }
         if let Some(t) = find_table(model, None, qual, driver)
@@ -2244,7 +2351,7 @@ pub fn sql_hover_at(
     {
         return Some(SqlHoverInfo {
             range,
-            markdown: format_table_markdown(t),
+            markdown: format_table_hover_markdown(t),
         });
     }
 
@@ -2263,7 +2370,7 @@ pub fn sql_hover_at(
     // 5. Fallback direct table match
     find_table(model, None, &name, driver).map(|t| SqlHoverInfo {
         range,
-        markdown: format_table_markdown(t),
+        markdown: format_table_hover_markdown(t),
     })
 }
 
@@ -2811,5 +2918,60 @@ mod tests {
         );
         assert!(c2.items.iter().any(|i| i.label == "DESC"));
         assert!(c2.items.iter().any(|i| i.label == "ASC"));
+    }
+
+    #[test]
+    fn formats_compact_aligned_table_docs_for_completion_and_hover() {
+        let mut columns = Vec::new();
+        for idx in 0..16 {
+            columns.push(CompletionColumn {
+                name: format!("col_field_{idx:02}"),
+                data_type: "varchar(100)".to_owned(),
+                nullable: idx != 0,
+                primary_key: idx == 0,
+                has_default: false,
+                comment: Some(if idx == 1 {
+                    "多行\n很长的中文注释内容用于验证按显示宽度截断不会折成难看的多行".to_owned()
+                } else {
+                    format!("字段说明 {idx}")
+                }),
+            });
+        }
+        let table = CompletionTable {
+            schema: "workhub".to_owned(),
+            name: "devops_change".to_owned(),
+            kind: DbTableKind::Table,
+            columns,
+        };
+
+        let comp_doc = format_table_completion_markdown(&table);
+        assert!(comp_doc.contains("**TABLE** `workhub.devops_change` · 16 列"));
+        assert!(comp_doc.contains("```sql\n"));
+        assert!(comp_doc.contains("还有 6 列（悬停表名查看全部）"));
+        // Each line inside the SQL preview stays within the completion line budget.
+        let sql_body = comp_doc
+            .split("```sql\n")
+            .nth(1)
+            .and_then(|s| s.split("\n```").next())
+            .unwrap();
+        let sql_lines: Vec<&str> = sql_body.lines().collect();
+        assert_eq!(sql_lines.len(), COMPLETION_TABLE_MAX_COLS);
+        for line in &sql_lines {
+            assert!(
+                display_width(line) <= COMPLETION_DOC_LINE_COLS,
+                "line exceeded budget: {line} (width={})",
+                display_width(line)
+            );
+        }
+
+        let hover_doc = format_table_hover_markdown(&table);
+        let hover_lines: Vec<&str> = hover_doc
+            .split("```sql\n")
+            .nth(1)
+            .and_then(|s| s.split("\n```").next())
+            .unwrap()
+            .lines()
+            .collect();
+        assert_eq!(hover_lines.len(), 16);
     }
 }

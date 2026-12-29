@@ -1121,6 +1121,7 @@ impl SqlWorkbenchView {
             st.set_highlighter("sql", cx);
             st.lsp_mut().completion_provider = Some(completion_provider);
             st.lsp_mut().hover_provider = Some(hover_provider);
+            st.lsp_mut().completion_menu.max_width = gpui::px(440.);
             st.lsp_mut()
                 .set_completion_highlighter(Rc::new(gpui_base::input::highlight_contains));
             st
