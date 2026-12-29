@@ -286,6 +286,7 @@ impl AioApp {
                     && !shift
                     && keystroke.key == "c"
                     && !self.code.read(cx).has_editor_focus(window, cx)
+                    && !self.code.read(cx).has_diff_selection()
                     && self.try_copy_window_selection(window, cx)
                 {
                     return true;

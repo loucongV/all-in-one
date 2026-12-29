@@ -247,6 +247,12 @@ pub(super) enum CodeContextMenuTarget {
         editor: Option<Entity<EditorState>>,
         readonly: bool,
     },
+    DiffArea {
+        path: PathBuf,
+        has_selection: bool,
+        has_caret: bool,
+        is_deleted: bool,
+    },
     CommitFile {
         path: PathBuf,
         can_reveal: bool,
@@ -369,6 +375,22 @@ impl CodeWorkbenchView {
                     path.clone(),
                     editor.clone(),
                     *readonly,
+                    menu.copy_submenu_open,
+                    cx,
+                ),
+            ),
+            CodeContextMenuTarget::DiffArea {
+                path,
+                has_selection,
+                has_caret,
+                is_deleted,
+            } => (
+                Some((path.clone(), false)),
+                self.build_diff_area_menu_panel(
+                    path.clone(),
+                    *has_selection,
+                    *has_caret,
+                    *is_deleted,
                     menu.copy_submenu_open,
                     cx,
                 ),
@@ -1151,6 +1173,163 @@ impl CodeWorkbenchView {
                     w.dispatch_action(Box::new(gpui_base::input::SelectAll), cx);
                 },
             ));
+        }
+
+        panel.into_any_element()
+    }
+
+    fn build_diff_area_menu_panel(
+        &self,
+        path: PathBuf,
+        has_selection: bool,
+        has_caret: bool,
+        is_deleted: bool,
+        copy_submenu_open: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let can_reveal = !is_deleted && normalize_host_fs_path(&path).is_some();
+        let p_copy_file = path.clone();
+        let p_reveal = path;
+
+        let mut panel = menu_panel().min_w(px(244.0));
+
+        panel = if has_selection || has_caret {
+            panel.child(self.code_menu_row(
+                "code-ctx-diff-copy",
+                IconName::Copy,
+                if has_selection { "复制" } else { "复制当前行" },
+                Some("Ctrl+C"),
+                cx,
+                |this, _, cx| {
+                    this.diff_copy_selection(cx);
+                },
+            ))
+        } else {
+            panel.child(code_menu_disabled_row(
+                "code-ctx-diff-copy-dis",
+                IconName::Copy,
+                "复制",
+                Some("Ctrl+C"),
+            ))
+        };
+
+        panel = panel
+            .child(self.code_menu_row(
+                "code-ctx-diff-select-all",
+                IconName::SquareDashed,
+                "全选当前侧",
+                Some("Ctrl+A"),
+                cx,
+                |this, _, cx| {
+                    this.diff_select_all(cx);
+                },
+            ))
+            .child(menu_divider())
+            .child(self.code_menu_row(
+                "code-ctx-diff-def",
+                IconName::CornerDownRight,
+                "跳转到定义 / 调用处",
+                Some("Ctrl+B"),
+                cx,
+                |this, w, cx| {
+                    this.diff_trigger_code_navigation(
+                        super::lsp::CodeNavMode::DeclarationOrUsages,
+                        w,
+                        cx,
+                    );
+                },
+            ))
+            .child(self.code_menu_row(
+                "code-ctx-diff-impl",
+                IconName::ArrowDownRight,
+                "跳转到实现",
+                Some("Ctrl+Alt+B"),
+                cx,
+                |this, w, cx| {
+                    this.diff_trigger_code_navigation(
+                        super::lsp::CodeNavMode::Implementations,
+                        w,
+                        cx,
+                    );
+                },
+            ))
+            .child(self.code_menu_row(
+                "code-ctx-diff-super",
+                IconName::ArrowUpRight,
+                "跳转到父类 / 接口",
+                Some("Ctrl+U"),
+                cx,
+                |this, w, cx| {
+                    this.diff_trigger_code_navigation(super::lsp::CodeNavMode::Super, w, cx);
+                },
+            ))
+            .child(self.code_menu_row(
+                "code-ctx-diff-usages",
+                IconName::ListTree,
+                "查找用法 / 调用处",
+                Some("Alt+F7"),
+                cx,
+                |this, w, cx| {
+                    this.diff_trigger_code_navigation(super::lsp::CodeNavMode::Usages, w, cx);
+                },
+            ));
+
+        panel = if !is_deleted {
+            panel.child(self.code_menu_row(
+                "code-ctx-diff-open-source",
+                IconName::FileCode,
+                "跳转到源码",
+                Some("F4"),
+                cx,
+                |this, w, cx| {
+                    this.diff_jump_to_source(w, cx);
+                },
+            ))
+        } else {
+            panel.child(code_menu_disabled_row(
+                "code-ctx-diff-open-source-dis",
+                IconName::FileCode,
+                "跳转到源码",
+                Some("F4"),
+            ))
+        };
+
+        panel = panel
+            .child(menu_divider())
+            .child(self.code_menu_colored_row(
+                "code-ctx-diff-quote",
+                (IconName::Sparkles, ACCENT_BLUE),
+                "引用到 Agent 对话",
+                Some("Ctrl+L"),
+                cx,
+                |this, _, cx| {
+                    this.diff_quote_to_agent(cx);
+                },
+            ))
+            .child(self.code_menu_copy_submenu_trigger(copy_submenu_open, cx));
+
+        if can_reveal {
+            panel = panel
+                .child(self.code_menu_row(
+                    "code-ctx-diff-copy-file",
+                    IconName::ClipboardCopy,
+                    "复制文件",
+                    None,
+                    cx,
+                    move |this, _, cx| {
+                        this.copy_file_to_os_clipboard(p_copy_file.clone(), false, cx);
+                    },
+                ))
+                .child(self.code_menu_row(
+                    "code-ctx-diff-reveal",
+                    IconName::FolderOpen,
+                    reveal_in_file_manager_label(),
+                    None,
+                    cx,
+                    move |_, _, cx| {
+                        reveal_path_in_file_manager(&p_reveal, cx);
+                    },
+                ));
         }
 
         panel.into_any_element()

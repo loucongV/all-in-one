@@ -104,6 +104,8 @@ impl CodeWorkbenchView {
         if let Some(ref mut active) = self.git.active_diff {
             active.h_scroll_px = 0.0;
             active.h_scrollbar_drag = None;
+            active.selection = None;
+            active.hovered_ctrl_symbol = None;
         }
         self.sync_diff_wrap_list_counts(false);
         if let Some(hunk_idx) = self.git.active_diff.as_ref().and_then(|d| d.active_hunk) {
@@ -118,6 +120,7 @@ impl CodeWorkbenchView {
         if let Some(ref mut active) = self.git.active_diff {
             active.h_scroll_px = 0.0;
             active.h_scrollbar_drag = None;
+            active.hovered_ctrl_symbol = None;
         }
         self.sync_diff_wrap_list_counts(false);
         if let Some(hunk_idx) = self.git.active_diff.as_ref().and_then(|d| d.active_hunk) {

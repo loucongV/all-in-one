@@ -311,6 +311,8 @@ impl CodeWorkbenchView {
             );
         }
 
+        self.git.active_diff = None;
+        self.git.diff_mode_override = None;
         let pane = self.active_pane;
         let tab_idx = self.activate_or_append_tab(pane, &key);
         self.scroll_tab_into_view(pane, tab_idx, window, cx);
@@ -419,6 +421,8 @@ impl CodeWorkbenchView {
         }
 
         if aio_code::is_ppt_path(&path) {
+            self.git.active_diff = None;
+            self.git.diff_mode_override = None;
             self.ensure_ppt_viewer(&path, cx);
             let tab_idx = self.activate_or_append_tab(pane, &path);
             self.active_pane = pane;
@@ -448,6 +452,8 @@ impl CodeWorkbenchView {
             self.sync_open_buffers_from_disk(window, cx);
         }
 
+        self.git.active_diff = None;
+        self.git.diff_mode_override = None;
         let tab_idx = self.activate_or_append_tab(pane, &path);
         self.active_pane = pane;
         self.scroll_tab_into_view(pane, tab_idx, window, cx);
@@ -467,7 +473,7 @@ impl CodeWorkbenchView {
     /// Re-anchors equivalent Windows/WSL UNC path variants (e.g. `\\wsl.localhost\...` vs
     /// `\\?\UNC\wsl.localhost\...` vs `\\wsl$\...`) onto the active workspace root so buffer keys,
     /// tabs, and breadcrumbs stay deduplicated and clean.
-    fn normalize_workspace_file_path(&self, path: PathBuf) -> PathBuf {
+    pub(super) fn normalize_workspace_file_path(&self, path: PathBuf) -> PathBuf {
         let Some(ws_root) = self.active_workspace().map(|w| w.root()) else {
             return path;
         };

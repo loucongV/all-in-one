@@ -9,6 +9,7 @@
 pub mod actions;
 pub mod branches_modal;
 pub mod commit_panel;
+pub mod diff_interact;
 pub mod diff_view;
 pub mod log_panel;
 pub mod stash_panel;
@@ -28,6 +29,7 @@ use gpui::{
 };
 use gpui_component::input::{InputState, TextareaState};
 
+use self::diff_interact::{DiffHoveredSymbol, DiffTextSelection};
 use self::diff_view::RenderedDiffData;
 
 use crate::theme::{ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, CODE_BOTTOM_PANEL_HEIGHT};
@@ -191,6 +193,10 @@ pub struct ActiveDiffView {
     pub viewport_bounds_x: Rc<Cell<(f32, f32)>>,
     /// Active horizontal scrollbar thumb drag state: `(start_mouse_x_px, start_h_scroll_px)`.
     pub h_scrollbar_drag: Option<(f32, f32)>,
+    /// Active pane-scoped text selection (or collapsed caret when `anchor == focus`).
+    pub selection: Option<DiffTextSelection>,
+    /// Navigable identifier currently underlined under `Ctrl+Hover` / `Cmd+Hover`.
+    pub hovered_ctrl_symbol: Option<DiffHoveredSymbol>,
     pub loading: bool,
     pub error: Option<String>,
 }
@@ -218,6 +224,8 @@ impl ActiveDiffView {
             h_scroll_px: 0.0,
             viewport_bounds_x: Rc::new(Cell::new((0.0, 0.0))),
             h_scrollbar_drag: None,
+            selection: None,
+            hovered_ctrl_symbol: None,
             loading: true,
             error: None,
         }

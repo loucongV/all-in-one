@@ -76,8 +76,15 @@ impl CodeWorkbenchView {
                 0.0
             };
         let stage_w = (f32::from(window.viewport_size().width) - sidebar_w - right_pane_w).max(0.0);
-        self.git.diff_mode =
+        let next_diff_mode =
             crate::views::code::git::effective_diff_mode(stage_w, self.git.diff_mode_override);
+        if self.git.diff_mode != next_diff_mode {
+            self.git.diff_mode = next_diff_mode;
+            if let Some(ref mut active) = self.git.active_diff {
+                active.selection = None;
+                active.hovered_ctrl_symbol = None;
+            }
+        }
         let has_split = !self.split_pane.tabs.is_empty();
         let workbench_origin_slot = self.workbench_origin_x.clone();
         div()
@@ -98,6 +105,14 @@ impl CodeWorkbenchView {
                 .absolute()
                 .inset_0(),
             )
+            .when(self.is_diff_selection_dragging(), |d| {
+                d.on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.diff_end_selection(cx);
+                    }),
+                )
+            })
             .when(self.panel_resize.is_some(), |d| {
                 d.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                     if ev.pressed_button != Some(MouseButton::Left) {

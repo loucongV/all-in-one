@@ -492,6 +492,12 @@ impl CodeWorkbenchView {
             .is_focused(window)
             || self
                 .git
+                .stash_msg_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
+                .git
                 .log_search_input
                 .read(cx)
                 .focus_handle(cx)
@@ -714,8 +720,10 @@ impl CodeWorkbenchView {
             return CodeKeyOutcome::Ignored;
         }
 
-        // Active Diff view shortcuts: Escape / Ctrl+W / Ctrl+F4 closes, F7 / Alt+Down next diff,
-        // Shift+F7 / Alt+Up prev diff.
+        // Active Diff view shortcuts (aligned with IntelliJ IDEA):
+        // Escape / Ctrl+W / Ctrl+F4 closes; F7 / Alt+Down next diff; Shift+F7 / Alt+Up prev diff;
+        // Ctrl+C copies selection (or caret line); Ctrl+A selects active pane;
+        // Ctrl+B / Ctrl+Alt+B / Ctrl+U / Alt+F7 code navigation; F4 jump to source; Ctrl+L quote.
         if self.git.active_diff.is_some() {
             if (!ctrl && !alt && !shift && key == "escape")
                 || (ctrl && !alt && !shift && (key.eq_ignore_ascii_case("w") || key == "f4"))
@@ -734,6 +742,59 @@ impl CodeWorkbenchView {
             {
                 self.diff_jump_hunk(-1, cx);
                 return CodeKeyOutcome::Handled;
+            }
+            if !self.has_non_editor_panel_input_focus(window, cx) {
+                if ctrl
+                    && !alt
+                    && !shift
+                    && key.eq_ignore_ascii_case("c")
+                    && self.diff_copy_selection(cx)
+                {
+                    return CodeKeyOutcome::Handled;
+                }
+                if ctrl
+                    && !alt
+                    && !shift
+                    && key.eq_ignore_ascii_case("a")
+                    && self.diff_select_all(cx)
+                {
+                    return CodeKeyOutcome::Handled;
+                }
+                if ctrl && !alt && !shift && key.eq_ignore_ascii_case("b") {
+                    self.diff_trigger_code_navigation(
+                        super::lsp::CodeNavMode::DeclarationOrUsages,
+                        window,
+                        cx,
+                    );
+                    return CodeKeyOutcome::Handled;
+                }
+                if ctrl && alt && !shift && key.eq_ignore_ascii_case("b") {
+                    self.diff_trigger_code_navigation(
+                        super::lsp::CodeNavMode::Implementations,
+                        window,
+                        cx,
+                    );
+                    return CodeKeyOutcome::Handled;
+                }
+                if ctrl && !alt && !shift && key.eq_ignore_ascii_case("u") {
+                    self.diff_trigger_code_navigation(super::lsp::CodeNavMode::Super, window, cx);
+                    return CodeKeyOutcome::Handled;
+                }
+                if alt && !ctrl && !shift && key == "f7" {
+                    self.diff_trigger_code_navigation(super::lsp::CodeNavMode::Usages, window, cx);
+                    return CodeKeyOutcome::Handled;
+                }
+                if !ctrl && !alt && !shift && key == "f4" && self.diff_jump_to_source(window, cx) {
+                    return CodeKeyOutcome::Handled;
+                }
+                if ctrl
+                    && !alt
+                    && !shift
+                    && key.eq_ignore_ascii_case("l")
+                    && self.diff_quote_to_agent(cx)
+                {
+                    return CodeKeyOutcome::Handled;
+                }
             }
         }
 
