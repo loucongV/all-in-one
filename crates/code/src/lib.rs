@@ -52,9 +52,10 @@ pub use paths::{
     normalize_comparable_path, strip_windows_extended_prefix, strip_workspace_prefix,
 };
 pub use ppt::{
-    PptAlign, PptBackground, PptColor, PptDeck, PptElement, PptFormat, PptParagraph, PptRect,
-    PptRun, PptShapeKind, PptSlide, PptTableCell, PptTableRow, is_ppt_path, is_ppt_path_str,
-    parse_pptx_file, ppt_format_of, render_ppt_high_fidelity,
+    PptAlign, PptArrowDirection, PptBackground, PptColor, PptDeck, PptElement, PptFormat,
+    PptParagraph, PptRect, PptRun, PptShapeKind, PptSlide, PptTableCell, PptTableRow,
+    PptTextInsets, PptVerticalAlign, is_ppt_path, is_ppt_path_str, parse_pptx_file, ppt_format_of,
+    render_ppt_high_fidelity,
 };
 pub use state::{
     CodeWorkbenchStoreState, CodeWorkspaceState, LoadedFile, SavedCursor, is_external_readonly,

@@ -13,16 +13,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use aio_code::{
-    PptAlign, PptBackground, PptColor, PptDeck, PptElement, PptFormat, PptParagraph, PptRect,
-    PptShapeKind, PptSlide, PptTableRow, parse_pptx_file, ppt_format_of,
-    render_ppt_high_fidelity, strip_windows_extended_prefix,
+    PptAlign, PptArrowDirection, PptBackground, PptColor, PptDeck, PptElement, PptFormat,
+    PptParagraph, PptRect, PptShapeKind, PptSlide, PptTableRow, PptVerticalAlign,
+    parse_pptx_file, ppt_format_of, render_ppt_high_fidelity, strip_windows_extended_prefix,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, BoxShadow, Context, FontWeight, InteractiveElement, IntoElement, Keystroke,
-    MouseButton, ObjectFit, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage as _, TextAlign, Window, div, hsla, img, point,
-    px, rgba,
+    AnyElement, App, BoxShadow, Context, FontStyle, FontWeight, HighlightStyle, InteractiveElement,
+    IntoElement, Keystroke, MouseButton, ObjectFit, ParentElement, PathBuilder, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage as _, StyledText,
+    TextAlign, Window, div, hsla, img, point, px, rgba,
 };
 
 use crate::theme::{
@@ -1121,60 +1121,127 @@ impl PptViewerView {
                 fill,
                 stroke,
                 stroke_pt,
+                vertical_align,
+                insets,
+                no_wrap,
                 paragraphs,
             } => {
                 let (left, top, w, h) = rect_to_px(*rect, canvas_w, canvas_h);
-                if matches!(kind, PptShapeKind::Line) {
+                if let PptShapeKind::Line {
+                    flip_h,
+                    flip_v,
+                    arrow_start,
+                    arrow_end,
+                } = *kind
+                {
                     let line_color = stroke.or(*fill).unwrap_or(PptColor::MUTED_TEXT);
-                    let thickness = (stroke_pt * pt_scale).clamp(1.0, 6.0);
-                    return div()
-                        .absolute()
-                        .left(px(left))
-                        .top(px(top))
-                        .w(px(w.max(thickness)))
-                        .h(px(h.max(thickness)))
-                        .bg(rgba(line_color.to_u32_rgba()))
-                        .into_any_element();
+                    let thickness = (stroke_pt * pt_scale).clamp(1.2, 6.0);
+                    return render_ppt_line(
+                        rect.x * canvas_w,
+                        rect.y * canvas_h,
+                        rect.w * canvas_w,
+                        rect.h * canvas_h,
+                        flip_h,
+                        flip_v,
+                        arrow_start,
+                        arrow_end,
+                        line_color,
+                        thickness,
+                    )
+                    .into_any_element();
                 }
 
+                let has_box_chrome = fill.is_some() || stroke.is_some();
                 let mut box_el = div()
                     .absolute()
                     .left(px(left))
                     .top(px(top))
                     .w(px(w))
-                    .h(px(h))
-                    .overflow_hidden()
                     .flex()
-                    .flex_col()
-                    .justify_start();
+                    .flex_col();
 
-                if let Some(col) = fill {
-                    box_el = box_el.bg(rgba(col.to_u32_rgba()));
-                }
-                if let Some(sc) = stroke {
-                    box_el = box_el
-                        .border(px((stroke_pt * pt_scale).clamp(1.0, 4.0)))
-                        .border_color(rgba(sc.to_u32_rgba()));
-                }
-                match kind {
-                    PptShapeKind::RoundRect => {
-                        box_el = box_el.rounded(px((w.min(h) * 0.12).clamp(4.0, 16.0)));
+                // Transparent text boxes grow cleanly downward (matching PowerPoint's default
+                // non-clipping text overflow); filled/bordered shapes preserve exact box height
+                // without slicing glyph ascenders/descenders.
+                box_el = if has_box_chrome {
+                    box_el.h(px(h))
+                } else {
+                    box_el.min_h(px(h))
+                };
+
+                box_el = match vertical_align {
+                    PptVerticalAlign::Top => box_el.justify_start(),
+                    PptVerticalAlign::Middle => box_el.justify_center(),
+                    PptVerticalAlign::Bottom => box_el.justify_end(),
+                };
+
+                if let PptShapeKind::Arrow(dir) = *kind {
+                    box_el = box_el.child(render_ppt_arrow_shape(
+                        dir,
+                        *fill,
+                        *stroke,
+                        (stroke_pt * pt_scale).clamp(1.0, 4.0),
+                    ));
+                } else {
+                    if let Some(col) = fill {
+                        box_el = box_el.bg(rgba(col.to_u32_rgba()));
                     }
-                    PptShapeKind::Ellipse => {
-                        box_el = box_el.rounded_full();
+                    if let Some(sc) = stroke {
+                        box_el = box_el
+                            .border(px((stroke_pt * pt_scale).clamp(1.0, 4.0)))
+                            .border_color(rgba(sc.to_u32_rgba()));
                     }
-                    PptShapeKind::Rect | PptShapeKind::Line => {}
+                    match kind {
+                        PptShapeKind::RoundRect => {
+                            box_el = box_el.rounded(px((w.min(h) * 0.14).clamp(4.0, 16.0)));
+                        }
+                        PptShapeKind::Ellipse => {
+                            box_el = box_el.rounded_full();
+                        }
+                        PptShapeKind::Rect | PptShapeKind::Line { .. } | PptShapeKind::Arrow(_) => {
+                        }
+                    }
                 }
 
                 if !paragraphs.is_empty() {
-                    let pad = (6.0 * pt_scale).clamp(3.0, 12.0);
+                    let est_text_h: f32 = paragraphs
+                        .iter()
+                        .map(|p| {
+                            let max_pt = p
+                                .runs
+                                .iter()
+                                .map(|r| r.font_size_pt)
+                                .reduce(f32::max)
+                                .unwrap_or(14.0);
+                            let font_px = (max_pt * pt_scale).clamp(6.5, 96.0);
+                            font_px * p.line_spacing_mult
+                                + (p.space_before_pt + p.space_after_pt) * pt_scale
+                        })
+                        .sum();
+                    let raw_l = (insets.left_pt * pt_scale).clamp(0.0, (w * 0.25).max(0.0));
+                    let raw_r = (insets.right_pt * pt_scale).clamp(0.0, (w * 0.25).max(0.0));
+                    let raw_t = (insets.top_pt * pt_scale).clamp(0.0, 24.0);
+                    let raw_b = (insets.bottom_pt * pt_scale).clamp(0.0, 24.0);
+                    // Shrink vertical padding cleanly when the text box height is tight so text
+                    // is never pushed past the bottom edge.
+                    let avail_v_pad = (h - est_text_h).max(0.0);
+                    let sum_v = raw_t + raw_b;
+                    let (pad_t, pad_b) = if sum_v > avail_v_pad && sum_v > 0.01 {
+                        let ratio = avail_v_pad / sum_v;
+                        (raw_t * ratio, raw_b * ratio)
+                    } else {
+                        (raw_t, raw_b)
+                    };
+
                     box_el = box_el
-                        .p(px(pad))
-                        .gap(px((4.0 * pt_scale).clamp(2.0, 8.0)))
+                        .pl(px(raw_l))
+                        .pr(px(raw_r))
+                        .pt(px(pad_t))
+                        .pb(px(pad_b))
                         .children(
                             paragraphs
                                 .iter()
-                                .map(|p| render_ppt_paragraph(p, pt_scale)),
+                                .map(|p| render_ppt_paragraph(p, pt_scale, *no_wrap)),
                         );
                 }
                 box_el.into_any_element()
@@ -1359,50 +1426,276 @@ impl Render for PptViewerView {
     }
 }
 
-fn render_ppt_paragraph(para: &PptParagraph, pt_scale: f32) -> impl IntoElement {
+fn render_ppt_paragraph(para: &PptParagraph, pt_scale: f32, no_wrap: bool) -> impl IntoElement {
     let text_align = match para.align {
         PptAlign::Left => TextAlign::Left,
         PptAlign::Center => TextAlign::Center,
         PptAlign::Right => TextAlign::Right,
     };
     let indent = (para.level as f32) * 14.0 * pt_scale;
-    // Choose dominant run style for paragraph block so CJK & Latin wrap naturally without
-    // per-run flex fragmentation.
-    let first_run = para.runs.first();
+    // Preserve exact PowerPoint point sizes (including small 9-12pt annotations) without
+    // inflating small captions to 14pt.
     let max_font_pt = para
         .runs
         .iter()
         .map(|r| r.font_size_pt)
-        .fold(14.0_f32, f32::max);
-    let font_px = (max_font_pt * pt_scale).clamp(9.0, 72.0);
-    let bold = first_run.is_some_and(|r| r.bold);
-    let italic = first_run.is_some_and(|r| r.italic);
-    let color = first_run
+        .reduce(f32::max)
+        .unwrap_or(14.0);
+    let font_px = (max_font_pt * pt_scale).clamp(6.5, 96.0);
+    let first_run = para.runs.first();
+    let default_bold = first_run.is_some_and(|r| r.bold);
+    let default_italic = first_run.is_some_and(|r| r.italic);
+    let default_color = first_run
         .and_then(|r| r.color)
         .unwrap_or(PptColor::DARK_TEXT);
 
     let mut content = String::new();
+    let mut highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
     if let Some(bullet) = &para.bullet {
         content.push_str(bullet);
     }
+    let has_mixed_runs = para.runs.len() > 1
+        && para.runs.iter().any(|r| {
+            r.bold != default_bold
+                || r.italic != default_italic
+                || r.color.unwrap_or(default_color) != default_color
+        });
+
     for run in &para.runs {
+        let start = content.len();
         content.push_str(&run.text);
+        let end = content.len();
+        if has_mixed_runs && end > start {
+            let run_color = run.color.unwrap_or(default_color);
+            highlights.push((
+                start..end,
+                HighlightStyle {
+                    color: Some(rgba(run_color.to_u32_rgba()).into()),
+                    font_weight: Some(if run.bold {
+                        FontWeight::BOLD
+                    } else {
+                        FontWeight::NORMAL
+                    }),
+                    font_style: Some(if run.italic {
+                        FontStyle::Italic
+                    } else {
+                        FontStyle::Normal
+                    }),
+                    ..Default::default()
+                },
+            ));
+        }
     }
 
     let mut el = div()
         .w_full()
         .pl(px(indent))
+        .when(para.space_before_pt > 0.0, |d| {
+            d.mt(px(para.space_before_pt * pt_scale))
+        })
+        .when(para.space_after_pt > 0.0, |d| {
+            d.mb(px(para.space_after_pt * pt_scale))
+        })
+        .when(no_wrap, |d| d.whitespace_nowrap())
         .text_size(px(font_px))
-        .line_height(px(font_px * 1.32))
+        .line_height(px(font_px * para.line_spacing_mult))
         .text_align(text_align)
-        .text_color(rgba(color.to_u32_rgba()));
-    if bold {
-        el = el.font_weight(FontWeight::BOLD);
+        .text_color(rgba(default_color.to_u32_rgba()));
+    if !has_mixed_runs {
+        if default_bold {
+            el = el.font_weight(FontWeight::BOLD);
+        }
+        if default_italic {
+            el = el.italic();
+        }
+        el.child(content)
+    } else {
+        el.child(StyledText::new(content).with_highlights(highlights))
     }
-    if italic {
-        el = el.italic();
-    }
-    el.child(content)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_ppt_line(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    flip_h: bool,
+    flip_v: bool,
+    arrow_start: bool,
+    arrow_end: bool,
+    color: PptColor,
+    thickness: f32,
+) -> impl IntoElement {
+    let arrow_len = (thickness * 4.2).clamp(7.0, 14.0);
+    let pad = (arrow_len + thickness + 2.0).ceil();
+    let box_left = x - pad;
+    let box_top = y - pad;
+    let box_w = w + pad * 2.0;
+    let box_h = h + pad * 2.0;
+
+    let (sx, ex) = if flip_h { (w, 0.0) } else { (0.0, w) };
+    let (sy, ey) = if flip_v { (h, 0.0) } else { (0.0, h) };
+    let paint_color = rgba(color.to_u32_rgba());
+
+    div()
+        .absolute()
+        .left(px(box_left))
+        .top(px(box_top))
+        .w(px(box_w.max(2.0)))
+        .h(px(box_h.max(2.0)))
+        .child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let ox = f32::from(bounds.origin.x) + pad;
+                    let oy = f32::from(bounds.origin.y) + pad;
+                    let p0 = (ox + sx, oy + sy);
+                    let p1 = (ox + ex, oy + ey);
+                    let dx = p1.0 - p0.0;
+                    let dy = p1.1 - p0.1;
+                    let dist = (dx * dx + dy * dy).sqrt().max(0.001);
+                    let ux = dx / dist;
+                    let uy = dy / dist;
+
+                    let line_p0 = if arrow_start {
+                        (p0.0 + ux * (arrow_len * 0.6), p0.1 + uy * (arrow_len * 0.6))
+                    } else {
+                        p0
+                    };
+                    let line_p1 = if arrow_end {
+                        (p1.0 - ux * (arrow_len * 0.6), p1.1 - uy * (arrow_len * 0.6))
+                    } else {
+                        p1
+                    };
+
+                    let mut stroke_path = PathBuilder::stroke(px(thickness));
+                    stroke_path.move_to(point(px(line_p0.0), px(line_p0.1)));
+                    stroke_path.line_to(point(px(line_p1.0), px(line_p1.1)));
+                    if let Ok(path) = stroke_path.build() {
+                        window.paint_path(path, paint_color);
+                    }
+
+                    let paint_head = |tip: (f32, f32), dir_x: f32, dir_y: f32, win: &mut Window| {
+                        let base_x = tip.0 - dir_x * arrow_len;
+                        let base_y = tip.1 - dir_y * arrow_len;
+                        let half_w = arrow_len * 0.44;
+                        let nx = -dir_y * half_w;
+                        let ny = dir_x * half_w;
+                        let mut head = PathBuilder::fill();
+                        head.move_to(point(px(tip.0), px(tip.1)));
+                        head.line_to(point(px(base_x + nx), px(base_y + ny)));
+                        head.line_to(point(px(base_x - nx), px(base_y - ny)));
+                        head.close();
+                        if let Ok(path) = head.build() {
+                            win.paint_path(path, paint_color);
+                        }
+                    };
+                    if arrow_end {
+                        paint_head(p1, ux, uy, window);
+                    }
+                    if arrow_start {
+                        paint_head(p0, -ux, -uy, window);
+                    }
+                },
+            )
+            .size_full(),
+        )
+}
+
+fn render_ppt_arrow_shape(
+    dir: PptArrowDirection,
+    fill: Option<PptColor>,
+    stroke: Option<PptColor>,
+    stroke_px: f32,
+) -> impl IntoElement {
+    let fill_col = fill.or(stroke).unwrap_or(PptColor::MUTED_TEXT);
+    gpui::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let x = f32::from(bounds.origin.x);
+            let y = f32::from(bounds.origin.y);
+            let w = f32::from(bounds.size.width).max(2.0);
+            let h = f32::from(bounds.size.height).max(2.0);
+            let pts: [(f32, f32); 7] = match dir {
+                PptArrowDirection::Right => {
+                    let head = (w * 0.36).min(h * 0.75);
+                    let sx = x + w - head;
+                    [
+                        (x, y + h * 0.25),
+                        (sx, y + h * 0.25),
+                        (sx, y),
+                        (x + w, y + h * 0.5),
+                        (sx, y + h),
+                        (sx, y + h * 0.75),
+                        (x, y + h * 0.75),
+                    ]
+                }
+                PptArrowDirection::Left => {
+                    let head = (w * 0.36).min(h * 0.75);
+                    let sx = x + head;
+                    [
+                        (x + w, y + h * 0.25),
+                        (sx, y + h * 0.25),
+                        (sx, y),
+                        (x, y + h * 0.5),
+                        (sx, y + h),
+                        (sx, y + h * 0.75),
+                        (x + w, y + h * 0.75),
+                    ]
+                }
+                PptArrowDirection::Down => {
+                    let head = (h * 0.36).min(w * 0.75);
+                    let sy = y + h - head;
+                    [
+                        (x + w * 0.25, y),
+                        (x + w * 0.75, y),
+                        (x + w * 0.75, sy),
+                        (x + w, sy),
+                        (x + w * 0.5, y + h),
+                        (x, sy),
+                        (x + w * 0.25, sy),
+                    ]
+                }
+                PptArrowDirection::Up => {
+                    let head = (h * 0.36).min(w * 0.75);
+                    let sy = y + head;
+                    [
+                        (x + w * 0.25, y + h),
+                        (x + w * 0.75, y + h),
+                        (x + w * 0.75, sy),
+                        (x + w, sy),
+                        (x + w * 0.5, y),
+                        (x, sy),
+                        (x + w * 0.25, sy),
+                    ]
+                }
+            };
+            let mut body = PathBuilder::fill();
+            body.move_to(point(px(pts[0].0), px(pts[0].1)));
+            for &(px_x, px_y) in &pts[1..] {
+                body.line_to(point(px(px_x), px(px_y)));
+            }
+            body.close();
+            if let Ok(path) = body.build() {
+                window.paint_path(path, rgba(fill_col.to_u32_rgba()));
+            }
+            if let Some(sc) = stroke {
+                let mut outline = PathBuilder::stroke(px(stroke_px));
+                outline.move_to(point(px(pts[0].0), px(pts[0].1)));
+                for &(px_x, px_y) in &pts[1..] {
+                    outline.line_to(point(px(px_x), px(px_y)));
+                }
+                outline.line_to(point(px(pts[0].0), px(pts[0].1)));
+                if let Ok(path) = outline.build() {
+                    window.paint_path(path, rgba(sc.to_u32_rgba()));
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
 }
 
 fn render_ppt_table(
@@ -1476,7 +1769,7 @@ fn render_ppt_table(
                     cell_div.children(
                         cell.paragraphs
                             .iter()
-                            .map(|p| render_ppt_paragraph(p, pt_scale)),
+                            .map(|p| render_ppt_paragraph(p, pt_scale, false)),
                     )
                 }))
         }))

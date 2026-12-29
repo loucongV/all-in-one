@@ -136,12 +136,55 @@ pub enum PptAlign {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PptVerticalAlign {
+    #[default]
+    Top,
+    Middle,
+    Bottom,
+}
+
+/// Text body margins in PowerPoint points (`<a:bodyPr lIns/rIns/tIns/bIns>`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PptTextInsets {
+    pub left_pt: f32,
+    pub right_pt: f32,
+    pub top_pt: f32,
+    pub bottom_pt: f32,
+}
+
+impl Default for PptTextInsets {
+    fn default() -> Self {
+        // OOXML ECMA-376 default insets: 0.1 in left/right (7.2 pt), 0.05 in top/bottom (3.6 pt).
+        Self {
+            left_pt: 7.2,
+            right_pt: 7.2,
+            top_pt: 3.6,
+            bottom_pt: 3.6,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PptArrowDirection {
+    Right,
+    Left,
+    Down,
+    Up,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PptShapeKind {
     #[default]
     Rect,
     RoundRect,
     Ellipse,
-    Line,
+    Line {
+        flip_h: bool,
+        flip_v: bool,
+        arrow_start: bool,
+        arrow_end: bool,
+    },
+    Arrow(PptArrowDirection),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -158,6 +201,9 @@ pub struct PptParagraph {
     pub align: PptAlign,
     pub level: u8,
     pub bullet: Option<String>,
+    pub space_before_pt: f32,
+    pub space_after_pt: f32,
+    pub line_spacing_mult: f32,
     pub runs: Vec<PptRun>,
 }
 
@@ -191,6 +237,9 @@ pub enum PptElement {
         fill: Option<PptColor>,
         stroke: Option<PptColor>,
         stroke_pt: f32,
+        vertical_align: PptVerticalAlign,
+        insets: PptTextInsets,
+        no_wrap: bool,
         paragraphs: Vec<PptParagraph>,
     },
     Image {
@@ -1408,73 +1457,179 @@ fn parse_shape(
         inherited.map(|f| (f.x, f.y, f.cx, f.cy))
     })?;
     let rect = transform.map_emu_rect(x, y, cx, cy, ctx.slide_cx, ctx.slide_cy);
-    if !rect.is_visible() && sp.tag_name().name() != "cxnSp" {
-        return None;
-    }
-
     let sp_pr = sp
         .children()
         .find(|n| n.is_element() && n.tag_name().name() == "spPr");
     let is_connector = sp.tag_name().name() == "cxnSp";
-    let kind = if is_connector {
-        PptShapeKind::Line
+    let prst_geom = sp_pr
+        .and_then(|pr| {
+            pr.children()
+                .find(|n| n.is_element() && n.tag_name().name() == "prstGeom")
+        })
+        .and_then(|g| g.attribute("prst"));
+    let is_line_shape = is_connector
+        || matches!(
+            prst_geom,
+            Some(
+                "line"
+                    | "straightConnector1"
+                    | "bentConnector2"
+                    | "bentConnector3"
+                    | "curvedConnector2"
+                    | "curvedConnector3"
+            )
+        );
+    let visible = if is_line_shape {
+        rect.w > 0.0005 || rect.h > 0.0005
     } else {
-        match sp_pr
-            .and_then(|pr| {
-                pr.children()
-                    .find(|n| n.is_element() && n.tag_name().name() == "prstGeom")
-            })
-            .and_then(|g| g.attribute("prst"))
-        {
-            Some("roundRect" | "snipRoundRect" | "round2SameRect" | "round1Rect") => {
+        rect.is_visible()
+    };
+    if !visible {
+        return None;
+    }
+
+    let xfrm_node = sp_pr.and_then(|pr| {
+        pr.children()
+            .find(|n| n.is_element() && n.tag_name().name() == "xfrm")
+    });
+    let flip_h = xfrm_node
+        .and_then(|x| x.attribute("flipH"))
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let flip_v = xfrm_node
+        .and_then(|x| x.attribute("flipV"))
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+
+    let ln_node = sp_pr.and_then(|pr| {
+        pr.children()
+            .find(|n| n.is_element() && n.tag_name().name() == "ln")
+    });
+    let arrow_start = ln_node
+        .and_then(|ln| {
+            ln.children()
+                .find(|n| n.is_element() && n.tag_name().name() == "headEnd")
+        })
+        .and_then(|e| e.attribute("type"))
+        .is_some_and(|t| !t.eq_ignore_ascii_case("none"));
+    let arrow_end = ln_node
+        .and_then(|ln| {
+            ln.children()
+                .find(|n| n.is_element() && n.tag_name().name() == "tailEnd")
+        })
+        .and_then(|e| e.attribute("type"))
+        .is_some_and(|t| !t.eq_ignore_ascii_case("none"));
+
+    let kind = if is_line_shape {
+        PptShapeKind::Line {
+            flip_h,
+            flip_v,
+            arrow_start,
+            arrow_end,
+        }
+    } else {
+        match prst_geom {
+            Some("roundRect" | "snipRoundRect" | "round2SameRect" | "round1Rect" | "flowChartAlternateProcess") => {
                 PptShapeKind::RoundRect
             }
             Some("ellipse" | "oval") => PptShapeKind::Ellipse,
-            Some("line" | "straightConnector1") => PptShapeKind::Line,
+            Some("rightArrow" | "notchedRightArrow" | "stripedRightArrow") => {
+                PptShapeKind::Arrow(if flip_h {
+                    PptArrowDirection::Left
+                } else {
+                    PptArrowDirection::Right
+                })
+            }
+            Some("leftArrow") => PptShapeKind::Arrow(if flip_h {
+                PptArrowDirection::Right
+            } else {
+                PptArrowDirection::Left
+            }),
+            Some("downArrow") => PptShapeKind::Arrow(if flip_v {
+                PptArrowDirection::Up
+            } else {
+                PptArrowDirection::Down
+            }),
+            Some("upArrow") => PptShapeKind::Arrow(if flip_v {
+                PptArrowDirection::Down
+            } else {
+                PptArrowDirection::Up
+            }),
             _ => PptShapeKind::Rect,
         }
     };
 
-    let fill = sp_pr.and_then(|pr| extract_fill_color(pr, ctx.theme)).or_else(|| {
-        // Fallback to `<p:style><a:fillRef>` when no explicit fill or `<a:noFill/>` is set.
-        let has_no_fill = sp_pr.is_some_and(|pr| {
-            pr.children()
+    let fill = if is_line_shape {
+        None
+    } else {
+        sp_pr.and_then(|pr| extract_fill_color(pr, ctx.theme)).or_else(|| {
+            // Fallback to `<p:style><a:fillRef>` when no explicit fill or `<a:noFill/>` is set.
+            let has_no_fill = sp_pr.is_some_and(|pr| {
+                pr.children()
+                    .any(|n| n.is_element() && n.tag_name().name() == "noFill")
+            });
+            if has_no_fill {
+                return None;
+            }
+            let style = sp
+                .children()
+                .find(|n| n.is_element() && n.tag_name().name() == "style")?;
+            let fill_ref = style
+                .children()
+                .find(|n| n.is_element() && n.tag_name().name() == "fillRef")?;
+            let idx = fill_ref
+                .attribute("idx")
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(0);
+            if idx == 0 {
+                return None;
+            }
+            extract_color_from_container(fill_ref, ctx.theme)
+        })
+    };
+
+    let (stroke, stroke_pt) = {
+        let explicit_no_stroke = ln_node.is_some_and(|ln| {
+            ln.children()
                 .any(|n| n.is_element() && n.tag_name().name() == "noFill")
         });
-        if has_no_fill || is_connector {
-            return None;
-        }
-        let style = sp
-            .children()
-            .find(|n| n.is_element() && n.tag_name().name() == "style")?;
-        let fill_ref = style
-            .children()
-            .find(|n| n.is_element() && n.tag_name().name() == "fillRef")?;
-        let idx = fill_ref
-            .attribute("idx")
-            .and_then(|v| v.parse::<u32>().ok())
-            .unwrap_or(0);
-        if idx == 0 {
-            return None;
-        }
-        extract_color_from_container(fill_ref, ctx.theme)
-    });
+        let explicit_color = ln_node.and_then(|ln| extract_fill_color(ln, ctx.theme));
+        let style_color = if explicit_color.is_none() && !explicit_no_stroke {
+            sp.children()
+                .find(|n| n.is_element() && n.tag_name().name() == "style")
+                .and_then(|st| {
+                    st.children()
+                        .find(|n| n.is_element() && n.tag_name().name() == "lnRef")
+                })
+                .filter(|lr| {
+                    lr.attribute("idx")
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .unwrap_or(0)
+                        > 0
+                })
+                .and_then(|lr| extract_color_from_container(lr, ctx.theme))
+        } else {
+            None
+        };
+        let width_pt = ln_node
+            .and_then(|ln| ln.attribute("w"))
+            .and_then(|w| w.parse::<f64>().ok())
+            .map(|emu| (emu / EMUS_PER_PT).max(0.75) as f32)
+            .unwrap_or(if is_line_shape { 1.5 } else { 1.0 });
+        (explicit_color.or(style_color), width_pt)
+    };
 
-    let (stroke, stroke_pt) = sp_pr
-        .and_then(|pr| {
-            pr.children()
-                .find(|n| n.is_element() && n.tag_name().name() == "ln")
-        })
-        .map(|ln| {
-            let color = extract_fill_color(ln, ctx.theme);
-            let width_pt = ln
-                .attribute("w")
-                .and_then(|w| w.parse::<f64>().ok())
-                .map(|emu| (emu / EMUS_PER_PT).max(0.75) as f32)
-                .unwrap_or(1.0);
-            (color, width_pt)
-        })
-        .unwrap_or((None, 0.0));
+    let is_text_box = sp
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "cNvSpPr")
+        .and_then(|n| n.attribute("txBox"))
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+
+    let tx_body = sp
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "txBody");
+    let (vertical_align, insets, no_wrap) = parse_body_pr(
+        tx_body,
+        !is_text_box && (fill.is_some() || stroke.is_some()),
+    );
 
     let default_pt = inherited.and_then(|f| f.default_font_pt).unwrap_or(match ph_type {
         Some("ctrTitle" | "title") => 32.0,
@@ -1490,14 +1645,12 @@ fn parse_shape(
         PptColor::DARK_TEXT
     };
 
-    let paragraphs = sp
-        .children()
-        .find(|n| n.is_element() && n.tag_name().name() == "txBody")
+    let paragraphs = tx_body
         .map(|tx| parse_paragraphs(tx, ctx.theme, default_pt, default_bold, default_text_color))
         .unwrap_or_default();
 
     // Omit invisible empty placeholder frames with no fill, no stroke, and no text.
-    if fill.is_none() && stroke.is_none() && paragraphs.is_empty() {
+    if fill.is_none() && stroke.is_none() && paragraphs.is_empty() && !is_line_shape {
         return None;
     }
 
@@ -1520,6 +1673,9 @@ fn parse_shape(
             fill,
             stroke,
             stroke_pt,
+            vertical_align,
+            insets,
+            no_wrap,
             paragraphs,
         },
         maybe_title,
@@ -1717,6 +1873,81 @@ fn parse_chart_summary<R: Read + std::io::Seek>(
     (title, series)
 }
 
+fn parse_body_pr(
+    tx_body: Option<Node>,
+    default_middle: bool,
+) -> (PptVerticalAlign, PptTextInsets, bool) {
+    let default_align = if default_middle {
+        PptVerticalAlign::Middle
+    } else {
+        PptVerticalAlign::Top
+    };
+    let mut insets = PptTextInsets::default();
+    let Some(body_pr) = tx_body.and_then(|tx| {
+        tx.children()
+            .find(|n| n.is_element() && n.tag_name().name() == "bodyPr")
+    }) else {
+        return (default_align, insets, false);
+    };
+
+    let vertical_align = match body_pr.attribute("anchor") {
+        Some("t") => PptVerticalAlign::Top,
+        Some("ctr") => PptVerticalAlign::Middle,
+        Some("b") => PptVerticalAlign::Bottom,
+        _ => default_align,
+    };
+    let parse_emu_pt = |attr: &str| {
+        body_pr
+            .attribute(attr)
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|emu| (emu / EMUS_PER_PT).max(0.0) as f32)
+    };
+    if let Some(v) = parse_emu_pt("lIns") {
+        insets.left_pt = v;
+    }
+    if let Some(v) = parse_emu_pt("rIns") {
+        insets.right_pt = v;
+    }
+    if let Some(v) = parse_emu_pt("tIns") {
+        insets.top_pt = v;
+    }
+    if let Some(v) = parse_emu_pt("bIns") {
+        insets.bottom_pt = v;
+    }
+    let no_wrap = body_pr
+        .attribute("wrap")
+        .is_some_and(|w| w.eq_ignore_ascii_case("none"));
+
+    (vertical_align, insets, no_wrap)
+}
+
+fn parse_spacing_pts(p_pr: Option<Node>, tag: &str) -> f32 {
+    p_pr.and_then(|pr| pr.children().find(|n| n.is_element() && n.tag_name().name() == tag))
+        .and_then(|spc| {
+            spc.children()
+                .find(|n| n.is_element() && n.tag_name().name() == "spcPts")
+        })
+        .and_then(|pts| pts.attribute("val"))
+        .and_then(|v| v.parse::<f32>().ok())
+        .map(|v| (v / 100.0).clamp(0.0, 48.0))
+        .unwrap_or(0.0)
+}
+
+fn parse_line_spacing_mult(p_pr: Option<Node>) -> f32 {
+    p_pr.and_then(|pr| {
+        pr.children()
+            .find(|n| n.is_element() && n.tag_name().name() == "lnSpc")
+    })
+    .and_then(|ln| {
+        ln.children()
+            .find(|n| n.is_element() && n.tag_name().name() == "spcPct")
+    })
+    .and_then(|pct| pct.attribute("val"))
+    .and_then(|v| v.parse::<f32>().ok())
+    .map(|v| (v / 100_000.0).clamp(0.95, 2.5))
+    .unwrap_or(1.18)
+}
+
 fn parse_paragraphs(
     tx_body: Node,
     theme: &HashMap<String, PptColor>,
@@ -1744,6 +1975,26 @@ fn parse_paragraphs(
             .and_then(|v| v.parse::<u8>().ok())
             .unwrap_or(0);
         let bullet = parse_bullet(p_pr, &mut auto_num_counter);
+        let space_before_pt = parse_spacing_pts(p_pr, "spcBef");
+        let space_after_pt = parse_spacing_pts(p_pr, "spcAft");
+        let line_spacing_mult = parse_line_spacing_mult(p_pr);
+
+        let def_r_pr = p_pr.and_then(|pr| {
+            pr.children()
+                .find(|n| n.is_element() && n.tag_name().name() == "defRPr")
+        });
+        let p_default_font_pt = def_r_pr
+            .and_then(|n| n.attribute("sz"))
+            .and_then(|v| v.parse::<f32>().ok())
+            .map(|sz| sz / 100.0)
+            .unwrap_or(default_font_pt);
+        let p_default_bold = def_r_pr
+            .and_then(|n| n.attribute("b"))
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(default_bold);
+        let p_default_color = def_r_pr
+            .and_then(|n| extract_fill_color(n, theme))
+            .unwrap_or(default_color);
 
         let mut runs = Vec::new();
         for child in p.children().filter(|n| n.is_element()) {
@@ -1764,18 +2015,18 @@ fn parse_paragraphs(
                         .and_then(|n| n.attribute("sz"))
                         .and_then(|v| v.parse::<f32>().ok())
                         .map(|sz| sz / 100.0)
-                        .unwrap_or(default_font_pt);
+                        .unwrap_or(p_default_font_pt);
                     let bold = r_pr
                         .and_then(|n| n.attribute("b"))
                         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-                        .unwrap_or(default_bold);
+                        .unwrap_or(p_default_bold);
                     let italic = r_pr
                         .and_then(|n| n.attribute("i"))
                         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                         .unwrap_or(false);
                     let color = r_pr
                         .and_then(|n| extract_fill_color(n, theme))
-                        .or(Some(default_color));
+                        .or(Some(p_default_color));
                     runs.push(PptRun {
                         text: text.to_owned(),
                         font_size_pt,
@@ -1787,10 +2038,10 @@ fn parse_paragraphs(
                 "br" => {
                     runs.push(PptRun {
                         text: "\n".to_owned(),
-                        font_size_pt: default_font_pt,
-                        bold: default_bold,
+                        font_size_pt: p_default_font_pt,
+                        bold: p_default_bold,
                         italic: false,
-                        color: Some(default_color),
+                        color: Some(p_default_color),
                     });
                 }
                 _ => {}
@@ -1801,6 +2052,9 @@ fn parse_paragraphs(
                 align,
                 level,
                 bullet,
+                space_before_pt,
+                space_after_pt,
+                line_spacing_mult,
                 runs,
             });
         }
@@ -2328,5 +2582,101 @@ mod tests {
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         assert_eq!(sorted, vec!["Slide1.PNG", "Slide2.PNG", "Slide10.PNG"]);
+    }
+
+    #[test]
+    fn parses_body_pr_insets_vertical_alignment_small_fonts_and_vertical_arrow_lines() {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut cursor);
+            let opts = SimpleFileOptions::default();
+            let entries: &[(&str, &[u8])] = &[
+                (
+                    "ppt/presentation.xml",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+  <p:sldSz cx="12192000" cy="6858000"/>
+</p:presentation>"#,
+                ),
+                (
+                    "ppt/_rels/presentation.xml.rels",
+                    br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+</Relationships>"#,
+                ),
+                (
+                    "ppt/slides/slide1.xml",
+                    r#"<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+       xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld><p:spTree>
+    <p:sp>
+      <p:nvSpPr><p:cNvPr id="2" name="Banner"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+      <p:spPr>
+        <a:xfrm><a:off x="609600" y="1371600"/><a:ext cx="10972800" cy="457200"/></a:xfrm>
+        <a:prstGeom prst="roundRect"/>
+        <a:solidFill><a:srgbClr val="EBF3FF"/></a:solidFill>
+      </p:spPr>
+      <p:txBody>
+        <a:bodyPr anchor="ctr" tIns="0" bIns="0" lIns="127000" rIns="127000"/>
+        <a:p><a:pPr algn="ctr"/><a:r><a:rPr sz="1100"/><a:t>小字号说明</a:t></a:r></a:p>
+      </p:txBody>
+    </p:sp>
+    <p:sp>
+      <p:nvSpPr><p:cNvPr id="3" name="VLine"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+      <p:spPr>
+        <a:xfrm><a:off x="2438400" y="3429000"/><a:ext cx="0" cy="685800"/></a:xfrm>
+        <a:prstGeom prst="line"/>
+        <a:ln w="19050"><a:solidFill><a:srgbClr val="2563EB"/></a:solidFill><a:tailEnd type="triangle"/></a:ln>
+      </p:spPr>
+    </p:sp>
+  </p:spTree></p:cSld>
+</p:sld>"#.as_bytes(),
+                ),
+            ];
+            for (name, content) in entries {
+                zip.start_file(*name, opts).unwrap();
+                zip.write_all(content).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        let deck = parse_pptx_bytes(&cursor.into_inner(), None).unwrap();
+        let els = &deck.slides[0].elements;
+        assert_eq!(els.len(), 2);
+        match &els[0] {
+            PptElement::Shape {
+                vertical_align,
+                insets,
+                paragraphs,
+                ..
+            } => {
+                assert_eq!(*vertical_align, PptVerticalAlign::Middle);
+                assert_eq!(insets.top_pt, 0.0);
+                assert_eq!(insets.bottom_pt, 0.0);
+                assert!((insets.left_pt - 10.0).abs() < 0.1);
+                assert_eq!(paragraphs[0].runs[0].font_size_pt, 11.0);
+            }
+            other => panic!("expected Shape, got {other:?}"),
+        }
+        match &els[1] {
+            PptElement::Shape {
+                kind:
+                    PptShapeKind::Line {
+                        arrow_end,
+                        arrow_start,
+                        ..
+                    },
+                stroke,
+                ..
+            } => {
+                assert!(*arrow_end);
+                assert!(!*arrow_start);
+                assert_eq!(*stroke, Some(PptColor::rgb(0x25, 0x63, 0xEB)));
+            }
+            other => panic!("expected vertical arrow Line, got {other:?}"),
+        }
     }
 }
