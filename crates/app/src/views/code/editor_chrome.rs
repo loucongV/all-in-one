@@ -17,6 +17,7 @@ use crate::theme::{
 };
 use crate::ui::popover_shadow;
 
+use super::copy_path::CopyPathKind;
 use super::icons::render_file_icon;
 use super::{CodeWorkbenchView, CopyPathOption, EditorPane, SplitDirection};
 
@@ -150,41 +151,56 @@ pub(super) fn append_copy_path_submenu(
         .map(|entity| entity.read(cx).build_copy_path_options(&path, is_dir, cx))
         .unwrap_or_default();
 
-    menu.submenu("复制路径 / 引用", window, cx, move |mut sub, _, _| {
-        for option in options.clone() {
-            let view_ref = view.clone();
-            let label = option.label;
-            let toast = option.toast;
-            let value = option.value;
-            let preview = compact_menu_path_preview(&value, 44);
-            sub = sub.item(
-                PopupMenuItem::element(move |_, _| {
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_4()
-                        .child(div().flex_shrink_0().child(label))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .max_w(px(280.0))
-                                .truncate()
-                                .text_size(crate::theme::text_caption())
-                                .text_color(c(TEXT_MUTED))
-                                .child(preview.clone()),
-                        )
-                })
-                .on_click(move |_, _, cx| {
-                    let _ = view_ref.update(cx, |this, cx| {
-                        this.copy_path_value(value.clone(), toast, cx);
-                    });
-                }),
-            );
-        }
-        sub.min_w(px(280.0))
-    })
+    menu.submenu_with_icon(
+        Some(IconName::Copy.into()),
+        "复制路径 / 引用",
+        window,
+        cx,
+        move |mut sub, _, _| {
+            for option in options.clone() {
+                let view_ref = view.clone();
+                let label = option.label;
+                let toast = option.toast;
+                let value = option.value;
+                let item_icon = match option.kind {
+                    CopyPathKind::Absolute => IconName::Link,
+                    CopyPathKind::FileName => IconName::FileText,
+                    CopyPathKind::ContentRoot => IconName::Folder,
+                    CopyPathKind::RepositoryRoot => IconName::GitBranch,
+                    CopyPathKind::SourceRoot => IconName::Code,
+                    CopyPathKind::PathWithLine => IconName::Hash,
+                };
+                let preview = compact_menu_path_preview(&value, 44);
+                sub = sub.item(
+                    PopupMenuItem::element(move |_, _| {
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_4()
+                            .child(div().flex_shrink_0().child(label))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .max_w(px(280.0))
+                                    .truncate()
+                                    .text_size(crate::theme::text_caption())
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(preview.clone()),
+                            )
+                    })
+                    .icon(item_icon)
+                    .on_click(move |_, _, cx| {
+                        let _ = view_ref.update(cx, |this, cx| {
+                            this.copy_path_value(value.clone(), toast, cx);
+                        });
+                    }),
+                );
+            }
+            sub.min_w(px(300.0))
+        },
+    )
 }
 
 /// Keeps the tail of long paths visible inside menu previews (e.g. `.../src/main/App.java`).
@@ -223,21 +239,29 @@ pub(super) fn build_tree_row_context_menu(
 
     let menu = if is_dir {
         menu.item(
-            PopupMenuItem::new(if expanded { "折叠目录" } else { "展开目录" }).on_click(
-                move |_, _, cx| {
+            PopupMenuItem::new(if expanded { "折叠目录" } else { "展开目录" })
+                .icon(if expanded {
+                    IconName::ChevronsDownUp
+                } else {
+                    IconName::ChevronsUpDown
+                })
+                .on_click(move |_, _, cx| {
                     let _ = v_primary.update(cx, |this, cx| {
                         this.toggle_tree_dir(p_primary.clone(), cx);
                     });
-                },
-            ),
+                }),
         )
         .separator()
     } else {
-        menu.item(PopupMenuItem::new("打开").on_click(move |_, w, cx| {
-            let _ = v_primary.update(cx, |this, cx| {
-                this.open_file(p_primary.clone(), this.active_pane, None, true, w, cx);
-            });
-        }))
+        menu.item(
+            PopupMenuItem::new("打开")
+                .icon(IconName::FileText)
+                .on_click(move |_, w, cx| {
+                    let _ = v_primary.update(cx, |this, cx| {
+                        this.open_file(p_primary.clone(), this.active_pane, None, true, w, cx);
+                    });
+                }),
+        )
         .item(
             PopupMenuItem::new("向右分屏打开")
                 .icon(IconName::Columns2)
@@ -344,6 +368,7 @@ pub(super) fn build_tab_context_menu(
                             .child("Ctrl+W"),
                     )
             })
+            .icon(IconName::X)
             .on_click(move |_, w, cx| {
                 let _ = v_close.update(cx, |this, cx| {
                     this.close_tab(&p_close, pane, w, cx);
@@ -352,6 +377,7 @@ pub(super) fn build_tab_context_menu(
         )
         .item(
             PopupMenuItem::new("关闭其他标签")
+                .icon(IconName::CopyX)
                 .disabled(!has_others)
                 .on_click(move |_, w, cx| {
                     let _ = v_other.update(cx, |this, cx| {
@@ -359,13 +385,18 @@ pub(super) fn build_tab_context_menu(
                     });
                 }),
         )
-        .item(PopupMenuItem::new("关闭全部标签").on_click(move |_, w, cx| {
-            let _ = v_all.update(cx, |this, cx| {
-                this.close_all_tabs(pane, w, cx);
-            });
-        }))
+        .item(
+            PopupMenuItem::new("关闭全部标签")
+                .icon(IconName::CircleX)
+                .on_click(move |_, w, cx| {
+                    let _ = v_all.update(cx, |this, cx| {
+                        this.close_all_tabs(pane, w, cx);
+                    });
+                }),
+        )
         .item(
             PopupMenuItem::new("关闭左侧标签")
+                .icon(IconName::ArrowLeftToLine)
                 .disabled(!has_left)
                 .on_click(move |_, w, cx| {
                     let _ = v_left.update(cx, |this, cx| {
@@ -375,6 +406,7 @@ pub(super) fn build_tab_context_menu(
         )
         .item(
             PopupMenuItem::new("关闭右侧标签")
+                .icon(IconName::ArrowRightToLine)
                 .disabled(!has_right)
                 .on_click(move |_, w, cx| {
                     let _ = v_right.update(cx, |this, cx| {
@@ -419,18 +451,22 @@ pub(super) fn build_tab_context_menu(
                     });
                 }),
         )
-        .item(PopupMenuItem::new("向右分屏并移动").on_click(move |_, w, cx| {
-            let _ = v_move_right.update(cx, |this, cx| {
-                this.split_open(
-                    p_move_right.clone(),
-                    pane,
-                    SplitDirection::Right,
-                    true,
-                    w,
-                    cx,
-                );
-            });
-        }))
+        .item(
+            PopupMenuItem::new("向右分屏并移动")
+                .icon(IconName::PanelRight)
+                .on_click(move |_, w, cx| {
+                    let _ = v_move_right.update(cx, |this, cx| {
+                        this.split_open(
+                            p_move_right.clone(),
+                            pane,
+                            SplitDirection::Right,
+                            true,
+                            w,
+                            cx,
+                        );
+                    });
+                }),
+        )
         .item(
             PopupMenuItem::new("向下分屏")
                 .icon(IconName::Rows2)
@@ -447,18 +483,22 @@ pub(super) fn build_tab_context_menu(
                     });
                 }),
         )
-        .item(PopupMenuItem::new("向下分屏并移动").on_click(move |_, w, cx| {
-            let _ = v_move_down.update(cx, |this, cx| {
-                this.split_open(
-                    p_move_down.clone(),
-                    pane,
-                    SplitDirection::Down,
-                    true,
-                    w,
-                    cx,
-                );
-            });
-        }))
+        .item(
+            PopupMenuItem::new("向下分屏并移动")
+                .icon(IconName::PanelBottom)
+                .on_click(move |_, w, cx| {
+                    let _ = v_move_down.update(cx, |this, cx| {
+                        this.split_open(
+                            p_move_down.clone(),
+                            pane,
+                            SplitDirection::Down,
+                            true,
+                            w,
+                            cx,
+                        );
+                    });
+                }),
+        )
         .min_w(px(195.0))
 }
 
@@ -538,6 +578,7 @@ pub(super) fn build_code_area_context_menu(
             )
             .item(
                 PopupMenuItem::new("文件内替换 (Ctrl+R)")
+                    .icon(IconName::Replace)
                     .disabled(readonly)
                     .on_click(move |_, w, cx| {
                         let _ = v_replace.update(cx, |this, cx| {
@@ -546,25 +587,33 @@ pub(super) fn build_code_area_context_menu(
                     }),
             )
             .separator()
-            .item(PopupMenuItem::new("跳转到定义 / 调用处 (Ctrl+B)").on_click(
-                move |_, w, cx| {
-                    let _ = v_def.update(cx, |this, cx| {
-                        this.trigger_code_navigation(false, w, cx);
-                    });
-                },
-            ))
-            .item(PopupMenuItem::new("跳转到实现 (Ctrl+Alt+B)").on_click(move |_, w, cx| {
-                let _ = v_impl.update(cx, |this, cx| {
-                    this.trigger_code_navigation(true, w, cx);
-                });
-            }))
-            .item(PopupMenuItem::new("查找用法 / 调用处 (Alt+F7)").on_click(
-                move |_, w, cx| {
-                    let _ = v_usages.update(cx, |this, cx| {
-                        this.trigger_find_usages(w, cx);
-                    });
-                },
-            ))
+            .item(
+                PopupMenuItem::new("跳转到定义 / 调用处 (Ctrl+B)")
+                    .icon(IconName::CornerDownRight)
+                    .on_click(move |_, w, cx| {
+                        let _ = v_def.update(cx, |this, cx| {
+                            this.trigger_code_navigation(false, w, cx);
+                        });
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("跳转到实现 (Ctrl+Alt+B)")
+                    .icon(IconName::ArrowDownRight)
+                    .on_click(move |_, w, cx| {
+                        let _ = v_impl.update(cx, |this, cx| {
+                            this.trigger_code_navigation(true, w, cx);
+                        });
+                    }),
+            )
+            .item(
+                PopupMenuItem::new("查找用法 / 调用处 (Alt+F7)")
+                    .icon(IconName::ListTree)
+                    .on_click(move |_, w, cx| {
+                        let _ = v_usages.update(cx, |this, cx| {
+                            this.trigger_find_usages(w, cx);
+                        });
+                    }),
+            )
             .separator()
             .item(
                 PopupMenuItem::new("复制")
@@ -577,6 +626,7 @@ pub(super) fn build_code_area_context_menu(
             )
             .item(
                 PopupMenuItem::new("剪切")
+                    .icon(IconName::Scissors)
                     .disabled(readonly || !has_selection)
                     .on_click(move |_, w, cx| {
                         ed_cut.update(cx, |st, cx| st.focus(w, cx));
@@ -592,10 +642,14 @@ pub(super) fn build_code_area_context_menu(
                         w.dispatch_action(Box::new(gpui_base::input::Paste), cx);
                     }),
             )
-            .item(PopupMenuItem::new("全选").on_click(move |_, w, cx| {
-                ed_all.update(cx, |st, cx| st.focus(w, cx));
-                w.dispatch_action(Box::new(gpui_base::input::SelectAll), cx);
-            }));
+            .item(
+                PopupMenuItem::new("全选")
+                    .icon(IconName::SquareDashed)
+                    .on_click(move |_, w, cx| {
+                        ed_all.update(cx, |st, cx| st.focus(w, cx));
+                        w.dispatch_action(Box::new(gpui_base::input::SelectAll), cx);
+                    }),
+            );
     }
 
     menu.min_w(px(210.0))
