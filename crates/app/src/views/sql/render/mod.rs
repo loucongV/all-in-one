@@ -1144,7 +1144,6 @@ impl SqlWorkbenchView {
                 let tid_next = tab.id.clone();
                 let tid_clear_where = tab.id.clone();
                 let tid_clear_order = tab.id.clone();
-                let tid_apply = tab.id.clone();
                 let sid_ddl = source_id.clone();
                 let db_ddl = database.clone().unwrap_or_default();
                 let sc_ddl = schema.clone();
@@ -1261,55 +1260,6 @@ impl SqlWorkbenchView {
                                                 window,
                                                 cx,
                                             )),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("sql-td-apply")
-                                            .w(px(20.0))
-                                            .h(px(20.0))
-                                            .ml_1()
-                                            .mr(px(3.0))
-                                            .flex_shrink_0()
-                                            .rounded(px(RADIUS_SM))
-                                            .cursor_pointer()
-                                            .when(any_focused, |d| d.bg(c(ACCENT_GREEN_BG)))
-                                            .hover(|s| s.bg(c(BG_HOVER)))
-                                            .tooltip(tip("执行筛选与排序 (Enter)"))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation();
-                                            })
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                if let Some(tab) = this
-                                                    .tabs
-                                                    .iter_mut()
-                                                    .find(|t| t.id == tid_apply)
-                                                    && let SqlTabKind::TableData {
-                                                        offset,
-                                                        clause_completion,
-                                                        ..
-                                                    } = &mut tab.kind
-                                                {
-                                                    *offset = 0;
-                                                    *clause_completion = None;
-                                                }
-                                                this.reload_table_data_tab(
-                                                    tid_apply.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            }))
-                                            .child(
-                                                icon(IconName::Play, 10.5).text_color(
-                                                    if any_focused {
-                                                        c(ACCENT_GREEN_TEXT)
-                                                    } else {
-                                                        c(TEXT_MUTED)
-                                                    },
-                                                ),
-                                            ),
                                     ),
                             )
                             .child(
