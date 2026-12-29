@@ -36,7 +36,7 @@ impl AioApp {
                         file_basename(path),
                         Some(path.clone()),
                         true,
-                        !*is_diff && is_markdown_path(path),
+                        !*is_diff && (is_markdown_path(path) || is_svg_path(path)),
                     ),
                     Some(PreviewContent::Image { path, .. }) => {
                         (file_basename(path), Some(path.clone()), false, false)
@@ -253,7 +253,7 @@ impl AioApp {
                                         path,
                                         is_diff: false,
                                         ..
-                                    }) if self.preview_raw || !is_markdown_path(path)
+                                    }) if self.preview_raw || !(is_markdown_path(path) || is_svg_path(path))
                                 ),
                                 |d| {
                                     d.child(
@@ -407,7 +407,7 @@ impl AioApp {
             ..
         }) = &self.preview
         {
-            let use_code_editor = self.preview_raw || !is_markdown_path(path);
+            let use_code_editor = self.preview_raw || !(is_markdown_path(path) || is_svg_path(path));
             if use_code_editor {
                 return div()
                     .flex_1()
@@ -425,6 +425,21 @@ impl AioApp {
                     )
                     .into_any_element();
             }
+        }
+
+        // Full-height interactive SVG canvas (no outer document scroll fighting 2D pan/zoom)
+        if let Some(PreviewContent::Text {
+            path,
+            content,
+            is_diff: false,
+        }) = &self.preview
+            && is_svg_path(path)
+        {
+            return crate::views::mermaid::render_svg_preview_pane(
+                format!("inspector-svg-{path}"),
+                content,
+                cx,
+            );
         }
 
         // Full-bleed borderless reading canvas for Markdown, diffs, images, and errors
@@ -629,6 +644,16 @@ fn is_markdown_path(path: &str) -> bool {
             .extension()
             .and_then(|e| e.to_str()),
         Some("md" | "markdown" | "mdx")
+    )
+}
+
+fn is_svg_path(path: &str) -> bool {
+    let lower = file_basename(path).to_ascii_lowercase();
+    matches!(
+        std::path::Path::new(&lower)
+            .extension()
+            .and_then(|e| e.to_str()),
+        Some("svg")
     )
 }
 

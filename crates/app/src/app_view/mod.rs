@@ -1286,11 +1286,11 @@ impl AioApp {
 
         let weak_for_mermaid = cx.entity().downgrade();
         crate::views::mermaid::register_mermaid_lightbox_host(
-            move |source, initial_zoom, cx| {
+            move |kind, source, initial_zoom, svg_light_canvas, cx| {
                 let weak = weak_for_mermaid.clone();
                 cx.defer(move |cx| {
                     let _ = weak.update(cx, |app, cx| {
-                        app.open_mermaid_preview(source, initial_zoom, cx);
+                        app.open_mermaid_preview(kind, source, initial_zoom, svg_light_canvas, cx);
                     });
                 });
             },
@@ -1842,18 +1842,26 @@ impl AioApp {
 
     pub fn open_mermaid_preview(
         &mut self,
+        kind: crate::views::mermaid::VectorDiagramSourceKind,
         source: String,
         initial_zoom: Option<f32>,
+        svg_light_canvas: Option<bool>,
         cx: &mut Context<Self>,
     ) {
         self.close_machine_load_popover(cx);
         self.modal_error = None;
         self.ppt_preview_viewer = None;
-        crate::views::mermaid::prepare_mermaid_modal(&source, initial_zoom, cx);
+        crate::views::mermaid::prepare_mermaid_modal(
+            kind,
+            &source,
+            initial_zoom,
+            svg_light_canvas,
+            cx,
+        );
         let weak = cx.entity().downgrade();
         let viewer_source = source.clone();
         let viewer = cx.new(|_| {
-            crate::views::mermaid::MermaidModalView::new(viewer_source, move |cx| {
+            crate::views::mermaid::MermaidModalView::new(kind, viewer_source, move |cx| {
                 let weak = weak.clone();
                 cx.defer(move |cx| {
                     let _ = weak.update(cx, |app, cx| app.close_modal(cx));

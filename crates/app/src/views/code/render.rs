@@ -20,7 +20,8 @@ use super::editor_chrome::{
 };
 use super::git::{CodeSideTool, GitLogDockSide};
 use super::icons::{
-    disambiguate_tab_names, file_name_of, is_markdown_path, project_badge_style, render_dir_icon,
+    disambiguate_tab_names, file_name_of, is_previewable_markup_path, is_svg_path,
+    project_badge_style, render_dir_icon,
     render_file_icon,
 };
 use super::{
@@ -1389,7 +1390,7 @@ impl CodeWorkbenchView {
                 .when_some(
                     active_path
                         .as_ref()
-                        .filter(|p| is_markdown_path(p))
+                        .filter(|p| is_previewable_markup_path(p))
                         .cloned(),
                     |d, md_path| {
                         let cur_mode = self.markdown_mode_for(&md_path);
@@ -1567,12 +1568,13 @@ impl CodeWorkbenchView {
                 );
             }
             let content_el = self.buffers.get(&path).map(|buf| {
-                let is_md = is_markdown_path(&path);
-                        let md_mode = if is_md {
-                            self.markdown_mode_for(&path)
-                        } else {
-                            MarkdownViewMode::Source
-                        };
+                let is_svg = is_svg_path(&path);
+                let is_previewable = is_previewable_markup_path(&path);
+                let md_mode = if is_previewable {
+                    self.markdown_mode_for(&path)
+                } else {
+                    MarkdownViewMode::Source
+                };
 
                         let editor_path = path.clone();
                         let hovering_gutter_icon = self
@@ -1800,17 +1802,40 @@ impl CodeWorkbenchView {
                         match md_mode {
                             MarkdownViewMode::Source => make_editor(cx).w_full().into_any_element(),
                             MarkdownViewMode::Preview => {
-                                let md_text = buf.editor.read(cx).value();
-                                self.render_markdown_preview(
-                                    &path,
-                                    pane,
-                                    md_text.as_ref(),
-                                    agent_sessions,
-                                    cx,
-                                )
+                                let text = buf.editor.read(cx).value();
+                                if is_svg {
+                                    crate::views::mermaid::render_svg_preview_pane(
+                                        format!("code-svg-preview-{pane:?}-{}", path.display()),
+                                        text.as_ref(),
+                                        cx,
+                                    )
+                                } else {
+                                    self.render_markdown_preview(
+                                        &path,
+                                        pane,
+                                        text.as_ref(),
+                                        agent_sessions,
+                                        cx,
+                                    )
+                                }
                             }
                             MarkdownViewMode::Split => {
-                                let md_text = buf.editor.read(cx).value();
+                                let text = buf.editor.read(cx).value();
+                                let preview_el = if is_svg {
+                                    crate::views::mermaid::render_svg_preview_pane(
+                                        format!("code-svg-split-{pane:?}-{}", path.display()),
+                                        text.as_ref(),
+                                        cx,
+                                    )
+                                } else {
+                                    self.render_markdown_preview(
+                                        &path,
+                                        pane,
+                                        text.as_ref(),
+                                        agent_sessions,
+                                        cx,
+                                    )
+                                };
                                 div()
                                     .flex_1()
                                     .min_h_0()
@@ -1820,13 +1845,7 @@ impl CodeWorkbenchView {
                                     .overflow_hidden()
                                     .child(make_editor(cx))
                                     .child(div().w(px(1.0)).h_full().flex_shrink_0().bg(c(BORDER_SUBTLE)))
-                                    .child(self.render_markdown_preview(
-                                        &path,
-                                        pane,
-                                        md_text.as_ref(),
-                                        agent_sessions,
-                                        cx,
-                                    ))
+                                    .child(preview_el)
                                     .into_any_element()
                             }
                         }

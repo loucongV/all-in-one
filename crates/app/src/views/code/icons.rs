@@ -24,6 +24,16 @@ pub(super) fn is_markdown_path(path: &Path) -> bool {
         .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown" | "mdx"))
 }
 
+pub(super) fn is_svg_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+}
+
+pub(super) fn is_previewable_markup_path(path: &Path) -> bool {
+    is_markdown_path(path) || is_svg_path(path)
+}
+
 pub(super) fn file_name_of(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())

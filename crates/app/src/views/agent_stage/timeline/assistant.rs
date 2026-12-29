@@ -224,10 +224,7 @@ impl AioApp {
             )
         } else {
             let norm = crate::views::markdown::normalize_cjk_markdown_emphasis(text);
-            let has_mermaid = norm.contains("```mermaid")
-                || norm.contains("```Mermaid")
-                || norm.contains("~~~mermaid")
-                || norm.contains("~~~Mermaid");
+            let has_mermaid = crate::views::markdown::contains_mermaid_or_svg_fence(&norm);
             // Defer shell-block scanning while streaming so partial chunks skip fence scans.
             let shells = if is_streaming {
                 (Vec::new(), false)
@@ -445,6 +442,13 @@ impl AioApp {
                             crate::views::markdown::MarkdownSegment::Mermaid(code) => {
                                 md_col = md_col.child(crate::views::mermaid::render_mermaid_card(
                                     format!("md-{session_id}-{idx}-m{seg_idx}"),
+                                    code,
+                                    cx,
+                                ));
+                            }
+                            crate::views::markdown::MarkdownSegment::Svg(code) => {
+                                md_col = md_col.child(crate::views::mermaid::render_svg_card(
+                                    format!("md-{session_id}-{idx}-s{seg_idx}"),
                                     code,
                                     cx,
                                 ));

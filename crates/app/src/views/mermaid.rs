@@ -69,6 +69,12 @@ const MODAL_CARD_ID: &str = "aio-mermaid-lightbox";
 
 const AIO_MERMAID_FONT_FAMILY: &str = "Inter, \"Microsoft YaHei\", \"PingFang SC\", \"Noto Sans CJK SC\", \"Segoe UI\", \"WenQuanYi Micro Hei\", \"DejaVu Sans\", sans-serif";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VectorDiagramSourceKind {
+    Mermaid,
+    Svg,
+}
+
 #[derive(Debug, Clone)]
 pub struct CompiledMermaidSvg {
     pub svg: String,
@@ -87,10 +93,11 @@ struct RenderedMermaid {
     kind_label: &'static str,
 }
 
-type MermaidLightboxOpener = Arc<dyn Fn(String, Option<f32>, &mut App) + Send + Sync>;
+type MermaidLightboxOpener =
+    Arc<dyn Fn(VectorDiagramSourceKind, String, Option<f32>, Option<bool>, &mut App) + Send + Sync>;
 
-/// Global hook registered once by `AioApp` so any Mermaid card (Agent timeline, Inspector,
-/// Code Markdown preview, Wiki, Todo/Skill modals) can open the full-size lightbox modal.
+/// Global hook registered once by `AioApp` so any Mermaid or SVG card (Agent timeline, Inspector,
+/// Code Workbench preview, Wiki, Todo/Skill modals) can open the full-size lightbox modal.
 struct MermaidLightboxHost {
     open: MermaidLightboxOpener,
 }
@@ -98,7 +105,10 @@ struct MermaidLightboxHost {
 impl Global for MermaidLightboxHost {}
 
 pub fn register_mermaid_lightbox_host(
-    open: impl Fn(String, Option<f32>, &mut App) + Send + Sync + 'static,
+    open: impl Fn(VectorDiagramSourceKind, String, Option<f32>, Option<bool>, &mut App)
+        + Send
+        + Sync
+        + 'static,
     cx: &mut App,
 ) {
     cx.set_global(MermaidLightboxHost {
@@ -106,12 +116,18 @@ pub fn register_mermaid_lightbox_host(
     });
 }
 
-pub fn open_mermaid_lightbox(source: String, initial_zoom: Option<f32>, cx: &mut App) {
+pub fn open_vector_lightbox(
+    kind: VectorDiagramSourceKind,
+    source: String,
+    initial_zoom: Option<f32>,
+    svg_light_canvas: Option<bool>,
+    cx: &mut App,
+) {
     let opener = cx
         .try_global::<MermaidLightboxHost>()
         .map(|h| h.open.clone());
     if let Some(open) = opener {
-        open(source, initial_zoom, cx);
+        open(kind, source, initial_zoom, svg_light_canvas, cx);
     }
 }
 
@@ -158,6 +174,7 @@ enum MermaidRenderOutcome {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct RenderCacheKey {
+    kind: VectorDiagramSourceKind,
     code_hash: u64,
     code_len: usize,
     is_light: bool,
@@ -196,6 +213,8 @@ struct MermaidViewState {
     /// When set on modal open for large diagrams, centers initial pan once real bounds arrive.
     pending_center_on_measure: bool,
     pending_center_y: bool,
+    /// Optional canvas surface override for raw SVG (`Some(true)` = light, `Some(false)` = dark).
+    svg_light_canvas: Option<bool>,
     /// Active left-button press/drag session on the canvas.
     drag: Option<MermaidDragState>,
     copied_until: Option<Instant>,
@@ -1100,12 +1119,177 @@ pub fn compile_mermaid_svg(code: &str, mode: UiThemeMode) -> Result<CompiledMerm
     }
 }
 
+fn parse_svg_length_px(raw: &str) -> Option<f32> {
+    let s = raw.trim();
+    if s.is_empty() || s.ends_with('%') {
+        return None;
+    }
+    let (num_str, factor) = if let Some(v) = s.strip_suffix("px") {
+        (v, 1.0)
+    } else if let Some(v) = s.strip_suffix("pt") {
+        (v, 96.0 / 72.0)
+    } else if let Some(v) = s.strip_suffix("in") {
+        (v, 96.0)
+    } else if let Some(v) = s.strip_suffix("cm") {
+        (v, 96.0 / 2.54)
+    } else if let Some(v) = s.strip_suffix("mm") {
+        (v, 96.0 / 25.4)
+    } else {
+        (s, 1.0)
+    };
+    let val = num_str.trim().parse::<f32>().ok()?;
+    (val.is_finite() && val > 0.0).then_some(val * factor)
+}
+
+fn parse_explicit_svg_viewbox(attrs: &str) -> Option<(f32, f32, f32, f32)> {
+    let val = extract_svg_attr_value(attrs, "viewBox")?;
+    let nums: Vec<f32> = val
+        .split(|ch: char| ch.is_ascii_whitespace() || ch == ',')
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse::<f32>().ok())
+        .collect();
+    if nums.len() == 4
+        && nums.iter().all(|v| v.is_finite())
+        && nums[2] > 0.0
+        && nums[3] > 0.0
+    {
+        Some((nums[0], nums[1], nums[2], nums[3]))
+    } else {
+        None
+    }
+}
+
+/// Validates and normalizes raw SVG markup so `usvg` always has a valid `xmlns`, concrete pixel
+/// dimensions, and `viewBox` (even when AI-generated or icon SVGs omit `xmlns` or `width`/`height`).
+pub fn prepare_raw_svg(raw: &str) -> Result<CompiledMermaidSvg, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("SVG 内容为空".to_owned());
+    }
+    let Some(svg_start) = trimmed.find("<svg") else {
+        return Err("未找到有效的 <svg> 根节点".to_owned());
+    };
+    let Some(open_rel_end) = trimmed[svg_start..].find('>') else {
+        return Err("<svg> 起始标签未闭合".to_owned());
+    };
+    let open_end = svg_start + open_rel_end;
+    let raw_attrs = &trimmed[svg_start + 4..open_end];
+
+    let explicit_vb = parse_explicit_svg_viewbox(raw_attrs);
+    let explicit_w = extract_svg_attr_value(raw_attrs, "width").and_then(parse_svg_length_px);
+    let explicit_h = extract_svg_attr_value(raw_attrs, "height").and_then(parse_svg_length_px);
+
+    let (width, height) = match (explicit_w, explicit_h, explicit_vb) {
+        (Some(w), Some(h), _) => (w, h),
+        (Some(w), None, Some((_, _, vw, vh))) => (w, (w * vh / vw).max(1.0)),
+        (None, Some(h), Some((_, _, vw, vh))) => ((h * vw / vh).max(1.0), h),
+        (None, None, Some((_, _, vw, vh))) => (vw, vh),
+        (Some(w), None, None) => (w, w),
+        (None, Some(h), None) => (h, h),
+        (None, None, None) => (480.0, 240.0),
+    };
+    let (vx, vy, vw, vh) = explicit_vb.unwrap_or((0.0, 0.0, width, height));
+    let has_xmlns = extract_svg_attr_value(raw_attrs, "xmlns").is_some();
+    let needs_rewrite = !has_xmlns
+        || explicit_w.is_none()
+        || explicit_h.is_none()
+        || explicit_vb.is_none();
+
+    let svg = if needs_rewrite {
+        let mut preserved = String::with_capacity(raw_attrs.len() + 64);
+        let bytes = raw_attrs.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= bytes.len() || bytes[i] == b'/' {
+                break;
+            }
+            let name_start = i;
+            while i < bytes.len()
+                && !bytes[i].is_ascii_whitespace()
+                && bytes[i] != b'='
+                && bytes[i] != b'/'
+            {
+                i += 1;
+            }
+            let name = &raw_attrs[name_start..i];
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= bytes.len() || bytes[i] != b'=' {
+                continue;
+            }
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let quote = bytes[i];
+            if quote != b'"' && quote != b'\'' {
+                while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                continue;
+            }
+            let val_start = i;
+            i += 1;
+            while i < bytes.len() && bytes[i] != quote {
+                i += 1;
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+            if name.eq_ignore_ascii_case("width")
+                || name.eq_ignore_ascii_case("height")
+                || name.eq_ignore_ascii_case("viewbox")
+            {
+                continue;
+            }
+            preserved.push(' ');
+            preserved.push_str(name);
+            preserved.push('=');
+            preserved.push_str(&raw_attrs[val_start..i]);
+        }
+
+        let mut out = String::with_capacity(trimmed.len() + 128);
+        out.push_str(&trimmed[..svg_start]);
+        out.push_str("<svg");
+        if !has_xmlns {
+            out.push_str(" xmlns=\"http://www.w3.org/2000/svg\"");
+        }
+        out.push_str(&preserved);
+        out.push_str(&format!(
+            " width=\"{width:.2}\" height=\"{height:.2}\" viewBox=\"{vx:.3} {vy:.3} {vw:.3} {vh:.3}\""
+        ));
+        out.push_str(&trimmed[open_end..]);
+        out
+    } else {
+        trimmed.to_owned()
+    };
+
+    Ok(CompiledMermaidSvg {
+        svg,
+        width,
+        height,
+        kind_label: "矢量图",
+    })
+}
+
 fn compile_and_rasterize_overview(
+    kind: VectorDiagramSourceKind,
     code: &str,
     mode: UiThemeMode,
     svg_renderer: &SvgRenderer,
 ) -> MermaidRenderOutcome {
-    match compile_mermaid_svg(code, mode) {
+    let compiled = match kind {
+        VectorDiagramSourceKind::Mermaid => compile_mermaid_svg(code, mode),
+        VectorDiagramSourceKind::Svg => prepare_raw_svg(code),
+    };
+    match compiled {
         Ok(compiled) => {
             let max_edge = compiled.width.max(compiled.height).max(1.0);
             let raster_scale = mermaid_raster_scale(max_edge);
@@ -1126,11 +1310,21 @@ fn compile_and_rasterize_overview(
     }
 }
 
-fn get_cached_render(code: &str, mode: UiThemeMode) -> (RenderCacheKey, Option<MermaidRenderOutcome>) {
+fn get_cached_render(
+    kind: VectorDiagramSourceKind,
+    code: &str,
+    mode: UiThemeMode,
+) -> (RenderCacheKey, Option<MermaidRenderOutcome>) {
+    // Raw SVG does not depend on dark/light Mermaid themes, so share one cache entry across themes.
+    let is_light = match kind {
+        VectorDiagramSourceKind::Mermaid => mode == UiThemeMode::Light,
+        VectorDiagramSourceKind::Svg => false,
+    };
     let key = RenderCacheKey {
+        kind,
         code_hash: hash_value(&code),
         code_len: code.len(),
-        is_light: mode == UiThemeMode::Light,
+        is_light,
     };
     let hit = RENDER_CACHE
         .lock()
@@ -1140,21 +1334,22 @@ fn get_cached_render(code: &str, mode: UiThemeMode) -> (RenderCacheKey, Option<M
 }
 
 /// Returns the cached diagram immediately; compiles small diagrams inline (< 10ms) and offloads
-/// large diagrams (`> ASYNC_RENDER_MIN_BYTES`, such as 200+ node Mindmaps) onto the background
-/// executor so scrolling and opening modals never freeze the UI thread.
+/// large diagrams (`> ASYNC_RENDER_MIN_BYTES`, such as 200+ node Mindmaps or complex SVGs) onto
+/// the background executor so scrolling and opening modals never freeze the UI thread.
 fn get_or_render_async<V: 'static>(
+    kind: VectorDiagramSourceKind,
     code: &str,
     mode: UiThemeMode,
     svg_renderer: &SvgRenderer,
     cx: &mut Context<V>,
 ) -> (RenderCacheKey, MermaidRenderOutcome) {
-    let (key, hit) = get_cached_render(code, mode);
+    let (key, hit) = get_cached_render(kind, code, mode);
     if let Some(outcome) = hit {
         return (key, outcome);
     }
 
     if code.len() <= ASYNC_RENDER_MIN_BYTES {
-        let outcome = compile_and_rasterize_overview(code, mode, svg_renderer);
+        let outcome = compile_and_rasterize_overview(kind, code, mode, svg_renderer);
         let evicted = RENDER_CACHE
             .lock()
             .ok()
@@ -1176,7 +1371,9 @@ fn get_or_render_async<V: 'static>(
         cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_executor()
-                .spawn(async move { compile_and_rasterize_overview(&owned_code, mode, &renderer) })
+                .spawn(async move {
+                    compile_and_rasterize_overview(kind, &owned_code, mode, &renderer)
+                })
                 .await;
             let evicted = RENDER_CACHE
                 .lock()
@@ -1675,10 +1872,16 @@ fn modal_state_key() -> u64 {
     normalize_state_key(hash_value(&MODAL_CARD_ID))
 }
 
-/// Resets lightbox modal view state for a freshly opened Mermaid diagram.
+/// Resets lightbox modal view state for a freshly opened Mermaid or SVG diagram.
 /// Large diagrams (such as tall Mindmaps) open immediately at crisp `100%` centered on the
 /// diagram instead of tiny unreadable slivers. Never blocks the UI thread.
-pub fn prepare_mermaid_modal(source: &str, initial_zoom: Option<f32>, cx: &mut App) {
+pub fn prepare_mermaid_modal(
+    kind: VectorDiagramSourceKind,
+    source: &str,
+    initial_zoom: Option<f32>,
+    svg_light_canvas: Option<bool>,
+    cx: &mut App,
+) {
     let state_key = modal_state_key();
     clear_active_drag_key(state_key);
     if let Ok(mut jobs) = TILE_JOBS.lock() {
@@ -1694,7 +1897,7 @@ pub fn prepare_mermaid_modal(source: &str, initial_zoom: Option<f32>, cx: &mut A
 
     let trimmed = source.trim();
     let mode = active_theme_mode();
-    let (_, cached) = get_cached_render(trimmed, mode);
+    let (_, cached) = get_cached_render(kind, trimmed, mode);
 
     let (natural_w, natural_h, is_mindmap) = match cached {
         Some(MermaidRenderOutcome::Ready(r)) => (r.width, r.height, r.kind_label == "思维导图"),
@@ -1720,6 +1923,7 @@ pub fn prepare_mermaid_modal(source: &str, initial_zoom: Option<f32>, cx: &mut A
         st.show_source = false;
         st.drag = None;
         st.copied_until = None;
+        st.svg_light_canvas = svg_light_canvas;
         st.last_natural_w = natural_w;
         st.last_natural_h = natural_h;
         st.zoom = auto_zoom;
@@ -1748,7 +1952,7 @@ pub fn prepare_mermaid_modal(source: &str, initial_zoom: Option<f32>, cx: &mut A
     });
 }
 
-/// Releases transient drag, job, and GPU tile resources when the Mermaid lightbox modal closes.
+/// Releases transient drag, job, and GPU tile resources when the lightbox modal closes.
 pub fn close_mermaid_modal(cx: &mut App) {
     let state_key = modal_state_key();
     clear_active_drag_key(state_key);
@@ -1767,19 +1971,22 @@ pub fn close_mermaid_modal(cx: &mut App) {
     }
 }
 
-/// Dedicated GPUI view entity for the Mermaid Lightbox modal so dragging, wheel panning, and
+/// Dedicated GPUI view entity for the Mermaid / SVG Lightbox modal so dragging, wheel panning, and
 /// zooming ONLY repaint this lightweight modal instead of the entire `AioApp` window tree.
 pub struct MermaidModalView {
+    kind: VectorDiagramSourceKind,
     source: String,
     on_close: Arc<dyn Fn(&mut App) + Send + Sync>,
 }
 
 impl MermaidModalView {
     pub fn new(
+        kind: VectorDiagramSourceKind,
         source: String,
         on_close: impl Fn(&mut App) + Send + Sync + 'static,
     ) -> Self {
         Self {
+            kind,
             source,
             on_close: Arc::new(on_close),
         }
@@ -1799,7 +2006,7 @@ impl MermaidModalView {
 impl Render for MermaidModalView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let close_cb = self.on_close.clone();
-        render_mermaid_modal(&self.source, move |_, cx| (close_cb)(cx), cx)
+        render_vector_modal(self.kind, &self.source, move |_, cx| (close_cb)(cx), cx)
     }
 }
 
@@ -1836,9 +2043,21 @@ pub fn reset_modal_zoom() {
     });
 }
 
+fn resolve_canvas_is_light(
+    kind: VectorDiagramSourceKind,
+    mode: UiThemeMode,
+    svg_light_canvas: Option<bool>,
+) -> bool {
+    match kind {
+        VectorDiagramSourceKind::Mermaid => mode == UiThemeMode::Light,
+        VectorDiagramSourceKind::Svg => svg_light_canvas.unwrap_or(mode == UiThemeMode::Light),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_mermaid_canvas<V: 'static>(
     id_prefix: &SharedString,
+    kind: VectorDiagramSourceKind,
     canvas_mode: CanvasMode,
     state_key: u64,
     render_key: RenderCacheKey,
@@ -1854,9 +2073,11 @@ fn render_mermaid_canvas<V: 'static>(
     svg_renderer: &SvgRenderer,
     cx: &mut Context<V>,
 ) -> AnyElement {
-    let diagram_surface_bg = match mode {
-        UiThemeMode::Dark => gpui::rgb(0x16181D),
-        UiThemeMode::Light => gpui::rgb(0xF8FAFC),
+    let canvas_is_light = resolve_canvas_is_light(kind, mode, view_state.svg_light_canvas);
+    let diagram_surface_bg = if canvas_is_light {
+        gpui::rgb(0xF8FAFC)
+    } else {
+        gpui::rgb(0x16181D)
     };
 
     match (outcome, showing_source) {
@@ -2353,11 +2574,63 @@ pub fn render_mermaid_card<V: 'static>(
     source: &str,
     cx: &mut Context<V>,
 ) -> AnyElement {
+    render_vector_card(
+        VectorDiagramSourceKind::Mermaid,
+        CanvasMode::Inline,
+        true,
+        card_id,
+        source,
+        cx,
+    )
+}
+
+/// Renders an interactive inline SVG vector card (with 浅底/深底 canvas toggle, crisp zoom,
+/// lightbox expand, diagram/source toggle, and copy) for Markdown/Timeline ```` ```svg ```` blocks.
+pub fn render_svg_card<V: 'static>(
+    card_id: impl Into<SharedString>,
+    source: &str,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    render_vector_card(
+        VectorDiagramSourceKind::Svg,
+        CanvasMode::Inline,
+        true,
+        card_id,
+        source,
+        cx,
+    )
+}
+
+/// Renders a full-height interactive SVG preview pane for `.svg` files in Code Workbench
+/// (`Preview` / `Split`) and Inspector Preview (with zoom, 2D pan, 浅底/深底 toggle, and lightbox).
+pub fn render_svg_preview_pane<V: 'static>(
+    pane_id: impl Into<SharedString>,
+    source: &str,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    render_vector_card(
+        VectorDiagramSourceKind::Svg,
+        CanvasMode::Modal,
+        false,
+        pane_id,
+        source,
+        cx,
+    )
+}
+
+fn render_vector_card<V: 'static>(
+    kind: VectorDiagramSourceKind,
+    canvas_mode: CanvasMode,
+    allow_source_toggle: bool,
+    card_id: impl Into<SharedString>,
+    source: &str,
+    cx: &mut Context<V>,
+) -> AnyElement {
     let card_id: SharedString = card_id.into();
     let trimmed = source.trim();
     let mode = active_theme_mode();
     let svg_renderer = cx.svg_renderer();
-    let (render_key, outcome) = get_or_render_async(trimmed, mode, &svg_renderer, cx);
+    let (render_key, outcome) = get_or_render_async(kind, trimmed, mode, &svg_renderer, cx);
 
     // Key view state by stable `card_id` so live edits / streaming updates preserve zoom & pan
     // instead of thrashing `VIEW_STATES`.
@@ -2367,16 +2640,17 @@ pub fn render_mermaid_card<V: 'static>(
         .copied_until
         .is_some_and(|until| Instant::now() < until);
     let has_lightbox = cx.try_global::<MermaidLightboxHost>().is_some();
+    let canvas_is_light = resolve_canvas_is_light(kind, mode, view_state.svg_light_canvas);
 
     let (kind_label, natural_dims, render_error) = match &outcome {
         MermaidRenderOutcome::Loading => (None, None, None),
         MermaidRenderOutcome::Ready(r) => (Some(r.kind_label), Some((r.width, r.height)), None),
         MermaidRenderOutcome::Failed(err) => (None, None, Some(err.clone())),
     };
-    let showing_source = view_state.show_source || render_error.is_some();
+    let showing_source = (allow_source_toggle && view_state.show_source) || render_error.is_some();
     let (natural_w, natural_h) = natural_dims.unwrap_or((480.0, 240.0));
     let canvas_layout = compute_canvas_layout_for_mode(
-        CanvasMode::Inline,
+        canvas_mode,
         (view_state.viewport_width, view_state.viewport_height),
         (natural_w, natural_h),
         view_state.zoom,
@@ -2386,30 +2660,56 @@ pub fn render_mermaid_card<V: 'static>(
     let copy_text = trimmed.to_owned();
     let expand_source = trimmed.to_owned();
     let expand_zoom = view_state.zoom;
+    let expand_svg_light = view_state.svg_light_canvas;
     let zoom_label = match view_state.zoom {
         None => "适应".to_owned(),
         Some(z) => format!("{}%", (z * 100.0).round() as i32),
     };
+    let (brand_icon, brand_name, src_tooltip, copy_tooltip) = match kind {
+        VectorDiagramSourceKind::Mermaid => (
+            IconName::GitBranch,
+            "Mermaid",
+            "查看 Mermaid 源码",
+            "复制 Mermaid 源码",
+        ),
+        VectorDiagramSourceKind::Svg => (
+            IconName::Image,
+            "SVG",
+            "查看 SVG 源码",
+            "复制 SVG 源码",
+        ),
+    };
+    let dim_label = (kind == VectorDiagramSourceKind::Svg)
+        .then(|| natural_dims.map(|(w, h)| format!("{} × {}", w.round() as i32, h.round() as i32)))
+        .flatten();
 
     let id_prefix = card_id.clone();
 
-    div()
+    let mut root = div()
         .id(card_id.clone())
         .w_full()
         .min_w_0()
-        .my_1()
-        .rounded(px(RADIUS_MD))
         .bg(c(BG_PANEL))
-        .border_1()
-        .border_color(c(BORDER_SUBTLE))
         .overflow_hidden()
         .flex()
-        .flex_col()
+        .flex_col();
+
+    root = match canvas_mode {
+        CanvasMode::Inline => root
+            .my_1()
+            .rounded(px(RADIUS_MD))
+            .border_1()
+            .border_color(c(BORDER_SUBTLE)),
+        CanvasMode::Modal => root.flex_1().h_full().min_h_0(),
+    };
+
+    root
         // Header toolbar
         .child(
             div()
                 .h(px(32.0))
                 .px_3()
+                .flex_shrink_0()
                 .bg(c(BG_CARD))
                 .border_b_1()
                 .border_color(c(BORDER_SUBTLE))
@@ -2423,13 +2723,13 @@ pub fn render_mermaid_card<V: 'static>(
                         .flex()
                         .items_center()
                         .gap_1p5()
-                        .child(icon(IconName::GitBranch, 12.5).text_color(c(ACCENT_BLUE)))
+                        .child(icon(brand_icon, 12.5).text_color(c(ACCENT_BLUE)))
                         .child(
                             div()
                                 .text_size(text_caption())
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(c(TEXT_PRIMARY))
-                                .child("Mermaid"),
+                                .child(brand_name),
                         )
                         .when_some(kind_label, |row, label| {
                             row.child(
@@ -2443,6 +2743,14 @@ pub fn render_mermaid_card<V: 'static>(
                                     .text_size(text_micro())
                                     .text_color(c(TEXT_SECONDARY))
                                     .child(label),
+                            )
+                        })
+                        .when_some(dim_label, |row, dims| {
+                            row.child(
+                                div()
+                                    .text_size(text_micro())
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(dims),
                             )
                         })
                         .when(render_error.is_some(), |row| {
@@ -2481,7 +2789,7 @@ pub fn render_mermaid_card<V: 'static>(
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         step_view_zoom_for_mode(
                                             state_key,
-                                            CanvasMode::Inline,
+                                            canvas_mode,
                                             natural_w,
                                             natural_h,
                                             -1,
@@ -2519,7 +2827,7 @@ pub fn render_mermaid_card<V: 'static>(
                                         c(TEXT_SECONDARY)
                                     })
                                     .tooltip(tip(if view_state.zoom.is_some() {
-                                        "恢复适应宽度"
+                                        "恢复适应视图"
                                     } else {
                                         "切换为 100% 原始比例"
                                     }))
@@ -2531,7 +2839,7 @@ pub fn render_mermaid_card<V: 'static>(
                                             };
                                             apply_anchored_zoom_for_mode(
                                                 st,
-                                                CanvasMode::Inline,
+                                                canvas_mode,
                                                 natural_w,
                                                 natural_h,
                                                 next,
@@ -2557,7 +2865,7 @@ pub fn render_mermaid_card<V: 'static>(
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         step_view_zoom_for_mode(
                                             state_key,
-                                            CanvasMode::Inline,
+                                            canvas_mode,
                                             natural_w,
                                             natural_h,
                                             1,
@@ -2565,6 +2873,46 @@ pub fn render_mermaid_card<V: 'static>(
                                         cx.notify();
                                     }))
                                     .child(icon(IconName::Plus, 11.0).text_color(c(TEXT_SECONDARY))),
+                            )
+                        })
+                        // Light / Dark canvas backdrop toggle for raw transparent SVGs
+                        .when(kind == VectorDiagramSourceKind::Svg && !showing_source, |bar| {
+                            bar.child(
+                                div()
+                                    .id(SharedString::from(format!("{id_prefix}-bg-toggle")))
+                                    .h(px(22.0))
+                                    .px_2()
+                                    .rounded(px(RADIUS_SM))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .text_size(text_micro())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .tooltip(tip(if canvas_is_light {
+                                        "切换深色画布背景"
+                                    } else {
+                                        "切换浅色画布背景（适合深色线条透明 SVG）"
+                                    }))
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        update_view_state(state_key, |st| {
+                                            st.svg_light_canvas = Some(!canvas_is_light);
+                                        });
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        icon(
+                                            if canvas_is_light {
+                                                IconName::Moon
+                                            } else {
+                                                IconName::Sun
+                                            },
+                                            11.0,
+                                        )
+                                        .text_color(c(TEXT_SECONDARY)),
+                                    )
+                                    .child(if canvas_is_light { "深底" } else { "浅底" }),
                             )
                         })
                         // Open full-size lightbox modal
@@ -2584,9 +2932,11 @@ pub fn render_mermaid_card<V: 'static>(
                                     .text_color(c(TEXT_SECONDARY))
                                     .tooltip(tip("弹窗放大查看"))
                                     .on_click(move |_, _, cx| {
-                                        open_mermaid_lightbox(
+                                        open_vector_lightbox(
+                                            kind,
                                             expand_source.clone(),
                                             expand_zoom,
+                                            expand_svg_light,
                                             cx,
                                         );
                                     })
@@ -2598,7 +2948,7 @@ pub fn render_mermaid_card<V: 'static>(
                             )
                         })
                         // Diagram / Source toggle (when diagram succeeded)
-                        .when(render_error.is_none(), |bar| {
+                        .when(allow_source_toggle && render_error.is_none(), |bar| {
                             bar.child(
                                 div()
                                     .id(SharedString::from(format!("{id_prefix}-toggle-src")))
@@ -2615,7 +2965,7 @@ pub fn render_mermaid_card<V: 'static>(
                                     .tooltip(tip(if view_state.show_source {
                                         "切回图表视图"
                                     } else {
-                                        "查看 Mermaid 源码"
+                                        src_tooltip
                                     }))
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         update_view_state(state_key, |st| {
@@ -2658,7 +3008,7 @@ pub fn render_mermaid_card<V: 'static>(
                                 } else {
                                     c(TEXT_SECONDARY)
                                 })
-                                .tooltip(tip("复制 Mermaid 源码"))
+                                .tooltip(tip(copy_tooltip))
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         copy_text.clone(),
@@ -2698,7 +3048,8 @@ pub fn render_mermaid_card<V: 'static>(
         // Body: rendered diagram or source fallback
         .child(render_mermaid_canvas(
             &id_prefix,
-            CanvasMode::Inline,
+            kind,
+            canvas_mode,
             state_key,
             render_key,
             mode,
@@ -2716,8 +3067,9 @@ pub fn render_mermaid_card<V: 'static>(
         .into_any_element()
 }
 
-/// Renders the full-size Mermaid Lightbox modal body (`ActiveModal::MermaidPreview`).
-pub fn render_mermaid_modal<V: 'static>(
+/// Renders the full-size Mermaid / SVG Lightbox modal body (`ActiveModal::MermaidPreview`).
+fn render_vector_modal<V: 'static>(
+    kind: VectorDiagramSourceKind,
     source: &str,
     on_close: impl Fn(&mut V, &mut Context<V>) + 'static,
     cx: &mut Context<V>,
@@ -2725,7 +3077,7 @@ pub fn render_mermaid_modal<V: 'static>(
     let trimmed = source.trim();
     let mode = active_theme_mode();
     let svg_renderer = cx.svg_renderer();
-    let (render_key, outcome) = get_or_render_async(trimmed, mode, &svg_renderer, cx);
+    let (render_key, outcome) = get_or_render_async(kind, trimmed, mode, &svg_renderer, cx);
 
     let id_prefix = SharedString::from(MODAL_CARD_ID);
     let state_key = modal_state_key();
@@ -2733,6 +3085,7 @@ pub fn render_mermaid_modal<V: 'static>(
     let is_copied = view_state
         .copied_until
         .is_some_and(|until| Instant::now() < until);
+    let canvas_is_light = resolve_canvas_is_light(kind, mode, view_state.svg_light_canvas);
 
     let (kind_label, natural_dims, render_error) = match &outcome {
         MermaidRenderOutcome::Loading => (None, None, None),
@@ -2755,6 +3108,20 @@ pub fn render_mermaid_modal<V: 'static>(
         Some(z) => format!("{}%", (z * 100.0).round() as i32),
     };
     let dim_label = natural_dims.map(|(w, h)| format!("{} × {}", w.round() as i32, h.round() as i32));
+    let (brand_icon, modal_title, src_tooltip, copy_tooltip) = match kind {
+        VectorDiagramSourceKind::Mermaid => (
+            IconName::GitBranch,
+            "Mermaid 图表预览",
+            "查看 Mermaid 源码",
+            "复制 Mermaid 源码",
+        ),
+        VectorDiagramSourceKind::Svg => (
+            IconName::Image,
+            "SVG 矢量图预览",
+            "查看 SVG 源码",
+            "复制 SVG 源码",
+        ),
+    };
 
     div()
         .id(id_prefix.clone())
@@ -2782,13 +3149,13 @@ pub fn render_mermaid_modal<V: 'static>(
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(icon(IconName::GitBranch, 14.5).text_color(c(ACCENT_BLUE)))
+                        .child(icon(brand_icon, 14.5).text_color(c(ACCENT_BLUE)))
                         .child(
                             div()
                                 .text_size(crate::theme::text_ui())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(c(TEXT_PRIMARY))
-                                .child("Mermaid 图表预览"),
+                                .child(modal_title),
                         )
                         .when_some(kind_label, |row, label| {
                             row.child(
@@ -2931,6 +3298,48 @@ pub fn render_mermaid_modal<V: 'static>(
                                     ),
                             )
                         })
+                        .when(kind == VectorDiagramSourceKind::Svg && !showing_source, |bar| {
+                            bar.child(
+                                div()
+                                    .id("mermaid-modal-bg-toggle")
+                                    .h(px(26.0))
+                                    .px_2p5()
+                                    .rounded(px(RADIUS_SM))
+                                    .bg(c(BG_INPUT))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .hover(|s| s.bg(c(BG_HOVER)))
+                                    .text_size(text_caption())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .tooltip(tip(if canvas_is_light {
+                                        "切换深色画布背景"
+                                    } else {
+                                        "切换浅色画布背景（适合深色线条透明 SVG）"
+                                    }))
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        update_view_state(state_key, |st| {
+                                            st.svg_light_canvas = Some(!canvas_is_light);
+                                        });
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        icon(
+                                            if canvas_is_light {
+                                                IconName::Moon
+                                            } else {
+                                                IconName::Sun
+                                            },
+                                            12.0,
+                                        )
+                                        .text_color(c(TEXT_SECONDARY)),
+                                    )
+                                    .child(if canvas_is_light { "深底" } else { "浅底" }),
+                            )
+                        })
                         .when(render_error.is_none(), |bar| {
                             bar.child(
                                 div()
@@ -2951,7 +3360,7 @@ pub fn render_mermaid_modal<V: 'static>(
                                     .tooltip(tip(if view_state.show_source {
                                         "切回图表视图"
                                     } else {
-                                        "查看 Mermaid 源码"
+                                        src_tooltip
                                     }))
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         update_view_state(state_key, |st| {
@@ -2996,7 +3405,7 @@ pub fn render_mermaid_modal<V: 'static>(
                                 } else {
                                     c(TEXT_SECONDARY)
                                 })
-                                .tooltip(tip("复制 Mermaid 源码"))
+                                .tooltip(tip(copy_tooltip))
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         copy_text.clone(),
@@ -3054,6 +3463,7 @@ pub fn render_mermaid_modal<V: 'static>(
         // Full-height interactive diagram canvas
         .child(render_mermaid_canvas(
             &id_prefix,
+            kind,
             CanvasMode::Modal,
             state_key,
             render_key,
@@ -3367,5 +3777,25 @@ mod tests {
             !cropped.contains("底部远端节点"),
             "far-below offscreen text should be culled"
         );
+    }
+
+    #[test]
+    fn prepares_raw_svg_normalizing_missing_xmlns_and_percentage_dimensions() {
+        let minimal = r##"<svg viewBox="0 0 640 360" width="100%"><rect width="640" height="360" fill="#222"/><text x="320" y="180">SVG 矢量图</text></svg>"##;
+        let prepared = prepare_raw_svg(minimal).expect("raw svg");
+        assert_eq!(prepared.kind_label, "矢量图");
+        assert_eq!(prepared.width, 640.0);
+        assert_eq!(prepared.height, 360.0);
+        assert!(prepared.svg.contains("xmlns=\"http://www.w3.org/2000/svg\""));
+        assert!(prepared.svg.contains("width=\"640.00\" height=\"360.00\""));
+        assert!(prepared.svg.contains("viewBox=\"0.000 0.000 640.000 360.000\""));
+
+        let pt_sized = r#"<svg xmlns="http://www.w3.org/2000/svg" width="300pt" height="150pt"><circle cx="50" cy="50" r="40"/></svg>"#;
+        let pt_prepared = prepare_raw_svg(pt_sized).expect("pt svg");
+        assert!((pt_prepared.width - 400.0).abs() < 0.1);
+        assert!((pt_prepared.height - 200.0).abs() < 0.1);
+
+        assert!(prepare_raw_svg("   ").is_err());
+        assert!(prepare_raw_svg("<div>not svg</div>").is_err());
     }
 }

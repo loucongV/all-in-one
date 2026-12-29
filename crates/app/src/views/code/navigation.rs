@@ -12,7 +12,7 @@ use gpui::{App, Context, Focusable as _, Keystroke, Window};
 use gpui_component::input::Position;
 
 use super::git;
-use super::icons::is_markdown_path;
+use super::icons::is_previewable_markup_path;
 use super::{
     CodeKeyOutcome, CodeOverlay, CodeWorkbenchEvent, CodeWorkbenchView, EditorPane,
     MarkdownViewMode, SearchEverywhereItem, SearchEverywhereTab, SearchResultKind,
@@ -547,7 +547,7 @@ impl CodeWorkbenchView {
         let editor = buf.editor.clone();
         let readonly = buf.readonly;
 
-        if is_markdown_path(&path) && self.markdown_mode_for(&path) == MarkdownViewMode::Preview {
+        if is_previewable_markup_path(&path) && self.markdown_mode_for(&path) == MarkdownViewMode::Preview {
             self.set_markdown_mode(path, MarkdownViewMode::Source, cx);
         }
 
