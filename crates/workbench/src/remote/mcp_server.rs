@@ -714,6 +714,8 @@ mod tests {
         let registry_agents = crate::AgentRegistry::new([
             std::sync::Arc::new(aio_agent_agy::Agy) as std::sync::Arc<dyn aio_agent::AgentProvider>,
             std::sync::Arc::new(aio_agent_codex::Codex),
+            std::sync::Arc::new(aio_agent_claude::Claude),
+            std::sync::Arc::new(aio_agent_kimi::Kimi),
         ])
         .unwrap();
         let svc = WorkbenchService::new(

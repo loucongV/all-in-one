@@ -1,5 +1,6 @@
 //! One-click installation & post-install readiness helpers for supported AI Agent CLIs
-//! (`agy` and `codex`) across Windows Local, Linux/macOS Local, and WSL environments.
+//! (`agy`, `codex`, `claude` and `kimi`) across Windows Local, Linux/macOS Local, and WSL
+//! environments.
 
 use std::time::Duration;
 
@@ -152,6 +153,80 @@ pub fn install_spec_for_platform(kind: AgentKind, is_windows_local: bool) -> Age
                 docs_url: "https://chatgpt.com/codex",
             }
         }
+        (AgentKind::Claude, true) => {
+            let ps_cmd = "irm https://claude.ai/install.ps1 | iex";
+            AgentInstallSpec {
+                kind,
+                tagline: "Claude Code · Claude 系列模型",
+                display_command: ps_cmd.to_owned(),
+                program: "powershell.exe".to_owned(),
+                args: vec![
+                    "-NoProfile".to_owned(),
+                    "-NonInteractive".to_owned(),
+                    "-InputFormat".to_owned(),
+                    "None".to_owned(),
+                    "-ExecutionPolicy".to_owned(),
+                    "Bypass".to_owned(),
+                    "-Command".to_owned(),
+                    format!("$ErrorActionPreference = 'Stop'; {ps_cmd}"),
+                ],
+                login_command: "claude auth login".to_owned(),
+                docs_url: "https://code.claude.com/docs/en/setup",
+            }
+        }
+        (AgentKind::Claude, false) => {
+            let sh_cmd = "curl -fsSL https://claude.ai/install.sh | bash";
+            AgentInstallSpec {
+                kind,
+                tagline: "Claude Code · Claude 系列模型",
+                display_command: sh_cmd.to_owned(),
+                program: "bash".to_owned(),
+                args: vec!["-lc".to_owned(), format!("set -o pipefail; {sh_cmd}")],
+                login_command: "claude auth login".to_owned(),
+                docs_url: "https://code.claude.com/docs/en/setup",
+            }
+        }
+        (AgentKind::Kimi, true) => {
+            let ps_cmd = "irm https://code.kimi.ai/kimi-code/install.ps1 | iex";
+            AgentInstallSpec {
+                kind,
+                tagline: "Kimi Code CLI · Kimi K 系列模型",
+                display_command: ps_cmd.to_owned(),
+                program: "powershell.exe".to_owned(),
+                args: vec![
+                    "-NoProfile".to_owned(),
+                    "-NonInteractive".to_owned(),
+                    "-InputFormat".to_owned(),
+                    "None".to_owned(),
+                    "-ExecutionPolicy".to_owned(),
+                    "Bypass".to_owned(),
+                    "-Command".to_owned(),
+                    format!("$ErrorActionPreference = 'Stop'; {ps_cmd}"),
+                ],
+                login_command: "kimi login".to_owned(),
+                docs_url: "https://moonshotai.github.io/kimi-code/",
+            }
+        }
+        (AgentKind::Kimi, false) => {
+            let sh_cmd = "curl -fsSL https://code.kimi.ai/kimi-code/install.sh | bash";
+            AgentInstallSpec {
+                kind,
+                tagline: "Kimi Code CLI · Kimi K 系列模型",
+                display_command: sh_cmd.to_owned(),
+                program: "bash".to_owned(),
+                args: vec!["-lc".to_owned(), format!("set -o pipefail; {sh_cmd}")],
+                login_command: "kimi login".to_owned(),
+                docs_url: "https://moonshotai.github.io/kimi-code/",
+            }
+        }
+    }
+}
+
+/// Interactive sign-in arguments appended to the resolved binary (`claude` nests this under `auth`).
+fn login_args(kind: AgentKind) -> &'static str {
+    match kind {
+        AgentKind::Claude => "auth login",
+        AgentKind::Agy | AgentKind::Codex | AgentKind::Kimi => "login",
     }
 }
 
@@ -164,20 +239,21 @@ pub fn format_login_command(
     is_windows_local: bool,
 ) -> String {
     let Some(bin) = resolved_binary.map(str::trim).filter(|s| !s.is_empty()) else {
-        return format!("{} login", kind.id());
+        return format!("{} {}", kind.id(), login_args(kind));
     };
+    let args = login_args(kind);
     if is_windows_local {
         if bin.contains(' ') {
-            format!("& '{}' login", bin.replace('\'', "''"))
+            format!("& '{}' {args}", bin.replace('\'', "''"))
         } else {
-            format!("{bin} login")
+            format!("{bin} {args}")
         }
     } else if bin.chars().all(|c| {
         c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | '~' | '+')
     }) {
-        format!("{bin} login")
+        format!("{bin} {args}")
     } else {
-        format!("'{}' login", bin.replace('\'', "'\\''"))
+        format!("'{}' {args}", bin.replace('\'', "'\\''"))
     }
 }
 
@@ -653,6 +729,26 @@ mod tests {
         assert_eq!(codex_posix.program, "bash");
         assert!(codex_posix.display_command.contains("chatgpt.com/codex/install.sh"));
         assert!(codex_posix.args.iter().any(|a| a.starts_with("set -o pipefail; ")));
+
+        let claude_win = install_spec_for_platform(AgentKind::Claude, true);
+        assert_eq!(claude_win.program, "powershell.exe");
+        assert!(claude_win.display_command.contains("claude.ai/install.ps1"));
+        assert_eq!(claude_win.login_command, "claude auth login");
+
+        let claude_posix = install_spec_for_platform(AgentKind::Claude, false);
+        assert_eq!(claude_posix.program, "bash");
+        assert!(claude_posix.display_command.contains("claude.ai/install.sh"));
+        assert!(claude_posix.args.iter().any(|a| a.starts_with("set -o pipefail; ")));
+
+        let kimi_win = install_spec_for_platform(AgentKind::Kimi, true);
+        assert_eq!(kimi_win.program, "powershell.exe");
+        assert!(kimi_win.display_command.contains("code.kimi.ai/kimi-code/install.ps1"));
+        assert_eq!(kimi_win.login_command, "kimi login");
+
+        let kimi_posix = install_spec_for_platform(AgentKind::Kimi, false);
+        assert_eq!(kimi_posix.program, "bash");
+        assert!(kimi_posix.display_command.contains("code.kimi.ai/kimi-code/install.sh"));
+        assert!(kimi_posix.args.iter().any(|a| a.starts_with("set -o pipefail; ")));
     }
 
     #[test]
@@ -704,6 +800,15 @@ mod tests {
         assert_eq!(
             format_login_command(AgentKind::Agy, None, false),
             "agy login"
+        );
+        // Claude Code nests sign-in under `auth`; the rest expose a top-level `login`.
+        assert_eq!(
+            format_login_command(AgentKind::Claude, Some("/usr/bin/claude"), false),
+            "/usr/bin/claude auth login"
+        );
+        assert_eq!(
+            format_login_command(AgentKind::Kimi, None, true),
+            "kimi login"
         );
     }
 

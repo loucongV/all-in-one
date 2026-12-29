@@ -19,8 +19,9 @@ use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_AMBER_BORDER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED,
-    ACCENT_RED_BG, ACCENT_RED_BORDER, ACCENT_RED_TEXT, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_FLOAT,
+    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_AMBER_BORDER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_PURPLE,
+    ACCENT_RED, ACCENT_RED_BG, ACCENT_RED_BORDER, ACCENT_RED_TEXT, BG_ACTIVE, BG_CANVAS, BG_CARD,
+    BG_FLOAT,
     BG_HOVER, BG_INPUT, BG_PANEL, BORDER_FLOAT, BORDER_STRONG, BORDER_SUBTLE, CTA_BG, IconName,
     RADIUS_LG, RADIUS_MD, RADIUS_SM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon,
     is_light_theme, text_caption, text_micro, text_ui, tip,
@@ -1048,6 +1049,7 @@ pub enum BadgeTone {
     Green,
     Amber,
     Red,
+    Purple,
 }
 
 impl BadgeTone {
@@ -1058,6 +1060,7 @@ impl BadgeTone {
             Self::Green => ACCENT_GREEN,
             Self::Amber => ACCENT_AMBER,
             Self::Red => ACCENT_RED,
+            Self::Purple => ACCENT_PURPLE,
         }
     }
 
@@ -1072,6 +1075,17 @@ impl BadgeTone {
             ),
         };
         (bg, border, fg)
+    }
+}
+
+/// Badge tone matching [`agent_accent`] so an agent reads as one colour across the app.
+pub const fn agent_badge_tone(kind: aio_agent::AgentKind) -> BadgeTone {
+    use aio_agent::AgentKind;
+    match kind {
+        AgentKind::Codex => BadgeTone::Blue,
+        AgentKind::Agy => BadgeTone::Green,
+        AgentKind::Claude => BadgeTone::Amber,
+        AgentKind::Kimi => BadgeTone::Purple,
     }
 }
 

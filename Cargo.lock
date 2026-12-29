@@ -188,7 +188,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "aio-agent-agy"
+name = "aio-agent-acp"
 version = "1.0.3"
 dependencies = [
  "aio-agent",
@@ -198,9 +198,37 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
- "tempfile",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "aio-agent-agy"
+version = "1.0.3"
+dependencies = [
+ "aio-agent",
+ "aio-agent-acp",
+ "aio-platform",
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "aio-agent-claude"
+version = "1.0.3"
+dependencies = [
+ "aio-agent",
+ "aio-platform",
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -216,12 +244,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "aio-agent-kimi"
+version = "1.0.3"
+dependencies = [
+ "aio-agent",
+ "aio-agent-acp",
+ "aio-platform",
+ "anyhow",
+ "async-trait",
+ "serde_json",
+]
+
+[[package]]
 name = "aio-app"
 version = "1.0.3"
 dependencies = [
  "aio-agent",
  "aio-agent-agy",
+ "aio-agent-claude",
  "aio-agent-codex",
+ "aio-agent-kimi",
  "aio-code",
  "aio-db",
  "aio-platform",
@@ -353,7 +395,9 @@ dependencies = [
  "aes 0.8.4",
  "aio-agent",
  "aio-agent-agy",
+ "aio-agent-claude",
  "aio-agent-codex",
+ "aio-agent-kimi",
  "aio-db",
  "aio-platform",
  "aio-terminal",

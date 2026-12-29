@@ -17,13 +17,13 @@ use crate::charts::{RingGaugeConfig, linear_bar, ring_gauge};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_ACTIVE, BG_FLOAT, BG_HOVER, BG_PANEL,
     BORDER_FLOAT, BORDER_SUBTLE, IconName, ModalSize, RADIUS_LG, RADIUS_MD, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY, action_button, agent_icon, c, format_pct, format_pct_int,
-    format_tokens, icon, is_light_theme, lh_title, text_caption, text_micro, text_title, text_ui,
-    tip,
+    TEXT_PRIMARY, TEXT_SECONDARY, action_button, agent_accent, agent_icon, c, format_pct,
+    format_pct_int, format_tokens, icon, is_light_theme, lh_title, text_caption, text_micro,
+    text_title, text_ui, tip,
 };
 use crate::ui::{
-    BadgeTone, badge, icon_action_trigger, icon_badge_box, popover_shadow, subtle_chip,
-    surface_card,
+    BadgeTone, agent_badge_tone, badge, icon_action_trigger, icon_badge_box, popover_shadow,
+    subtle_chip, surface_card,
 };
 use crate::views::agent_stage::TimelineSlot;
 use crate::views::agent_stage::composer::format_quota_time;
@@ -723,10 +723,7 @@ fn render_agent_overview_card(
     now: DateTime<Local>,
     cx: &mut Context<Self>,
 ) -> impl IntoElement + use<> {
-    let base_accent = match agent_kind {
-        AgentKind::Codex => ACCENT_BLUE,
-        AgentKind::Agy => ACCENT_GREEN,
-    };
+    let base_accent = agent_accent(agent_kind);
     let ring_groups = select_agent_quota_groups(q_state, now);
     let ring_diameter = if ring_groups.len() > 1 { 56.0 } else { 64.0 };
     let max_7d = stats.daily_7d.iter().map(|b| b.tokens).max().unwrap_or(0);
@@ -767,13 +764,7 @@ fn render_agent_overview_card(
                         )
                         .when_some(tier_name, |row, tier| {
                             row.child(
-                                badge(
-                                    tier.to_owned(),
-                                    match agent_kind {
-                                        AgentKind::Codex => BadgeTone::Blue,
-                                        AgentKind::Agy => BadgeTone::Green,
-                                    },
-                                )
+                                badge(tier.to_owned(), agent_badge_tone(agent_kind))
                                 .h(px(19.0))
                                 .px_1p5(),
                             )

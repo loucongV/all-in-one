@@ -1,4 +1,5 @@
 use aio_agent::*;
+use aio_agent_acp::AcpSpawn;
 use anyhow::{Result, ensure};
 use async_trait::async_trait;
 use serde_json::Value;
@@ -6,6 +7,17 @@ use serde_json::Value;
 use crate::{AgyAcpClient, parse_usage_json};
 
 pub struct Agy;
+
+const ACP_ARGS: [&str; 2] = ["acp", "--stdio"];
+
+fn spawn(binary: &str) -> AcpSpawn<'_> {
+    AcpSpawn {
+        binary,
+        args: &ACP_ARGS,
+        label: "agy acp",
+        compact_command: None,
+    }
+}
 
 #[test]
 fn mcp_summaries_omit_credentials_in_arguments_urls_and_environment() {
@@ -89,7 +101,7 @@ impl AgentProvider for Agy {
         }
         let (client, init, _) = AgyAcpClient::connect_with_options(
             target.env,
-            target.binary,
+            spawn(target.binary),
             root,
             &[],
             &target.env_overlay,
@@ -138,7 +150,7 @@ impl AgentProvider for Agy {
     async fn connect(&self, target: Target<'_>) -> Result<Connection> {
         let (client, _, events) = AgyAcpClient::connect_with_options(
             target.env,
-            target.binary,
+            spawn(target.binary),
             target.cwd,
             target.mcp_servers,
             &target.env_overlay,
@@ -156,7 +168,7 @@ impl AgentProvider for Agy {
     async fn list_sessions(&self, target: Target<'_>) -> Result<Vec<NativeSessionSummary>> {
         let (client, _, _) = AgyAcpClient::connect_with_options(
             target.env,
-            target.binary,
+            spawn(target.binary),
             target.cwd,
             &[],
             &target.env_overlay,
@@ -229,46 +241,5 @@ fn append_servers(config: &Value, source: &str, report: &mut AgentReport) {
             target: "已隐藏连接参数".into(),
             source: source.into(),
         });
-    }
-}
-
-#[async_trait]
-impl AgentClient for AgyAcpClient {
-    async fn start(&self, cwd: &str, native_id: Option<&str>) -> Result<SessionConfigState> {
-        let started = match native_id {
-            Some(id) => self.load_session(id, cwd).await?,
-            None => self.new_session(cwd).await?,
-        };
-        Ok(started.config)
-    }
-
-    async fn configure(&self, session_id: &str, key: ConfigKey, value: &str) -> Result<()> {
-        let id = match key {
-            ConfigKey::Mode => "mode",
-            ConfigKey::Model => "model",
-            ConfigKey::ThoughtLevel => "thought_level",
-        };
-        if let Some(config) = self.set_config_option(session_id, id, value).await? {
-            let applied = match key {
-                ConfigKey::Mode => config.mode,
-                ConfigKey::Model => config.model,
-                ConfigKey::ThoughtLevel => config.thought_level,
-            };
-            ensure!(applied.as_deref() == Some(value), "Agy 未接受配置 {id}");
-        }
-        Ok(())
-    }
-
-    async fn prompt(&self, id: &str, input: PromptInput) -> Result<()> {
-        AgyAcpClient::prompt(self, id, input).await.map(|_| ())
-    }
-    fn cancel(&self, id: &str) -> Result<()> {
-        AgyAcpClient::cancel(self, id)
-    }
-    fn respond_permission(&self, id: RpcId, option: &str) -> Result<()> {
-        AgyAcpClient::respond_permission(self, id, option)
-    }
-    async fn shutdown(&self) {
-        AgyAcpClient::shutdown(self).await;
     }
 }

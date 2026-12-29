@@ -36,6 +36,8 @@ fn main() -> anyhow::Result<()> {
     let registry = aio_workbench::AgentRegistry::new([
         Arc::new(aio_agent_agy::Agy) as Arc<dyn aio_agent::AgentProvider>,
         Arc::new(aio_agent_codex::Codex),
+        Arc::new(aio_agent_claude::Claude),
+        Arc::new(aio_agent_kimi::Kimi),
     ])?;
     let service = WorkbenchService::new(db, runtime.handle().clone(), registry)?;
 

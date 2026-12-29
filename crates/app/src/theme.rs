@@ -1168,6 +1168,42 @@ pub fn agent_icon(kind: aio_agent::AgentKind, size: f32) -> gpui::Img {
             include_bytes!("../assets/agents/codex.png").to_vec(),
         ))
     });
+    static CLAUDE_32: LazyLock<Arc<Image>> = LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../assets/agents/claude_32.png").to_vec(),
+        ))
+    });
+    static CLAUDE_64: LazyLock<Arc<Image>> = LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../assets/agents/claude_64.png").to_vec(),
+        ))
+    });
+    static CLAUDE_FULL: LazyLock<Arc<Image>> = LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../assets/agents/claude.png").to_vec(),
+        ))
+    });
+    static KIMI_32: LazyLock<Arc<Image>> = LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../assets/agents/kimi_32.png").to_vec(),
+        ))
+    });
+    static KIMI_64: LazyLock<Arc<Image>> = LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../assets/agents/kimi_64.png").to_vec(),
+        ))
+    });
+    static KIMI_FULL: LazyLock<Arc<Image>> = LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../assets/agents/kimi.png").to_vec(),
+        ))
+    });
     let snapped = size.round().max(12.0);
     let image = match (kind, snapped <= 16.0, snapped <= 32.0) {
         (aio_agent::AgentKind::Agy, true, _) => &*AGY_32,
@@ -1176,8 +1212,25 @@ pub fn agent_icon(kind: aio_agent::AgentKind, size: f32) -> gpui::Img {
         (aio_agent::AgentKind::Codex, true, _) => &*CODEX_32,
         (aio_agent::AgentKind::Codex, false, true) => &*CODEX_64,
         (aio_agent::AgentKind::Codex, false, false) => &*CODEX_FULL,
+        (aio_agent::AgentKind::Claude, true, _) => &*CLAUDE_32,
+        (aio_agent::AgentKind::Claude, false, true) => &*CLAUDE_64,
+        (aio_agent::AgentKind::Claude, false, false) => &*CLAUDE_FULL,
+        (aio_agent::AgentKind::Kimi, true, _) => &*KIMI_32,
+        (aio_agent::AgentKind::Kimi, false, true) => &*KIMI_64,
+        (aio_agent::AgentKind::Kimi, false, false) => &*KIMI_FULL,
     };
     gpui::img(image.clone()).size(px(snapped)).flex_shrink_0()
+}
+
+/// Brand-aligned accent shared by every per-agent surface (quota rings, badges, headers).
+pub const fn agent_accent(kind: aio_agent::AgentKind) -> u32 {
+    use aio_agent::AgentKind;
+    match kind {
+        AgentKind::Codex => ACCENT_BLUE,
+        AgentKind::Agy => ACCENT_GREEN,
+        AgentKind::Claude => ACCENT_AMBER,
+        AgentKind::Kimi => ACCENT_PURPLE,
+    }
 }
 
 // Terminal palette — shares `--ui-code-bg` (`#0F1014`) in BOTH Dark & Light themes so standard

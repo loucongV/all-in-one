@@ -1606,16 +1606,18 @@ impl AioApp {
                     cx,
                 )),
             ))
-            .child(row_divider())
-            .child(setting_row(
-                "推理强度",
-                None,
-                div().w(px(280.)).child(self.setting_choices(
-                    Choice::Effort,
-                    ChoiceSource::Static(options.available_thought_levels),
-                    cx,
-                )),
-            ))
+            // Claude Code has no reasoning-effort knob.
+            .when(!options.available_thought_levels.is_empty(), |d| {
+                d.child(row_divider()).child(setting_row(
+                    "推理强度",
+                    None,
+                    div().w(px(280.)).child(self.setting_choices(
+                        Choice::Effort,
+                        ChoiceSource::Static(options.available_thought_levels.clone()),
+                        cx,
+                    )),
+                ))
+            })
             .child(row_divider())
             .child(setting_row("网络代理", None, agent_proxy_switcher))
             .when(self.editor.agent_proxy_policy == AgentProxyPolicy::Custom, |d| {

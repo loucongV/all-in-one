@@ -5,6 +5,16 @@ All notable changes to **All-in-One (`aio`)** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Claude Code 与 Kimi Code 原生接入**：
+  - 新增 Claude Code（`claude`）适配器：每个会话一个 `claude -p` 进程，走双向 `stream-json`（含 token 级增量、`stdio` 权限审批、运行时 `set_model` / `set_permission_mode`），支持 `/compact`、原生日志会话列表与删除、`~/.claude.json` 与项目 `.mcp.json` 的 MCP 探测；新会话在首轮后由 `system/init` 回填原生会话 ID 以便后续恢复。
+  - 新增 Kimi Code（`kimi`）适配器：基于 ACP（`kimi acp`），支持模型 / 思考强度 / 模式（含 `yolo` 全权限）运行时切换、`/compact`、会话 fork 与删除，探测 `mcp.json` 三层配置与登录状态。
+  - 将 Agy 适配器中的 ACP 客户端与协议解析抽离为共享 crate `agent-acp`，Agy 与 Kimi 共用。
+- **MCP 与 Skills 管理扩展至 Claude Code / Kimi Code**：Claude 写入 `~/.claude.json` / 项目 `.mcp.json`（显式 `type`，保留其余状态与文件权限），Kimi 写入 `~/.kimi-code/mcp.json` / 项目 `.kimi-code/mcp.json`（`enabled` 开关）；Skills 目录分别为 `~/.claude/skills`、`~/.kimi-code/skills`。共享的 `.mcp.json` 在多 Agent 同时生效时不再被 Agy 的遗留清理误删。
+- 设置、引导页与 Bot MCP 工具（`aio_create_session` / `aio_switch_agent`）均可选择 Claude Code 与 Kimi；一键安装与登录命令按官方脚本补齐（`claude.ai/install.sh`、`code.kimi.ai/kimi-code/install.sh`，`claude auth login`、`kimi login`）。
+
 ## [1.0.3] - 2026-12-29
 
 ### Added

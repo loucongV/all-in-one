@@ -1,6 +1,6 @@
-//! Native MCP server & Skill (`SKILL.md`) configuration management for Agy and Codex
-//! across Local and WSL execution environments, supporting both Global and Project scopes
-//! plus one-click dual-Agent synchronization.
+//! Native MCP server & Skill (`SKILL.md`) configuration management for every supported
+//! agent (Agy, Codex, Claude Code, Kimi Code) across Local and WSL execution environments,
+//! supporting both Global and Project scopes plus one-click multi-Agent synchronization.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -41,6 +41,10 @@ fn write_file_atomic(host_path: &Path, content: &[u8]) -> Result<()> {
     let tmp_path = parent.join(format!(".{file_name}.aio-tmp-{}-{seq}", std::process::id()));
     std::fs::write(&tmp_path, content)
         .with_context(|| format!("写入临时文件失败: {}", tmp_path.display()))?;
+    // Keep the replaced file's mode: `~/.claude.json` and friends hold credentials at 0600.
+    if let Ok(existing) = std::fs::metadata(host_path) {
+        let _ = std::fs::set_permissions(&tmp_path, existing.permissions());
+    }
     match std::fs::rename(&tmp_path, host_path) {
         Ok(()) => Ok(()),
         Err(first_err) => {
@@ -262,6 +266,66 @@ fn codex_config_path(home: &str, scope: &ExtensionScope) -> String {
     }
 }
 
+fn claude_mcp_read_paths(home: &str, scope: &ExtensionScope) -> Vec<String> {
+    match scope {
+        ExtensionScope::Global => vec![join_env_path(home, ".claude.json")],
+        ExtensionScope::Project { root_path, .. } => vec![join_env_path(root_path, ".mcp.json")],
+    }
+}
+
+fn kimi_mcp_read_paths(home: &str, scope: &ExtensionScope) -> Vec<String> {
+    match scope {
+        ExtensionScope::Global => vec![join_env_path(home, ".kimi-code/mcp.json")],
+        ExtensionScope::Project { root_path, .. } => vec![
+            join_env_path(root_path, ".kimi-code/mcp.json"),
+            join_env_path(root_path, ".mcp.json"),
+        ],
+    }
+}
+
+/// On-disk layout of an agent's MCP config, which decides which reader/writer applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum McpFileFormat {
+    /// `mcpServers` JSON; disabled entries carry `disabled: true`.
+    GeminiJson,
+    /// `mcpServers` JSON with an explicit `type` (`stdio` / `http`); no per-entry disable flag.
+    ClaudeJson,
+    /// `mcpServers` JSON; disabled entries carry `enabled: false`.
+    KimiJson,
+    /// `config.toml` `[mcp_servers.<name>]` tables.
+    Toml,
+}
+
+fn mcp_file_format(kind: AgentKind) -> McpFileFormat {
+    match kind {
+        AgentKind::Agy => McpFileFormat::GeminiJson,
+        AgentKind::Codex => McpFileFormat::Toml,
+        AgentKind::Claude => McpFileFormat::ClaudeJson,
+        AgentKind::Kimi => McpFileFormat::KimiJson,
+    }
+}
+
+fn mcp_read_paths(kind: AgentKind, home: &str, scope: &ExtensionScope) -> Vec<String> {
+    match kind {
+        AgentKind::Agy => agy_mcp_read_paths(home, scope),
+        AgentKind::Codex => vec![codex_config_path(home, scope)],
+        AgentKind::Claude => claude_mcp_read_paths(home, scope),
+        AgentKind::Kimi => kimi_mcp_read_paths(home, scope),
+    }
+}
+
+/// The file `save_mcp_server` writes for `kind`; always the first read path.
+fn mcp_write_path(kind: AgentKind, home: &str, scope: &ExtensionScope) -> String {
+    match kind {
+        AgentKind::Agy => agy_mcp_write_path(home, scope),
+        AgentKind::Codex => codex_config_path(home, scope),
+        AgentKind::Claude | AgentKind::Kimi => mcp_read_paths(kind, home, scope)
+            .into_iter()
+            .next()
+            .unwrap_or_default(),
+    }
+}
+
 fn skill_root_for(kind: AgentKind, home: &str, scope: &ExtensionScope) -> String {
     match (kind, scope) {
         (AgentKind::Agy, ExtensionScope::Global) => join_env_path(home, ".gemini/config/skills"),
@@ -271,6 +335,14 @@ fn skill_root_for(kind: AgentKind, home: &str, scope: &ExtensionScope) -> String
         (AgentKind::Codex, ExtensionScope::Global) => join_env_path(home, ".codex/skills"),
         (AgentKind::Codex, ExtensionScope::Project { root_path, .. }) => {
             join_env_path(root_path, ".codex/skills")
+        }
+        (AgentKind::Claude, ExtensionScope::Global) => join_env_path(home, ".claude/skills"),
+        (AgentKind::Claude, ExtensionScope::Project { root_path, .. }) => {
+            join_env_path(root_path, ".claude/skills")
+        }
+        (AgentKind::Kimi, ExtensionScope::Global) => join_env_path(home, ".kimi-code/skills"),
+        (AgentKind::Kimi, ExtensionScope::Project { root_path, .. }) => {
+            join_env_path(root_path, ".kimi-code/skills")
         }
     }
 }
@@ -473,7 +545,7 @@ pub fn parse_mcp_json_snippet(raw: &str, targets: Vec<AgentKind>) -> Result<Vec<
             continue;
         };
         let clean_name = validate_mcp_name(name)?;
-        let (transport, enabled) = parse_agy_mcp_spec(obj)
+        let (transport, enabled) = parse_json_mcp_spec(obj)
             .with_context(|| format!("服务 `{clean_name}` 缺少 command 或 url 字段"))?;
         out.push(McpServerDraft {
             original_name: None,
@@ -641,7 +713,8 @@ fn yaml_quote_if_needed(val: &str) -> String {
 // Agy JSON & Codex TOML Read / Write Helpers
 // ---------------------------------------------------------------------------
 
-fn parse_agy_mcp_spec(obj: &JsonMap<String, JsonValue>) -> Option<(McpTransport, bool)> {
+/// Parses one `mcpServers` JSON entry (Gemini / Claude Code / Kimi Code all share this shape).
+fn parse_json_mcp_spec(obj: &JsonMap<String, JsonValue>) -> Option<(McpTransport, bool)> {
     let enabled = !obj
         .get("disabled")
         .and_then(JsonValue::as_bool)
@@ -704,11 +777,7 @@ fn parse_agy_mcp_spec(obj: &JsonMap<String, JsonValue>) -> Option<(McpTransport,
     ))
 }
 
-fn apply_agy_mcp_fields(
-    obj: &mut JsonMap<String, JsonValue>,
-    transport: &McpTransport,
-    enabled: bool,
-) {
+fn apply_json_mcp_fields(obj: &mut JsonMap<String, JsonValue>, transport: &McpTransport) {
     match transport {
         McpTransport::Stdio { command, args, env } => {
             obj.remove("url");
@@ -754,14 +823,73 @@ fn apply_agy_mcp_fields(
             }
         }
     }
+}
+
+/// Writes the per-format enable marker and, for Claude Code, the explicit `type` it persists.
+fn apply_json_mcp_flags(
+    obj: &mut JsonMap<String, JsonValue>,
+    format: McpFileFormat,
+    transport: &McpTransport,
+    enabled: bool,
+) {
+    if format == McpFileFormat::ClaudeJson {
+        let kind = match transport {
+            McpTransport::Stdio { .. } => "stdio",
+            // Keep an existing remote flavour (`sse`, `streamable-http`) rather than downgrading it.
+            McpTransport::Http { .. } => obj
+                .get("type")
+                .and_then(JsonValue::as_str)
+                .filter(|t| matches!(*t, "sse" | "http" | "streamable-http"))
+                .unwrap_or("http"),
+        };
+        obj.insert("type".into(), JsonValue::String(kind.to_owned()));
+        return;
+    }
+    let (flag, value) = match format {
+        McpFileFormat::KimiJson => ("enabled", false),
+        _ => ("disabled", true),
+    };
     if enabled {
-        obj.remove("disabled");
+        obj.remove(flag);
     } else {
-        obj.insert("disabled".into(), JsonValue::Bool(true));
+        obj.insert(flag.into(), JsonValue::Bool(value));
     }
 }
 
-fn read_agy_mcp_file(host_path: &Path) -> Result<Vec<(String, McpTransport, bool)>> {
+fn read_mcp_file(
+    kind: AgentKind,
+    host_path: &Path,
+) -> Result<Vec<(String, McpTransport, bool)>> {
+    match mcp_file_format(kind) {
+        McpFileFormat::Toml => read_codex_mcp_file(host_path),
+        _ => read_json_mcp_file(host_path),
+    }
+}
+
+fn upsert_mcp_file(
+    kind: AgentKind,
+    host_path: &Path,
+    original_name: Option<&str>,
+    name: &str,
+    transport: &McpTransport,
+    enabled: bool,
+) -> Result<()> {
+    match mcp_file_format(kind) {
+        McpFileFormat::Toml => {
+            upsert_codex_mcp_file(host_path, original_name, name, transport, enabled)
+        }
+        format => upsert_json_mcp_file(host_path, format, original_name, name, transport, enabled),
+    }
+}
+
+fn remove_mcp_file(kind: AgentKind, host_path: &Path, name: &str) -> Result<()> {
+    match mcp_file_format(kind) {
+        McpFileFormat::Toml => remove_codex_mcp_file(host_path, name),
+        _ => remove_json_mcp_file(host_path, name),
+    }
+}
+
+fn read_json_mcp_file(host_path: &Path) -> Result<Vec<(String, McpTransport, bool)>> {
     if !host_path.is_file() {
         return Ok(Vec::new());
     }
@@ -778,7 +906,7 @@ fn read_agy_mcp_file(host_path: &Path) -> Result<Vec<(String, McpTransport, bool
     let mut out = Vec::new();
     for (name, spec) in servers {
         if let Some(obj) = spec.as_object()
-            && let Some((transport, enabled)) = parse_agy_mcp_spec(obj)
+            && let Some((transport, enabled)) = parse_json_mcp_spec(obj)
         {
             out.push((name.clone(), transport, enabled));
         }
@@ -786,8 +914,9 @@ fn read_agy_mcp_file(host_path: &Path) -> Result<Vec<(String, McpTransport, bool
     Ok(out)
 }
 
-fn upsert_agy_mcp_file(
+fn upsert_json_mcp_file(
     host_path: &Path,
+    format: McpFileFormat,
     original_name: Option<&str>,
     name: &str,
     transport: &McpTransport,
@@ -816,7 +945,7 @@ fn upsert_agy_mcp_file(
         .get_mut("mcpServers")
         .and_then(JsonValue::as_object_mut)
         .unwrap();
-    // Preserve unmodeled native keys (e.g. `type`, `timeout`, `oauth`, `autoApprove`) in place.
+    // Preserve unmodeled native keys (e.g. `timeout`, `oauth`, `autoApprove`) in place.
     let mut existing_obj = if let Some(old) = original_name
         && old != name
     {
@@ -834,14 +963,15 @@ fn upsert_agy_mcp_file(
             .cloned()
             .unwrap_or_default()
     };
-    apply_agy_mcp_fields(&mut existing_obj, transport, enabled);
+    apply_json_mcp_fields(&mut existing_obj, transport);
+    apply_json_mcp_flags(&mut existing_obj, format, transport, enabled);
     servers.insert(name.to_owned(), JsonValue::Object(existing_obj));
     let pretty = serde_json::to_string_pretty(&root)?;
     write_file_atomic(host_path, format!("{pretty}\n").as_bytes())
         .with_context(|| format!("写入 {} 失败", host_path.display()))
 }
 
-fn remove_agy_mcp_file(host_path: &Path, name: &str) -> Result<()> {
+fn remove_json_mcp_file(host_path: &Path, name: &str) -> Result<()> {
     if !host_path.is_file() {
         return Ok(());
     }
@@ -1199,15 +1329,11 @@ fn load_extensions_snapshot_sync(
     let mut warnings = Vec::new();
     let mut mcp_map: HashMap<String, McpServerEntry> = HashMap::new();
 
+    // 1. MCP files per agent
     for kind in AgentKind::ALL {
-        let paths = mcp_read_paths_for(kind, home, scope);
-        for env_path in paths {
+        for env_path in mcp_read_paths(kind, home, scope) {
             let host_path = env.to_host_path(&env_path);
-            let read_res = match kind {
-                AgentKind::Agy => read_agy_mcp_file(&host_path),
-                AgentKind::Codex => read_codex_mcp_file(&host_path),
-            };
-            match read_res {
+            match read_mcp_file(kind, &host_path) {
                 Ok(list) => {
                     for (name, transport, enabled) in list {
                         let entry = mcp_map.entry(name.clone()).or_insert_with(|| McpServerEntry {
@@ -1223,6 +1349,7 @@ fn load_extensions_snapshot_sync(
                         if !entry.source_paths.contains(&env_path) {
                             entry.source_paths.push(env_path.clone());
                         }
+                        // Treat entry as enabled if enabled in any configured agent.
                         entry.enabled = entry.enabled || enabled;
                     }
                 }
@@ -1234,7 +1361,7 @@ fn load_extensions_snapshot_sync(
     let mut mcp_servers: Vec<McpServerEntry> = mcp_map.into_values().collect();
     mcp_servers.sort_by_key(|a| a.name.to_lowercase());
 
-    // Skills across all registered agents
+    // 2. Skills across all agents
     let mut skill_map: HashMap<String, SkillEntry> = HashMap::new();
     for kind in AgentKind::ALL {
         let root = skill_root_for(kind, home, scope);
@@ -1266,13 +1393,6 @@ fn load_extensions_snapshot_sync(
         skills,
         warnings,
     })
-}
-
-fn mcp_read_paths_for(kind: AgentKind, home: &str, scope: &ExtensionScope) -> Vec<String> {
-    match kind {
-        AgentKind::Agy => agy_mcp_read_paths(home, scope),
-        AgentKind::Codex => vec![codex_config_path(home, scope)],
-    }
 }
 
 /// Result of loading project-scoped MCP server injections across ordered candidate roots
@@ -1325,7 +1445,7 @@ pub async fn load_global_http_mcp_injections(
     let env_cloned = env.clone();
     tokio::task::spawn_blocking(move || {
         let _guard = EXTENSIONS_IO_LOCK.read().unwrap_or_else(|e| e.into_inner());
-        let paths = mcp_read_paths_for(kind, &home, &ExtensionScope::Global);
+        let paths = mcp_read_paths(kind, &home, &ExtensionScope::Global);
         let (seen, _) = load_mcp_injections_for_paths_sync(&env_cloned, &paths, kind, false);
         let mut servers: Vec<McpServerInjection> = seen
             .into_values()
@@ -1351,7 +1471,7 @@ pub async fn load_global_http_mcp_injections(
     .unwrap_or_default()
 }
 
-fn read_agy_mcp_injections_file(
+fn read_json_mcp_injections_file(
     host_path: &Path,
 ) -> Result<Vec<(String, McpServerInjectionTransport, bool)>> {
     if !host_path.is_file() {
@@ -1376,7 +1496,7 @@ fn read_agy_mcp_injections_file(
             .get("type")
             .and_then(JsonValue::as_str)
             .is_some_and(|t| t.eq_ignore_ascii_case("sse"));
-        let Some((transport, enabled)) = parse_agy_mcp_spec(obj) else {
+        let Some((transport, enabled)) = parse_json_mcp_spec(obj) else {
             continue;
         };
         let inj_transport = match transport {
@@ -1520,8 +1640,10 @@ fn load_mcp_injections_for_paths_sync(
     for env_path in env_paths {
         let host_path = env.to_host_path(env_path);
         let read_res = match kind {
-            AgentKind::Agy => read_agy_mcp_injections_file(&host_path),
             AgentKind::Codex => read_codex_mcp_injections_file(&host_path),
+            AgentKind::Agy | AgentKind::Claude | AgentKind::Kimi => {
+                read_json_mcp_injections_file(&host_path)
+            }
         };
         match read_res {
             Ok(list) => {
@@ -1553,7 +1675,7 @@ fn load_project_mcp_injections_for_roots_sync(
             project_name: String::new(),
             root_path: root_path.clone(),
         };
-        paths.extend(mcp_read_paths_for(kind, "", &scope));
+        paths.extend(mcp_read_paths(kind, "", &scope));
     }
 
     let (seen, mut warnings) = load_mcp_injections_for_paths_sync(env, &paths, kind, true);
@@ -1622,52 +1744,56 @@ fn save_mcp_server_sync(
     let remove_key = clean_original.as_deref().unwrap_or(&clean_name);
 
     for kind in AgentKind::ALL {
-        let selected = draft.targets.contains(&kind);
-        match kind {
-            AgentKind::Agy => {
-                let agy_write_env_path = agy_mcp_write_path(home, scope);
-                let agy_path = env.to_host_path(&agy_write_env_path);
-                if selected {
-                    upsert_agy_mcp_file(
-                        &agy_path,
-                        clean_original.as_deref(),
-                        &clean_name,
-                        &draft.transport,
-                        draft.enabled,
-                    )?;
-                    for secondary in agy_mcp_read_paths(home, scope) {
-                        if secondary != agy_write_env_path {
-                            let sec_host = env.to_host_path(&secondary);
-                            let _ = remove_agy_mcp_file(&sec_host, remove_key);
-                            if remove_key != clean_name {
-                                let _ = remove_agy_mcp_file(&sec_host, &clean_name);
-                            }
-                        }
-                    }
-                } else if clean_original.is_some() {
-                    for p in agy_mcp_read_paths(home, scope) {
-                        let _ = remove_agy_mcp_file(&env.to_host_path(&p), remove_key);
-                    }
+        let write_env_path = mcp_write_path(kind, home, scope);
+        if draft.targets.contains(&kind) {
+            upsert_mcp_file(
+                kind,
+                &env.to_host_path(&write_env_path),
+                clean_original.as_deref(),
+                &clean_name,
+                &draft.transport,
+                draft.enabled,
+            )?;
+            // Clean up secondary duplicates/ghosts (legacy project `.mcp.json`) only after the
+            // canonical write succeeds.
+            for secondary in mcp_read_paths(kind, home, scope) {
+                if secondary == write_env_path
+                    || is_owned_by_other_target(&secondary, kind, &draft.targets, home, scope)
+                {
+                    continue;
+                }
+                let sec_host = env.to_host_path(&secondary);
+                let _ = remove_mcp_file(kind, &sec_host, remove_key);
+                if remove_key != clean_name {
+                    let _ = remove_mcp_file(kind, &sec_host, &clean_name);
                 }
             }
-            AgentKind::Codex => {
-                let codex_path = env.to_host_path(&codex_config_path(home, scope));
-                if selected {
-                    upsert_codex_mcp_file(
-                        &codex_path,
-                        clean_original.as_deref(),
-                        &clean_name,
-                        &draft.transport,
-                        draft.enabled,
-                    )?;
-                } else if clean_original.is_some() {
-                    let _ = remove_codex_mcp_file(&codex_path, remove_key);
+        } else if clean_original.is_some() {
+            for p in mcp_read_paths(kind, home, scope) {
+                if is_owned_by_other_target(&p, kind, &draft.targets, home, scope) {
+                    continue;
                 }
+                let _ = remove_mcp_file(kind, &env.to_host_path(&p), remove_key);
             }
         }
     }
 
     Ok(())
+}
+
+/// `.mcp.json` is shared by several agents: a file another *targeted* agent writes must survive
+/// this agent's cleanup.
+fn is_owned_by_other_target(
+    path: &str,
+    kind: AgentKind,
+    targets: &[AgentKind],
+    home: &str,
+    scope: &ExtensionScope,
+) -> bool {
+    targets
+        .iter()
+        .filter(|t| **t != kind)
+        .any(|t| mcp_write_path(*t, home, scope) == path)
 }
 
 /// Removes an MCP server from all configured agents in `scope`.
@@ -1684,12 +1810,8 @@ pub async fn delete_mcp_server(
     tokio::task::spawn_blocking(move || {
         let _guard = EXTENSIONS_IO_LOCK.write().unwrap_or_else(|e| e.into_inner());
         for kind in AgentKind::ALL {
-            for p in mcp_read_paths_for(kind, &home, &scope_cloned) {
-                let host_path = env_cloned.to_host_path(&p);
-                match kind {
-                    AgentKind::Agy => remove_agy_mcp_file(&host_path, &clean_name)?,
-                    AgentKind::Codex => remove_codex_mcp_file(&host_path, &clean_name)?,
-                }
+            for p in mcp_read_paths(kind, &home, &scope_cloned) {
+                remove_mcp_file(kind, &env_cloned.to_host_path(&p), &clean_name)?;
             }
         }
         Ok(())
@@ -1856,6 +1978,209 @@ mod tests {
         assert_eq!(srv.agents, vec![AgentKind::Agy, AgentKind::Codex]);
         assert!(!srv.transport.safe_summary().contains("secret123"));
         assert!(srv.transport.safe_summary().contains("1 个环境变量"));
+    }
+
+    #[tokio::test]
+    async fn claude_and_kimi_mcp_and_skills_land_in_their_own_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_string_lossy().into_owned();
+        let claude_file = dir.path().join(".claude.json");
+        std::fs::write(
+            &claude_file,
+            r#"{"userID":"u1","projects":{"/x":{"history":[]}},"mcpServers":{"keep":{"type":"stdio","command":"keep-cmd"}}}"#,
+        )
+        .unwrap();
+        let read_json = |path: &Path| -> JsonValue {
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        };
+        let http = |headers: BTreeMap<String, String>| McpTransport::Http {
+            url: "https://api.example.com/mcp".into(),
+            headers,
+        };
+
+        // Global scope: Claude writes `~/.claude.json` (explicit `type`, other state intact),
+        // Kimi writes `~/.kimi-code/mcp.json` (transport inferred, no `type`).
+        save_mcp_server_sync(
+            &ExecutionEnv::Local,
+            &home,
+            &ExtensionScope::Global,
+            McpServerDraft {
+                original_name: None,
+                name: "remote".into(),
+                transport: http(BTreeMap::from([(
+                    "Authorization".into(),
+                    "Bearer secret".into(),
+                )])),
+                enabled: true,
+                targets: vec![AgentKind::Claude, AgentKind::Kimi],
+            },
+        )
+        .unwrap();
+        let claude = read_json(&claude_file);
+        assert_eq!(claude["userID"], "u1");
+        assert_eq!(claude["projects"]["/x"]["history"], serde_json::json!([]));
+        assert_eq!(claude["mcpServers"]["keep"]["command"], "keep-cmd");
+        assert_eq!(claude["mcpServers"]["remote"]["type"], "http");
+        assert_eq!(
+            claude["mcpServers"]["remote"]["headers"]["Authorization"],
+            "Bearer secret"
+        );
+        assert!(claude["mcpServers"]["remote"].get("enabled").is_none());
+        let kimi_file = dir.path().join(".kimi-code/mcp.json");
+        let kimi = read_json(&kimi_file);
+        assert_eq!(kimi["mcpServers"]["remote"]["url"], "https://api.example.com/mcp");
+        assert_eq!(
+            kimi["mcpServers"]["remote"]["headers"]["Authorization"],
+            "Bearer secret"
+        );
+        assert!(kimi["mcpServers"]["remote"].get("type").is_none());
+
+        let snap = load_extensions_snapshot_sync(&ExecutionEnv::Local, &home, &ExtensionScope::Global)
+            .unwrap();
+        let remote = snap
+            .mcp_servers
+            .iter()
+            .find(|s| s.name == "remote")
+            .unwrap();
+        assert_eq!(remote.agents, vec![AgentKind::Claude, AgentKind::Kimi]);
+        assert!(remote.enabled);
+        let keep = snap
+            .mcp_servers
+            .iter()
+            .find(|s| s.name == "keep")
+            .unwrap();
+        assert_eq!(keep.agents, vec![AgentKind::Claude]);
+
+        // Disabling: Kimi records `enabled: false`; Claude has no per-entry flag, so the merged
+        // entry stays enabled because Claude would still start it.
+        save_mcp_server_sync(
+            &ExecutionEnv::Local,
+            &home,
+            &ExtensionScope::Global,
+            McpServerDraft {
+                original_name: Some("remote".into()),
+                name: "remote".into(),
+                transport: http(BTreeMap::new()),
+                enabled: false,
+                targets: vec![AgentKind::Claude, AgentKind::Kimi],
+            },
+        )
+        .unwrap();
+        let kimi = read_json(&kimi_file);
+        assert_eq!(kimi["mcpServers"]["remote"]["enabled"], false);
+        assert!(kimi["mcpServers"]["remote"].get("headers").is_none());
+        let claude = read_json(&claude_file);
+        assert!(claude["mcpServers"]["remote"].get("enabled").is_none());
+        assert!(claude["mcpServers"]["remote"].get("disabled").is_none());
+        let snap = load_extensions_snapshot_sync(&ExecutionEnv::Local, &home, &ExtensionScope::Global)
+            .unwrap();
+        assert!(snap
+            .mcp_servers
+            .iter()
+            .find(|s| s.name == "remote")
+            .unwrap()
+            .enabled);
+
+        // Project scope: Claude owns `.mcp.json` and Kimi its own file, so the legacy agy ghost
+        // cleanup of `.mcp.json` must spare Claude's copy.
+        let proj = dir.path().join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(
+            proj.join(".mcp.json"),
+            r#"{"mcpServers":{"legacy":{"command":"npx","args":["-y","srv"]}}}"#,
+        )
+        .unwrap();
+        let scope = ExtensionScope::Project {
+            project_id: "p1".into(),
+            project_name: "proj".into(),
+            root_path: proj.to_string_lossy().into_owned(),
+        };
+        let stdio = McpTransport::Stdio {
+            command: "npx".into(),
+            args: vec!["-y".into(), "srv".into()],
+            env: BTreeMap::new(),
+        };
+        save_mcp_server_sync(
+            &ExecutionEnv::Local,
+            &home,
+            &scope,
+            McpServerDraft {
+                original_name: Some("legacy".into()),
+                name: "modern".into(),
+                transport: stdio.clone(),
+                enabled: true,
+                targets: vec![AgentKind::Agy, AgentKind::Claude, AgentKind::Kimi],
+            },
+        )
+        .unwrap();
+        let dot_mcp = read_json(&proj.join(".mcp.json"));
+        assert_eq!(dot_mcp["mcpServers"]["modern"]["type"], "stdio");
+        assert!(dot_mcp["mcpServers"].get("legacy").is_none());
+        let kimi_proj_file = proj.join(".kimi-code/mcp.json");
+        assert_eq!(
+            read_json(&kimi_proj_file)["mcpServers"]["modern"]["command"],
+            "npx"
+        );
+        let agy_proj_file = proj.join(".gemini/mcp_config.json");
+        assert_eq!(read_json(&agy_proj_file)["mcpServers"]["modern"]["command"], "npx");
+        let snap = load_extensions_snapshot_sync(&ExecutionEnv::Local, &home, &scope).unwrap();
+        assert_eq!(snap.mcp_servers.len(), 1);
+        let modern = &snap.mcp_servers[0];
+        assert_eq!(modern.name, "modern");
+        for kind in [AgentKind::Agy, AgentKind::Claude, AgentKind::Kimi] {
+            assert!(modern.agents.contains(&kind), "{kind:?} missing");
+        }
+
+        // Unchecking Claude drops only `.mcp.json`; the agy and Kimi copies survive.
+        save_mcp_server_sync(
+            &ExecutionEnv::Local,
+            &home,
+            &scope,
+            McpServerDraft {
+                original_name: Some("modern".into()),
+                name: "modern".into(),
+                transport: stdio,
+                enabled: true,
+                targets: vec![AgentKind::Agy, AgentKind::Kimi],
+            },
+        )
+        .unwrap();
+        assert!(read_json(&proj.join(".mcp.json"))["mcpServers"]
+            .get("modern")
+            .is_none());
+        assert_eq!(read_json(&kimi_proj_file)["mcpServers"]["modern"]["command"], "npx");
+        assert_eq!(read_json(&agy_proj_file)["mcpServers"]["modern"]["command"], "npx");
+
+        // Deleting removes the server from every agent's file.
+        delete_mcp_server(&ExecutionEnv::Local, &scope, "modern".to_owned())
+            .await
+            .unwrap();
+        for file in [&kimi_proj_file, &agy_proj_file] {
+            assert!(read_json(file)["mcpServers"].get("modern").is_none());
+        }
+
+        // Skills follow each agent's own directories.
+        save_skill_sync(
+            &ExecutionEnv::Local,
+            &home,
+            &ExtensionScope::Global,
+            SkillDraft {
+                original_slug: None,
+                slug: "release".into(),
+                name: "Release".into(),
+                description: "Cut a release".into(),
+                body: "Steps".into(),
+                targets: vec![AgentKind::Claude, AgentKind::Kimi],
+            },
+        )
+        .unwrap();
+        for rel in [".claude/skills/release/SKILL.md", ".kimi-code/skills/release/SKILL.md"] {
+            assert!(dir.path().join(rel).is_file(), "{rel} missing");
+        }
+        let snap = load_extensions_snapshot_sync(&ExecutionEnv::Local, &home, &ExtensionScope::Global)
+            .unwrap();
+        let skill = snap.skills.iter().find(|s| s.slug == "release").unwrap();
+        assert_eq!(skill.agents, vec![AgentKind::Claude, AgentKind::Kimi]);
     }
 
     #[test]

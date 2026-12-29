@@ -372,37 +372,40 @@ impl AioApp {
                                                 },
                                                 weak_app.clone(),
                                             ))
-                                            .child(render_config_option_popover(
-                                                slot,
-                                                ConfigKey::ThoughtLevel,
-                                                OptionPickerSpec {
-                                                    popover_id: SharedString::from(format!(
-                                                        "{prefix}-composer-thought-popover"
-                                                    )),
-                                                    trigger_id: SharedString::from(format!(
-                                                        "{prefix}-composer-thought-trigger"
-                                                    )),
-                                                    option_id_prefix: SharedString::from(format!(
-                                                        "{prefix}-thought-opt"
-                                                    )),
-                                                    anchor: Anchor::BottomRight,
-                                                    tooltip: "选择思考深度",
-                                                    header: "思考深度",
-                                                    current_value: thought_raw,
-                                                    trigger_label: thought_label,
-                                                    trigger_color: TEXT_SECONDARY,
-                                                    trigger_max_width: compact.then_some(56.0),
-                                                    show_chevron: false,
-                                                    compact,
-                                                    panel_width: 212.0,
-                                                    scrollable_id: None,
-                                                    empty_placeholder: None,
-                                                    danger_value: None,
-                                                    fallback_value_as_desc: false,
-                                                    options: thought_options,
-                                                },
-                                                weak_app.clone(),
-                                            )),
+                                            // Claude Code has no reasoning-effort knob.
+                                            .when(!thought_options.is_empty(), |d| {
+                                                d.child(render_config_option_popover(
+                                                    slot,
+                                                    ConfigKey::ThoughtLevel,
+                                                    OptionPickerSpec {
+                                                        popover_id: SharedString::from(format!(
+                                                            "{prefix}-composer-thought-popover"
+                                                        )),
+                                                        trigger_id: SharedString::from(format!(
+                                                            "{prefix}-composer-thought-trigger"
+                                                        )),
+                                                        option_id_prefix: SharedString::from(format!(
+                                                            "{prefix}-thought-opt"
+                                                        )),
+                                                        anchor: Anchor::BottomRight,
+                                                        tooltip: "选择思考深度",
+                                                        header: "思考深度",
+                                                        current_value: thought_raw,
+                                                        trigger_label: thought_label,
+                                                        trigger_color: TEXT_SECONDARY,
+                                                        trigger_max_width: compact.then_some(56.0),
+                                                        show_chevron: false,
+                                                        compact,
+                                                        panel_width: 212.0,
+                                                        scrollable_id: None,
+                                                        empty_placeholder: None,
+                                                        danger_value: None,
+                                                        fallback_value_as_desc: false,
+                                                        options: thought_options,
+                                                    },
+                                                    weak_app.clone(),
+                                                ))
+                                            }),
                                     ),
                             )
                             .child(

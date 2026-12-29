@@ -23,7 +23,7 @@ Unifying **multi-agent collaboration, code intelligence & Git/build tooling, GPU
 ## Key Features
 
 ### 1. Multi-Agent Collaboration Workbench
-- **Native Multi-Protocol Integration**: Supports **Antigravity (`agy` ACP)** and **OpenAI Codex (`codex` App Server)** with live streaming, tool execution timelines, interactive permission approvals, and real-time context & quota telemetry.
+- **Native Multi-Protocol Integration**: Supports **Antigravity (`agy` ACP)**, **OpenAI Codex (`codex` App Server)**, **Claude Code (`claude` bidirectional stream-json)** and **Kimi Code (`kimi` ACP)** with live streaming, tool execution timelines, interactive permission approvals, and real-time context & quota telemetry.
 - **In-Place Agent Switching & Context Handoff**: Switch agents inside an active conversation (instant switch or AI-generated handoff summary) with optional **Git Worktree** creation and reuse.
 - **Side-by-Side Bot Dock & WeChat Remote Control**: Toggle the global Bot dock anywhere (`Ctrl+Shift+B` / `⌘⇧B`); pair via QR code for mobile messaging and unambiguous code-targeted permission approvals.
 - **Built-in Local MCP Server**: Exposes workspace capabilities to connected agents locally.
@@ -113,6 +113,9 @@ all-in-one/
 │   ├── agent/        # Agent trait abstractions & JSON-RPC stdio transport
 │   ├── agent-agy/    # Antigravity CLI (ACP) adapter & quota discovery
 │   ├── agent-codex/  # OpenAI Codex CLI (App Server) adapter & quota discovery
+│   ├── agent-acp/    # Shared ACP (Agent Client Protocol) client & protocol parsing
+│   ├── agent-claude/ # Claude Code CLI (bidirectional stream-json) adapter & session discovery
+│   ├── agent-kimi/   # Kimi Code CLI (ACP) adapter & config discovery
 │   ├── code/         # OpenIDEA-backed indexing, LSP, Git, Build runner & HTTP endpoint scanner
 │   ├── db/           # SQL (MySQL/PG/TiDB/ClickHouse/SQLite) & Redis drivers + secret store
 │   ├── terminal/     # alacritty_terminal + portable-pty terminal & split-pane engine

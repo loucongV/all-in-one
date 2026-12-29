@@ -2090,6 +2090,20 @@ impl WorkbenchService {
                 let Some(live_client) = live_client else {
                     break;
                 };
+                // Adapters that only learn their native id after the first turn (Claude Code)
+                // reveal it here; later prompts/configuration must carry it.
+                if let AgentEvent::SessionPersisted { session_id: native } = &event
+                    && !native.is_empty()
+                {
+                    let mut live = this.live.write().unwrap();
+                    if let Some(entry) = live
+                        .get_mut(&sid)
+                        .filter(|entry| Arc::ptr_eq(&entry.client, &live_client))
+                        && entry.native_session_id.is_empty()
+                    {
+                        entry.native_session_id = native.clone();
+                    }
+                }
                 // 释放 live 锁后再读写 sessions，避免逐 token 持有写锁并杜绝锁嵌套。
                 let mut auto_approve: Option<(Arc<dyn AgentClient>, RpcId, String)> = None;
                 let turn_usage_record = match &event {
@@ -3539,6 +3553,8 @@ mod tests {
         AgentRegistry::new([
             Arc::new(aio_agent_agy::Agy) as Arc<dyn AgentProvider>,
             Arc::new(aio_agent_codex::Codex),
+            Arc::new(aio_agent_claude::Claude),
+            Arc::new(aio_agent_kimi::Kimi),
         ])
         .unwrap()
     }
@@ -4722,6 +4738,16 @@ mod tests {
                 kind: AgentKind::Codex,
                 deleted: Arc::clone(&codex_deleted),
                 fail_id: Some("codex-fail"),
+            }),
+            Arc::new(RecordingDeleteProvider {
+                kind: AgentKind::Claude,
+                deleted: Arc::new(std::sync::Mutex::new(Vec::new())),
+                fail_id: None,
+            }),
+            Arc::new(RecordingDeleteProvider {
+                kind: AgentKind::Kimi,
+                deleted: Arc::new(std::sync::Mutex::new(Vec::new())),
+                fail_id: None,
             }),
         ])
         .unwrap();

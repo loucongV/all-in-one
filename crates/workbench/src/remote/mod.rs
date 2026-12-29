@@ -1988,8 +1988,8 @@ pub(crate) fn extract_reply_image_paths(
 /// Maps a Bot session's permission mode onto a child session's Agent CLI.
 ///
 /// - Same CLI (`from_kind == to_kind`): inherits `from_mode` verbatim.
-/// - Cross-CLI (`Agy <-> Codex`): maps full-access to full-access, and maps supervised
-///   approval modes to the target CLI's supervised approval mode (`on-request` / `default`).
+/// - Cross-CLI: maps full-access to full-access, and maps supervised approval modes to the
+///   target CLI's supervised approval mode (`on-request` for Codex, `default` for the rest).
 pub(crate) fn map_permission_mode_for_agent(
     from_kind: AgentKind,
     from_mode: &str,
@@ -2009,7 +2009,7 @@ pub(crate) fn map_permission_mode_for_agent(
     }
     match to_kind {
         AgentKind::Codex => Some("on-request".to_owned()),
-        AgentKind::Agy => Some("default".to_owned()),
+        AgentKind::Agy | AgentKind::Claude | AgentKind::Kimi => Some("default".to_owned()),
     }
 }
 
@@ -2096,6 +2096,8 @@ mod bot_workspace_tests {
         let registry = crate::AgentRegistry::new([
             Arc::new(aio_agent_agy::Agy) as Arc<dyn aio_agent::AgentProvider>,
             Arc::new(aio_agent_codex::Codex),
+            Arc::new(aio_agent_claude::Claude),
+            Arc::new(aio_agent_kimi::Kimi),
         ])
         .unwrap();
         let svc =

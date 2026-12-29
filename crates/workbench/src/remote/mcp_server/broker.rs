@@ -1372,6 +1372,8 @@ mod tests {
         let agents = crate::AgentRegistry::new([
             Arc::new(aio_agent_agy::Agy) as Arc<dyn aio_agent::AgentProvider>,
             Arc::new(aio_agent_codex::Codex),
+            Arc::new(aio_agent_claude::Claude),
+            Arc::new(aio_agent_kimi::Kimi),
         ])
         .unwrap();
         let svc = WorkbenchService::new(db, tokio::runtime::Handle::current(), agents).unwrap();
@@ -1487,6 +1489,8 @@ mod tests {
         let agents = crate::AgentRegistry::new([
             Arc::new(aio_agent_agy::Agy) as Arc<dyn aio_agent::AgentProvider>,
             Arc::new(aio_agent_codex::Codex),
+            Arc::new(aio_agent_claude::Claude),
+            Arc::new(aio_agent_kimi::Kimi),
         ])
         .unwrap();
         let svc = WorkbenchService::new(db, tokio::runtime::Handle::current(), agents).unwrap();

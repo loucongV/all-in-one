@@ -1,21 +1,22 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use aio_agent::{McpServerInjection, McpServerInjectionTransport};
 use aio_agent::stdio_rpc::StdioProcess;
-use aio_platform::ExecutionEnv;
+use aio_agent::{
+    AgentEvent, ConfigKey, NativeSessionSummary, PromptInput, SessionConfigState, TurnUsage,
+};
+use aio_platform::{EnvOverlay, ExecutionEnv};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::protocol::{
     IncomingMessage, OutgoingNotification, OutgoingRequest, OutgoingResponse, RpcError, RpcId,
-    parse_config_state, parse_incoming_line, parse_permission_request, parse_session_list,
-    parse_session_update, parse_tier_name, parse_turn_usage,
-};
-use crate::types::{
-    AgentEvent, NativeSessionSummary, PromptInput, SessionConfigState, TurnUsage,
+    config_ids, parse_config_state, parse_incoming_line, parse_permission_request,
+    parse_session_list, parse_session_update, parse_tier_name, parse_turn_usage,
 };
 
 #[derive(Debug, Clone)]
@@ -26,6 +27,7 @@ pub struct InitializeInfo {
     pub supports_load: bool,
     pub supports_list: bool,
     pub supports_image_prompt: bool,
+    pub session_capabilities: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -44,55 +46,63 @@ pub struct PromptOutcome {
 
 type PendingMap = Arc<Mutex<HashMap<RpcId, oneshot::Sender<Result<Value>>>>>;
 
-/// Asynchronous client for `agy acp --stdio` running inside any `ExecutionEnv` (Local or WSL).
-pub struct AgyAcpClient {
+/// Asynchronous client for any ACP (Agent Client Protocol) agent speaking JSON-RPC over stdio
+/// (`agy acp --stdio`, `kimi acp`, ...) running inside any `ExecutionEnv` (Local or WSL).
+pub struct AcpClient {
     process: Arc<StdioProcess>,
     pending: PendingMap,
     next_id: AtomicI64,
     turn_saw_output: Arc<AtomicBool>,
     active_prompts: Arc<AtomicUsize>,
+    /// Context tokens reported by the latest `usage_update`, used to size compaction waits.
+    context_used: Arc<AtomicU64>,
     event_tx: mpsc::UnboundedSender<AgentEvent>,
     mcp_servers: Vec<McpServerInjection>,
+    /// Raw `configOptions[].id` per workbench slot, learned from the agent's advertisement.
+    config_ids: std::sync::Mutex<HashMap<&'static str, String>>,
+    compact_command: Option<&'static str>,
 }
 
-impl AgyAcpClient {
-    pub async fn connect(
-        env: &ExecutionEnv,
-        agy_bin: &str,
-        cwd: &str,
-    ) -> Result<(Arc<Self>, InitializeInfo, mpsc::UnboundedReceiver<AgentEvent>)> {
-        Self::connect_with_options(env, agy_bin, cwd, &[], &aio_platform::EnvOverlay::default())
-            .await
-    }
+/// How long a `/compact` turn stays open after the agent acknowledged it. Kimi answers the
+/// slash command immediately but runs the summarisation in the background, drops any prompt
+/// sent meanwhile from the stream, and never signals completion over ACP. Measured on a
+/// 15k-token context the summariser takes 2–6 s depending on the model; larger contexts
+/// produce longer summaries, so the wait grows with the last reported context size
+/// (≈7 s for 15k tokens, ≈69 s for 1M) and is capped at two minutes.
+fn compaction_grace(context_used: u64) -> Duration {
+    Duration::from_millis(7_000 + (context_used / 16_000).min(113) * 1_000)
+}
 
-    pub async fn connect_with_mcp(
-        env: &ExecutionEnv,
-        agy_bin: &str,
-        cwd: &str,
-        mcp_servers: &[McpServerInjection],
-    ) -> Result<(Arc<Self>, InitializeInfo, mpsc::UnboundedReceiver<AgentEvent>)> {
-        Self::connect_with_options(
-            env,
-            agy_bin,
-            cwd,
-            mcp_servers,
-            &aio_platform::EnvOverlay::default(),
-        )
-        .await
-    }
+/// Where an ACP method is routed for the stdio JSON-RPC agent that spawned the client.
+pub struct AcpSpawn<'a> {
+    pub binary: &'a str,
+    pub args: &'a [&'a str],
+    /// Short human label used in error messages, e.g. `"agy acp"` or `"kimi acp"`.
+    pub label: &'static str,
+    /// Slash command sent as a regular prompt when the user requests context compaction,
+    /// for agents without a dedicated ACP method (Kimi: `"/compact"`). `None` disables it.
+    pub compact_command: Option<&'static str>,
+}
 
+impl AcpClient {
     pub async fn connect_with_options(
         env: &ExecutionEnv,
-        agy_bin: &str,
+        spawn: AcpSpawn<'_>,
         cwd: &str,
         mcp_servers: &[McpServerInjection],
-        env_overlay: &aio_platform::EnvOverlay,
+        env_overlay: &EnvOverlay,
     ) -> Result<(Arc<Self>, InitializeInfo, mpsc::UnboundedReceiver<AgentEvent>)> {
-        let (process, mut lines) =
-            StdioProcess::spawn_with_overlay(env, agy_bin, &["acp", "--stdio"], cwd, env_overlay)?;
+        let (process, mut lines) = StdioProcess::spawn_with_overlay(
+            env,
+            spawn.binary,
+            spawn.args,
+            cwd,
+            env_overlay,
+        )?;
         let (event_tx, event_rx) = mpsc::unbounded_channel::<AgentEvent>();
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
         let turn_saw_output = Arc::new(AtomicBool::new(false));
+        let context_used = Arc::new(AtomicU64::new(0));
 
         // Reader & dispatcher loop. Hold only a `Weak<StdioProcess>` so dropping `AgyAcpClient`
         // (e.g. on failed/timed-out `open_session`) terminates the child process instead of
@@ -102,6 +112,8 @@ impl AgyAcpClient {
         let reader_env = env.clone();
         let reader_process = Arc::downgrade(&process);
         let reader_saw_output = Arc::clone(&turn_saw_output);
+        let reader_context_used = Arc::clone(&context_used);
+        let reader_label = spawn.label;
 
         tokio::spawn(async move {
             while let Ok(Some(line)) = lines.next_line().await {
@@ -122,7 +134,7 @@ impl AgyAcpClient {
                         if let Some(tx) = tx {
                             if let Some(err) = error {
                                 let _ = tx.send(Err(anyhow!(
-                                    "ACP error ({}): {}",
+                                    "{reader_label} error ({}): {}",
                                     err.code,
                                     err.message
                                 )));
@@ -142,6 +154,9 @@ impl AgyAcpClient {
                                     | AgentEvent::ToolCall { .. }
                             ) {
                                 reader_saw_output.store(true, Ordering::SeqCst);
+                            }
+                            if let AgentEvent::UsageUpdated { context, .. } = &ev {
+                                reader_context_used.store(context.used, Ordering::SeqCst);
                             }
                             let _ = reader_events.send(ev);
                         }
@@ -179,7 +194,9 @@ impl AgyAcpClient {
             };
             let mut waiters = reader_pending.lock().await;
             for (_, tx) in waiters.drain() {
-                let _ = tx.send(Err(anyhow!("agy acp process closed unexpectedly")));
+                let _ = tx.send(Err(anyhow!(
+                    "{reader_label} process closed unexpectedly"
+                )));
             }
             let _ = reader_events.send(AgentEvent::ProcessExited {
                 code: None,
@@ -194,8 +211,11 @@ impl AgyAcpClient {
             next_id: AtomicI64::new(1),
             turn_saw_output,
             active_prompts: Arc::new(AtomicUsize::new(0)),
+            context_used,
             event_tx,
             mcp_servers: mcp_servers.to_vec(),
+            config_ids: std::sync::Mutex::default(),
+            compact_command: spawn.compact_command,
         });
 
         let init = match client.initialize().await {
@@ -232,7 +252,7 @@ impl AgyAcpClient {
         let server_name = res
             .pointer("/agentInfo/name")
             .and_then(Value::as_str)
-            .unwrap_or("Antigravity ACP")
+            .unwrap_or("ACP Agent")
             .to_string();
         let server_version = res
             .pointer("/agentInfo/version")
@@ -252,9 +272,12 @@ impl AgyAcpClient {
             .pointer("/agentCapabilities/loadSession")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let supports_list = res
-            .pointer("/agentCapabilities/sessionCapabilities/list")
-            .is_some();
+        let session_capabilities: Vec<String> = res
+            .pointer("/agentCapabilities/sessionCapabilities")
+            .and_then(Value::as_object)
+            .map(|map| map.keys().cloned().collect())
+            .unwrap_or_default();
+        let supports_list = session_capabilities.iter().any(|k| k == "list");
         let supports_image_prompt = res
             .pointer("/agentCapabilities/promptCapabilities/image")
             .and_then(Value::as_bool)
@@ -267,6 +290,7 @@ impl AgyAcpClient {
             supports_load,
             supports_list,
             supports_image_prompt,
+            session_capabilities,
         })
     }
 
@@ -289,6 +313,7 @@ impl AgyAcpClient {
             .and_then(Value::as_str)
             .context("session/new missing sessionId")?
             .to_string();
+        self.record_config_ids(&res);
         let config = parse_config_state(&res);
         let tier_name = parse_tier_name(&res);
         let _ = self.event_tx.send(AgentEvent::SessionInitialized {
@@ -320,6 +345,7 @@ impl AgyAcpClient {
             .and_then(Value::as_str)
             .unwrap_or(session_id)
             .to_string();
+        self.record_config_ids(&res);
         let config = parse_config_state(&res);
         let tier_name = parse_tier_name(&res);
         let _ = self.event_tx.send(AgentEvent::SessionInitialized {
@@ -340,22 +366,105 @@ impl AgyAcpClient {
         Ok(parse_session_list(&res))
     }
 
+    pub async fn fork_session(
+        &self,
+        session_id: &str,
+        cwd: &str,
+    ) -> Result<SessionStartResult> {
+        let res = self
+            .call(
+                "session/fork",
+                json!({
+                    "sessionId": session_id,
+                    "cwd": cwd,
+                    "mcpServers": self.mcp_servers_payload(),
+                }),
+            )
+            .await?;
+        let forked_id = res
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .context("session/fork missing sessionId")?
+            .to_string();
+        anyhow::ensure!(
+            !forked_id.is_empty() && forked_id != session_id,
+            "分支会话 ID 无效"
+        );
+        self.record_config_ids(&res);
+        Ok(SessionStartResult {
+            session_id: forked_id,
+            config: parse_config_state(&res),
+            tier_name: parse_tier_name(&res),
+        })
+    }
+
+    fn record_config_ids(&self, res: &Value) {
+        let learned = config_ids(res);
+        if !learned.is_empty() {
+            self.config_ids.lock().unwrap().clear();
+            self.config_ids
+                .lock()
+                .unwrap()
+                .extend(learned);
+        }
+    }
+
+    fn slot_for_key(key: aio_agent::ConfigKey) -> &'static str {
+        match key {
+            aio_agent::ConfigKey::Mode => "mode",
+            aio_agent::ConfigKey::Model => "model",
+            aio_agent::ConfigKey::ThoughtLevel => "thought_level",
+        }
+    }
+
+    pub async fn delete_session(&self, session_id: &str) -> Result<()> {
+        match self
+            .call("session/delete", json!({ "sessionId": session_id }))
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(err) => {
+                let lower = err.to_string().to_ascii_lowercase();
+                // Already-missing sessions are reported as "Unknown sessionId" (-32602);
+                // deletion must stay idempotent so cleanup can be retried safely.
+                if lower.contains("unknown sessionid")
+                    || lower.contains("unknown session")
+                    || lower.contains("not found")
+                    || lower.contains("does not exist")
+                    || lower.contains("no such")
+                {
+                    Ok(())
+                } else {
+                    Err(err)
+                }
+            }
+        }
+    }
+
+    /// Applies one workbench config slot via `session/set_config_option`, translating the
+    /// slot to the raw `configId` this agent advertised (e.g. `thinking` on Kimi).
     pub async fn set_config_option(
         &self,
         session_id: &str,
-        config_id: &str,
+        key: aio_agent::ConfigKey,
         value: &str,
     ) -> Result<Option<SessionConfigState>> {
+        let slot = Self::slot_for_key(key);
+        let raw_id = {
+            let ids = self.config_ids.lock().unwrap();
+            ids.get(slot).cloned().unwrap_or_else(|| slot.to_string())
+        };
         let res = self
             .call(
                 "session/set_config_option",
                 json!({
                     "sessionId": session_id,
-                    "configId": config_id,
+                    "configId": raw_id,
                     "value": value,
                 }),
             )
             .await?;
+        self.record_config_ids(&res);
         if res.get("configOptions").is_some() {
             let cfg = parse_config_state(&res);
             let _ = self.event_tx.send(AgentEvent::ConfigUpdated {
@@ -368,6 +477,16 @@ impl AgyAcpClient {
     }
 
     pub async fn prompt(&self, session_id: &str, input: PromptInput) -> Result<PromptOutcome> {
+        self.run_prompt(session_id, input, false).await
+    }
+
+    /// `compacting` marks a slash-command compaction turn, which produces no agent output.
+    async fn run_prompt(
+        &self,
+        session_id: &str,
+        input: PromptInput,
+        compacting: bool,
+    ) -> Result<PromptOutcome> {
         let mut blocks = Vec::new();
         if !input.text.is_empty() {
             blocks.push(json!({
@@ -408,12 +527,20 @@ impl AgyAcpClient {
             )
             .await?;
 
+        if compacting {
+            tokio::time::sleep(compaction_grace(self.context_used.load(Ordering::SeqCst))).await;
+        }
         let remaining = guard.release();
-        let stop_reason = res
+        let mut stop_reason = res
             .get("stopReason")
             .and_then(Value::as_str)
             .unwrap_or("end_turn")
             .to_string();
+        // A compaction turn ends like any other but has no reply; report it as `compacted` so
+        // the workbench settles it as such instead of flagging an empty reply.
+        if compacting && stop_reason == "end_turn" {
+            stop_reason = "compacted".to_owned();
+        }
         let usage = res.get("usage").and_then(parse_turn_usage);
         let empty_reply = stop_reason == "end_turn" && !self.turn_saw_output.load(Ordering::SeqCst);
 
@@ -516,6 +643,76 @@ impl AgyAcpClient {
         self.process
             .send_line(line)
             .map_err(|_| anyhow!("ACP process stdin is closed"))
+    }
+}
+
+/// Every ACP agent shares the same client-side session semantics; adapters only differ in
+/// `AgentProvider` (discovery, lifecycle, agent-specific CLI side channels).
+#[async_trait::async_trait]
+impl aio_agent::AgentClient for AcpClient {
+    async fn start(&self, cwd: &str, native_id: Option<&str>) -> Result<SessionConfigState> {
+        let started = match native_id {
+            Some(id) => self.load_session(id, cwd).await?,
+            None => self.new_session(cwd).await?,
+        };
+        Ok(started.config)
+    }
+
+    async fn configure(&self, session_id: &str, key: ConfigKey, value: &str) -> Result<()> {
+        if let Some(config) = self.set_config_option(session_id, key, value).await? {
+            let applied = match key {
+                ConfigKey::Mode => config.mode,
+                ConfigKey::Model => config.model,
+                ConfigKey::ThoughtLevel => config.thought_level,
+            };
+            anyhow::ensure!(applied.as_deref() == Some(value), "ACP 未接受配置 {key:?}");
+        }
+        Ok(())
+    }
+
+    async fn prompt(&self, id: &str, input: PromptInput) -> Result<()> {
+        AcpClient::prompt(self, id, input).await.map(|_| ())
+    }
+
+    async fn fork(&self, session_id: &str, cwd: &str) -> Result<NativeSessionSummary> {
+        let forked = self.fork_session(session_id, cwd).await?;
+        Ok(NativeSessionSummary {
+            session_id: forked.session_id,
+            title: "会话分支".into(),
+            cwd: cwd.into(),
+            updated_at: Some(chrono::Utc::now().to_rfc3339()),
+        })
+    }
+
+    /// Agents expose compaction as a slash command rather than an RPC; it runs as a normal
+    /// turn whose events (and final `TurnFinished`) flow through the regular stream.
+    async fn compact(&self, session_id: &str) -> Result<()> {
+        let command = self
+            .compact_command
+            .context("当前 Agent 不支持上下文压缩")?;
+        AcpClient::run_prompt(
+            self,
+            session_id,
+            PromptInput {
+                text: command.to_owned(),
+                images: Vec::new(),
+            },
+            true,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    fn cancel(&self, id: &str) -> Result<()> {
+        AcpClient::cancel(self, id)
+    }
+
+    fn respond_permission(&self, id: RpcId, option: &str) -> Result<()> {
+        AcpClient::respond_permission(self, id, option)
+    }
+
+    async fn shutdown(&self) {
+        AcpClient::shutdown(self).await;
     }
 }
 
@@ -760,5 +957,13 @@ mod tests {
         assert_eq!(payload[2]["env"][0]["name"], "API_KEY");
         assert_eq!(payload[2]["env"][0]["value"], "secret-k");
         assert!(payload[2].get("type").is_none());
+    }
+
+    #[test]
+    fn compaction_wait_scales_with_context_and_is_bounded() {
+        assert_eq!(compaction_grace(0), Duration::from_secs(7));
+        assert_eq!(compaction_grace(15_000), Duration::from_secs(7));
+        assert_eq!(compaction_grace(1_000_000), Duration::from_secs(69));
+        assert_eq!(compaction_grace(u64::MAX), Duration::from_secs(120));
     }
 }

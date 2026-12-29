@@ -178,7 +178,7 @@ fn bot_tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "project_id": { "type": "string", "description": "目标项目完整 ID" },
-                    "agent": { "type": "string", "enum": ["agy", "codex"], "description": "可选，指定使用的 CLI" },
+                    "agent": { "type": "string", "enum": ["agy", "codex", "claude", "kimi"], "description": "可选，指定使用的 CLI" },
                     "title": { "type": "string", "description": "可选，会话标题" },
                     "prompt": { "type": "string", "description": "可选，创建后立即派发的首条任务" }
                 },
@@ -226,7 +226,7 @@ fn bot_tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "session_id": { "type": "string", "description": "目标会话 ID" },
-                    "agent": { "type": "string", "enum": ["agy", "codex"] }
+                    "agent": { "type": "string", "enum": ["agy", "codex", "claude", "kimi"] }
                 },
                 "required": ["session_id", "agent"]
             }

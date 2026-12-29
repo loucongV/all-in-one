@@ -1,8 +1,9 @@
 //! Settings → MCP 与 Skills management page.
 //!
-//! Reads and writes native Agy (`mcp_config.json`, `skills/<slug>/SKILL.md`) and Codex
-//! (`config.toml`, `skills/<slug>/SKILL.md`) configurations across Local & WSL environments
-//! and Global / Project scopes, with one-click dual-Agent synchronization.
+//! Reads and writes each agent's native MCP and `skills/<slug>/SKILL.md` configurations
+//! (Agy `mcp_config.json`, Codex `config.toml`, Claude Code `~/.claude.json` / `.mcp.json`,
+//! Kimi Code `mcp.json`) across Local & WSL environments and Global / Project scopes, with
+//! one-click multi-Agent synchronization.
 
 use std::collections::HashMap;
 
@@ -38,7 +39,8 @@ use crate::theme::{
     text_title, text_ui, tip,
 };
 use crate::ui::{
-    BadgeTone, badge, control_inset_shadow, icon_action_trigger, segmented_item, segmented_track,
+    BadgeTone, agent_badge_tone, badge, control_inset_shadow, icon_action_trigger, segmented_item,
+    segmented_track,
     subtle_chip, surface_card,
 };
 use crate::views::markdown::{MarkdownTextViewCache, render_markdown_with_mermaid};
@@ -558,7 +560,7 @@ impl AioApp {
                         app.refresh_agent_health_for_scope(&env, &scope);
                         app.show_toast(
                             format_extension_change_toast(
-                                format!("MCP「{name}」OAuth 登录成功（已同步支持 Agy 与 Codex）"),
+                                format!("MCP「{name}」OAuth 登录成功（所有已配置智能体共用）"),
                                 active_running,
                             ),
                             cx,
@@ -2270,14 +2272,7 @@ impl AioApp {
                                     )
                                     .child(badge(transport_badge, BadgeTone::Neutral))
                                     .children(entry.agents.iter().map(|&k| {
-                                        badge(
-                                            k.name(),
-                                            if k == AgentKind::Agy {
-                                                BadgeTone::Blue
-                                            } else {
-                                                BadgeTone::Green
-                                            },
-                                        )
+                                        badge(k.name(), agent_badge_tone(k))
                                     }))
                                     .when_some(status_badge, |row, (label, tone)| {
                                         row.child(badge(label, tone))
@@ -2411,7 +2406,7 @@ impl AioApp {
                                 .child(if is_oauth_in_flight {
                                     "已在浏览器打开授权页，等待回调完成…"
                                 } else {
-                                    "需要完成 OAuth 登录授权后才能加载该 MCP 工具（Agy 与 Codex 共用本次授权）"
+                                    "需要完成 OAuth 登录授权后才能加载该 MCP 工具（各智能体共用本次授权）"
                                 }),
                         )
                         .child(if is_oauth_in_flight {
@@ -2640,14 +2635,7 @@ impl AioApp {
                                                 )
                                             })
                                             .children(entry.agents.iter().map(|&k| {
-                                                badge(
-                                                    k.name(),
-                                                    if k == AgentKind::Agy {
-                                                        BadgeTone::Blue
-                                                    } else {
-                                                        BadgeTone::Green
-                                                    },
-                                                )
+                                                badge(k.name(), agent_badge_tone(k))
                                             }))
                                             .when(entry.extra_files > 0, |row| {
                                                 row.child(badge(
