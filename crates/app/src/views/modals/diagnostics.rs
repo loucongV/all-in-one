@@ -602,6 +602,8 @@ fn short_group_title(raw: &str) -> String {
         "GPT".to_owned()
     } else if lower.contains("codex") {
         "Codex".to_owned()
+    } else if lower.contains("kimi") {
+        "Kimi".to_owned()
     } else {
         raw.trim().to_owned()
     }

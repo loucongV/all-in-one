@@ -461,15 +461,17 @@ impl AioApp {
         };
 
         let light = is_light_theme();
-        // Compact horizontal Provider switcher (Vibrancy Obsidian / Light Mist tactile cards)
+        // Balanced 4-column single-row Provider switcher (Vibrancy Obsidian / Light Mist tactile cards,
+        // matching Appearance theme cards without awkward 3+1 orphan wrapping or clipped left bars).
         let provider_cards = div()
             .w_full()
-            .flex()
-            .flex_wrap()
-            .gap_3()
+            .grid()
+            .grid_cols(4)
+            .gap_2p5()
             .children(AgentKind::ALL.into_iter().map(|agent| {
                 let enabled = settings.agents[&agent].enabled;
                 let selected = kind == agent;
+                let is_default_agent = settings.default == agent;
                 let other_report;
                 let rpt: &AgentReport = if selected {
                     &report
@@ -496,11 +498,9 @@ impl AioApp {
                 };
                 div()
                     .id(SharedString::from(format!("provider-card-{}", agent.id())))
-                    .relative()
-                    .flex_1()
-                    .min_w(px(200.))
-                    .px_3p5()
-                    .py_3()
+                    .min_w_0()
+                    .px_3()
+                    .py_2p5()
                     .rounded(px(RADIUS_LG))
                     .cursor_pointer()
                     .bg(if selected {
@@ -510,7 +510,7 @@ impl AioApp {
                     })
                     .border_1()
                     .border_color(if selected {
-                        c(BORDER_STRONG)
+                        c(ACCENT_BLUE)
                     } else {
                         c(BORDER_SUBTLE)
                     })
@@ -523,82 +523,91 @@ impl AioApp {
                     } else {
                         surface_shadow()
                     })
-                    .when(!selected, |d| {
-                        d.hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
+                    .hover(move |s| {
+                        if selected {
+                            s.border_color(c(ACCENT_BLUE))
+                        } else {
+                            s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG))
+                        }
                     })
                     .flex()
                     .items_center()
-                    .justify_between()
                     .gap_2p5()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.editor.kind != agent {
                             this.edit_agent(agent, window, cx);
                         }
                     }))
-                    .when(selected, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .left(px(0.0))
-                                .top(px(12.0))
-                                .bottom(px(12.0))
-                                .w(px(2.5))
-                                .rounded_full()
-                                .bg(c(if light { ACCENT_BLUE } else { CTA_BG })),
-                        )
-                    })
                     .child(
                         div()
+                            .size(px(28.))
+                            .flex_shrink_0()
+                            .rounded(px(RADIUS_MD))
+                            .bg(c(BG_INPUT))
+                            .border_1()
+                            .border_color(if selected {
+                                c(BORDER_STRONG)
+                            } else {
+                                c(BORDER_SUBTLE)
+                            })
+                            .shadow(control_inset_shadow())
                             .flex()
                             .items_center()
-                            .gap_2p5()
+                            .justify_center()
+                            .when(!enabled && !selected, |d| d.opacity(0.65))
+                            .child(agent_icon(agent, 16.)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
                             .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
                             .child(
                                 div()
-                                    .size(px(32.))
-                                    .flex_shrink_0()
-                                    .rounded(px(RADIUS_MD))
-                                    .bg(c(BG_INPUT))
-                                    .border_1()
-                                    .border_color(c(BORDER_SUBTLE))
-                                    .shadow(control_inset_shadow())
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(agent_icon(agent, 18.)),
+                                    .truncate()
+                                    .text_size(crate::theme::text_ui())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(if enabled || selected {
+                                        TEXT_PRIMARY
+                                    } else {
+                                        TEXT_SECONDARY
+                                    }))
+                                    .child(agent.name()),
                             )
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
                                     .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
                                     .child(
                                         div()
-                                            .text_size(crate::theme::text_ui())
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(c(TEXT_PRIMARY))
-                                            .child(agent.name()),
+                                            .size(px(5.5))
+                                            .flex_shrink_0()
+                                            .rounded_full()
+                                            .bg(c(dot_col)),
                                     )
                                     .child(
                                         div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .child(div().size(px(6.)).rounded_full().bg(c(dot_col)))
-                                            .child(
-                                                div()
-                                                    .text_size(crate::theme::text_micro())
-                                                    .text_color(c(TEXT_MUTED))
-                                                    .truncate()
-                                                    .child(status),
-                                            ),
-                                    ),
+                                            .truncate()
+                                            .text_size(crate::theme::text_micro())
+                                            .text_color(c(TEXT_MUTED))
+                                            .child(status),
+                                    )
+                                    .when(is_default_agent, |d| {
+                                        d.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_size(crate::theme::text_micro())
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(c(ACCENT_BLUE))
+                                                .child("· 默认"),
+                                        )
+                                    }),
                             ),
                     )
-                    .when(settings.default == agent, |d| {
-                        d.child(badge("默认", BadgeTone::Blue))
-                    })
             }));
 
         let status_strip = (!path_changed)

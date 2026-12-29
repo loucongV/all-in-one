@@ -34,7 +34,7 @@ use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_AMBER_BORDER, ACCENT_BLUE, ACCENT_BLUE_BG,
     ACCENT_BLUE_BORDER, ACCENT_RED, ACCENT_RED_BG, ACCENT_RED_BORDER, ACCENT_RED_TEXT, BG_INPUT,
     BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, ModalSize, RADIUS_MD, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_PROSE, TEXT_SECONDARY, TypographyExt as _, c, compact_button,
+    TEXT_PRIMARY, TEXT_PROSE, TEXT_SECONDARY, TypographyExt as _, agent_icon, c, compact_button,
     compact_danger_button, compact_primary_button, icon, primary_button, text_caption, text_micro,
     text_title, text_ui, tip,
 };
@@ -1403,7 +1403,7 @@ impl AioApp {
         targets: &[AgentKind],
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let mut row = div().flex().items_center().gap_2();
+        let mut row = div().flex().flex_wrap().items_center().gap_2();
         for kind in AgentKind::ALL {
             let selected = targets.contains(&kind);
             row = row.child(
@@ -1441,10 +1441,11 @@ impl AioApp {
                         }
                         cx.notify();
                     }))
+                    .child(agent_icon(kind, 13.5))
+                    .child(kind.name())
                     .when(selected, |d| {
                         d.child(icon(IconName::Check, 11.5).text_color(c(ACCENT_BLUE)))
-                    })
-                    .child(kind.name()),
+                    }),
             );
         }
         row
