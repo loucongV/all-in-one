@@ -1185,6 +1185,7 @@ impl SqlWorkbenchView {
                         let where_focused = filter_input.read(cx).focus_handle(cx).is_focused(window);
                         let order_focused = order_input.read(cx).focus_handle(cx).is_focused(window);
                         let any_focused = where_focused || order_focused;
+                        let has_rows = last_meta.is_some_and(|m| m.row_count > 0);
                         div()
                             .h(px(SQL_TOOLBAR_HEIGHT))
                             .px_3()
@@ -1194,12 +1195,14 @@ impl SqlWorkbenchView {
                             .border_color(c(BORDER_SUBTLE))
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .justify_between()
+                            .gap_5()
                             .child(
                                 div()
                                     .id("sql-td-clause-bar")
                                     .flex_1()
                                     .min_w_0()
+                                    .max_w(px(760.0))
                                     .h(px(26.0))
                                     .rounded(px(RADIUS_MD))
                                     .bg(c(BG_INPUT))
@@ -1214,7 +1217,7 @@ impl SqlWorkbenchView {
                                     .flex()
                                     .items_center()
                                     .child(
-                                        div().flex_1().min_w(px(160.0)).h_full().child(
+                                        div().flex_1().min_w(px(120.0)).h_full().child(
                                             self.render_table_clause_segment(
                                                 TableClauseSegmentSpec {
                                                     frame_id: "sql-td-where-frame",
@@ -1240,9 +1243,9 @@ impl SqlWorkbenchView {
                                     )
                                     .child(
                                         div()
-                                            .w(gpui::relative(0.32))
-                                            .min_w(px(210.0))
-                                            .max_w(px(360.0))
+                                            .w(gpui::relative(0.36))
+                                            .min_w(px(170.0))
+                                            .max_w(px(300.0))
                                             .h_full()
                                             .child(self.render_table_clause_segment(
                                                 TableClauseSegmentSpec {
@@ -1264,6 +1267,7 @@ impl SqlWorkbenchView {
                                             .id("sql-td-apply")
                                             .w(px(20.0))
                                             .h(px(20.0))
+                                            .ml_1()
                                             .mr(px(3.0))
                                             .flex_shrink_0()
                                             .rounded(px(RADIUS_SM))
@@ -1308,46 +1312,57 @@ impl SqlWorkbenchView {
                                             ),
                                     ),
                             )
-                            .when_some(
-                                self.render_data_extractor_popover(
-                                    "sql-td-extractor",
-                                    last_meta.is_some_and(|m| m.row_count > 0),
-                                    true,
-                                    cx,
-                                ),
-                                |d, el| d.child(el),
-                            )
                             .child(
                                 div()
-                                    .id("sql-td-ddl")
-                                    .h(px(26.0))
-                                    .px_2p5()
-                                    .rounded(px(RADIUS_MD))
                                     .flex_shrink_0()
-                                    .cursor_pointer()
-                                    .bg(c(BG_INPUT))
-                                    .border_1()
-                                    .border_color(c(BORDER_SUBTLE))
-                                    .shadow(control_inset_shadow())
-                                    .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                                    .tooltip(tip("查看建表 DDL"))
                                     .flex()
                                     .items_center()
-                                    .gap_1p5()
-                                    .text_size(text_caption())
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_table_ddl_tab(
-                                            sid_ddl.clone(),
-                                            db_ddl.clone(),
-                                            sc_ddl.clone(),
-                                            tn_ddl.clone(),
-                                            window,
+                                    .gap_2()
+                                    .when_some(
+                                        self.render_data_extractor_popover(
+                                            "sql-td-extractor",
+                                            has_rows,
+                                            true,
+                                            true,
                                             cx,
-                                        );
-                                    }))
-                                    .child(icon(IconName::FileCode, 12.0).text_color(c(TEXT_MUTED)))
-                                    .child("DDL"),
+                                        ),
+                                        |d, el| d.child(el),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("sql-td-ddl")
+                                            .h(px(26.0))
+                                            .px_2p5()
+                                            .rounded(px(RADIUS_MD))
+                                            .flex_shrink_0()
+                                            .cursor_pointer()
+                                            .bg(c(BG_INPUT))
+                                            .border_1()
+                                            .border_color(c(BORDER_SUBTLE))
+                                            .shadow(control_inset_shadow())
+                                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                                            .tooltip(tip("查看建表 DDL"))
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .text_size(text_caption())
+                                            .text_color(c(TEXT_SECONDARY))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_table_ddl_tab(
+                                                    sid_ddl.clone(),
+                                                    db_ddl.clone(),
+                                                    sc_ddl.clone(),
+                                                    tn_ddl.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(
+                                                icon(IconName::FileCode, 12.0)
+                                                    .text_color(c(TEXT_MUTED)),
+                                            )
+                                            .child("DDL"),
+                                    ),
                             )
                     })
                     .when_some(last_error.clone(), |d, err| {
