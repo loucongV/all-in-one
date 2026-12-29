@@ -5,31 +5,32 @@ All notable changes to **All-in-One (`aio`)** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### Added
-- **Claude Code 与 Kimi Code 原生接入**：
-  - 新增 Claude Code（`claude`）适配器：每个会话一个 `claude -p` 进程，走双向 `stream-json`（含 token 级增量、`stdio` 权限审批、运行时 `set_model` / `set_permission_mode`），支持 `/compact`、原生日志会话列表与删除、`~/.claude.json` 与项目 `.mcp.json` 的 MCP 探测；新会话在首轮后由 `system/init` 回填原生会话 ID 以便后续恢复。
-  - 新增 Kimi Code（`kimi`）适配器：基于 ACP（`kimi acp`），支持模型 / 思考强度 / 模式（含 `yolo` 全权限）运行时切换、`/compact`、会话 fork 与删除，探测 `mcp.json` 三层配置与登录状态。
-  - 将 Agy 适配器中的 ACP 客户端与协议解析抽离为共享 crate `agent-acp`，Agy 与 Kimi 共用。
-- **MCP 与 Skills 管理扩展至 Claude Code / Kimi Code**：Claude 写入 `~/.claude.json` / 项目 `.mcp.json`（显式 `type`，保留其余状态与文件权限），Kimi 写入 `~/.kimi-code/mcp.json` / 项目 `.kimi-code/mcp.json`（`enabled` 开关）；Skills 目录分别为 `~/.claude/skills`、`~/.kimi-code/skills`。共享的 `.mcp.json` 在多 Agent 同时生效时不再被 Agy 的遗留清理误删。
-- 设置、引导页与 Bot MCP 工具（`aio_create_session` / `aio_switch_agent`）均可选择 Claude Code 与 Kimi；一键安装与登录命令按官方脚本补齐（`claude.ai/install.sh`、`code.kimi.ai/kimi-code/install.sh`，`claude auth login`、`kimi login`）。
-
 ## [1.0.3] - 2026-12-29
 
 ### Added
-- **项目级 MCP 自动注入**：打开会话时自动加载项目目录下的 MCP 配置（兼容 Agy、Codex 与 Git Worktree）；外部克隆仓库首次加载时会弹窗确认信任。
-- **HTTP MCP OAuth 登录与检测**：设置页支持一键打开浏览器完成 HTTP MCP 的 OAuth 授权，登录一次后 Agy 与 Codex 共用，支持自动刷新令牌、取消授权与实时连通性检测。
-- **凭据托管执行**：在对话中 `@主机`、`@数据库`、`@密钥库` 时不再将明文密码传给模型，改为本机直接执行 SSH 命令、数据库查询或通过环境变量运行脚本。
-- **项目自由排序**：侧边栏项目支持拖拽排序，也支持在菜单中上移、下移或移至顶部。
+- **接入 Claude Code 与 Kimi Code**：支持 Agy、Codex、Claude Code、Kimi 四端智能体切换、会话管理、上下文压缩、一键安装/登录，以及四端 MCP 与 Skills 同步管理。
+- **项目级 MCP 自动注入与 HTTP OAuth 登录**：打开会话自动注入项目 MCP 配置（首次加载外部克隆仓库前弹窗确认信任）；设置页支持一键浏览器 OAuth 授权、自动刷新令牌、取消授权与实时连通性检测。
+- **凭据托管执行**：对话中 `@主机`、`@数据库`、`@密钥库` 不再向大模型传递明文密码，改由本机直接执行 SSH、数据库查询或环境变量注入运行脚本。
+- **原生 PPT / PPTX 预览**：代码工作区与对话流均支持直接预览幻灯片，提供快速预览与本机原版视图（PowerPoint / WPS / LibreOffice）单键切换、等比可拖拽缩略图栏、缩放与演讲者备注。
+- **代码工作区与 Git Diff 增强**：
+  - 支持文件内查找替换（`Ctrl+R` / `Ctrl+H`）与关闭标签页（`Ctrl+W`）。
+  - 支持工作区文件拖出到微信/钉钉等外部应用（含 Windows 原生 OLE 拖出与 WSL 暂存）、右键「复制文件」及「在文件管理器中显示」。
+  - Git Diff 支持自动换行与同步横向滚动、划选复制、`Ctrl+Click` 代码跳转、差异导航跨文件自动续跳；代码跳转新增文件内局部变量、参数与字段定义解析。
+- **数据库工作台增强**：
+  - 接入 SQL 语法补全、字段提示、表结构悬浮预览与语法诊断；表数据视图新增一体化 `WHERE` / `ORDER BY` 条件栏。
+  - 支持按数据源筛选可见数据库/Schema，默认隐藏系统库。
+- **Mermaid 画布 2D 平移缩放**：支持鼠标左键拖拽平移、点击/滚轮锚点缩放与双击恢复适应。
+- **项目自由排序**：侧边栏项目支持拖拽排序及菜单上移/下移/置顶。
 
 ### Changed
+- 统一设置页四端智能体切换卡片、新建会话选择器和代码工作区右键菜单视觉风格。
+- 代码对比字体与行高对齐代码编辑器；在对比视图下打开代码文件时自动关闭对比区。
 - 移除项目置顶标记，所有项目按自定义顺序统一排列。
 
 ### Fixed
-- 修复 Windows 到 WSL 环境下 `NO_PROXY` 环境变量大小写冲突导致内网域名仍走代理的问题，兼容 `*.domain` 通配符与 SOCKS5 代理。
-- 修复删除会话弹窗中选项说明文字超出边界的问题。
-- 修复部分场景下连接失败或配置切换时的进程残留与稳定性问题。
+- 修复 Windows 到 WSL 环境下 `NO_PROXY` 大小写冲突、软链接路径与悬空链接报错、以及 SQL 选区执行中文字符偏移问题。
+- 修复 Kimi / Claude 登录状态探测、Claude 大会话列表截断及后台登录子命令问题。
+- 优化 PPT 图片显存回收、SQL 补全与诊断后台异步防抖、Mermaid 渲染缓存及多端并发稳定性。
 
 ## [1.0.2] - 2026-12-28
 

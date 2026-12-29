@@ -246,7 +246,7 @@ fn encode_cf_hdrop_payload(path: &Path) -> Vec<u8> {
 }
 
 /// Encodes a path into a percent-encoded `file://` URI suitable for `text/uri-list`.
-#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
 fn encode_file_uri(path: &Path) -> String {
     let raw = path.to_string_lossy();
     let mut encoded = String::with_capacity(raw.len() + 16);

@@ -858,6 +858,7 @@ pub fn find_in_file_value_declaration(
     // Walking upward from the cursor, `}` enters a closed sibling/inner block (`brace_balance += 1`)
     // whose declarations are out of scope; `{` exits that block (`brace_balance -= 1`), or when
     // `brace_balance == 0` steps out into an enclosing outer scope (method/class).
+    let rust_lifetimes = language.as_str() == "rust";
     let mut brace_balance: i32 = 0;
     let mut enclosing_depth: usize = 0;
     // Account for any `{` or `}` on the cursor's own line *before* the clicked identifier
@@ -865,6 +866,7 @@ pub fn find_in_file_value_declaration(
     let cursor_prefix_end = utf16_col_to_byte_offset(cur_line, word_range.start.col);
     apply_line_braces_backward(
         &cur_line[..cursor_prefix_end],
+        rust_lifetimes,
         &mut brace_balance,
         &mut enclosing_depth,
     );
@@ -889,7 +891,7 @@ pub fn find_in_file_value_declaration(
             }
         }
 
-        apply_line_braces_backward(raw, &mut brace_balance, &mut enclosing_depth);
+        apply_line_braces_backward(raw, rust_lifetimes, &mut brace_balance, &mut enclosing_depth);
     }
 
     // 4. Forward fallback for class/struct fields declared below the current method.
@@ -905,7 +907,7 @@ pub fn find_in_file_value_declaration(
         {
             return Some(make_loc(idx, decl_col));
         }
-        depth += line_brace_net_delta(raw);
+        depth += line_brace_net_delta(raw, rust_lifetimes);
         if depth < 0 {
             depth = 0;
         }
@@ -1692,7 +1694,7 @@ fn utf16_col_followed_by_open_paren(line: &str, end_u16: u32) -> bool {
 
 /// Scans code braces (`{`, `}`) on a single line outside string literals and comments without
 /// heap allocations, returning `(unmatched_leading_closes, unmatched_trailing_opens)`.
-fn scan_line_brace_summary(line: &str) -> (i32, i32) {
+fn scan_line_brace_summary(line: &str, rust_lifetimes: bool) -> (i32, i32) {
     let mut leading_closes = 0i32;
     let mut trailing_opens = 0i32;
     let mut in_double = false;
@@ -1724,7 +1726,7 @@ fn scan_line_brace_summary(line: &str) -> (i32, i32) {
             '"' => in_double = true,
             '\'' => {
                 // Skip Rust lifetime tokens (`'a`, `'static`, `'_`) so they don't open a char literal.
-                if !is_rust_lifetime_start(&chars) {
+                if !(rust_lifetimes && is_rust_lifetime_start(&chars)) {
                     in_single = true;
                 }
             }
@@ -1769,8 +1771,13 @@ fn is_rust_lifetime_start(chars: &std::iter::Peekable<std::str::Chars<'_>>) -> b
     }
 }
 
-fn apply_line_braces_backward(line: &str, brace_balance: &mut i32, enclosing_depth: &mut usize) {
-    let (leading_closes, trailing_opens) = scan_line_brace_summary(line);
+fn apply_line_braces_backward(
+    line: &str,
+    rust_lifetimes: bool,
+    brace_balance: &mut i32,
+    enclosing_depth: &mut usize,
+) {
+    let (leading_closes, trailing_opens) = scan_line_brace_summary(line, rust_lifetimes);
     // Walking backward: first apply trailing `{`s (exiting blocks or stepping into outer scope),
     // then apply leading `}`s (entering closed sibling blocks).
     if trailing_opens > 0 {
@@ -1785,8 +1792,8 @@ fn apply_line_braces_backward(line: &str, brace_balance: &mut i32, enclosing_dep
     *brace_balance += leading_closes;
 }
 
-fn line_brace_net_delta(line: &str) -> i32 {
-    let (leading_closes, trailing_opens) = scan_line_brace_summary(line);
+fn line_brace_net_delta(line: &str, rust_lifetimes: bool) -> i32 {
+    let (leading_closes, trailing_opens) = scan_line_brace_summary(line, rust_lifetimes);
     trailing_opens - leading_closes
 }
 
