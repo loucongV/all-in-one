@@ -527,12 +527,10 @@ impl SqlWorkbenchView {
         }
 
         let filter_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("WHERE 过滤条件，例如 status = 1 AND id > 100（回车生效）")
+            InputState::new(window, cx).placeholder("status = 1 AND id > 100")
         });
         let order_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("ORDER BY，例如 gmt_time DESC（回车生效）")
+            InputState::new(window, cx).placeholder("gmt_time DESC")
         });
 
         let tid_where = tab_id.clone();

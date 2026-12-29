@@ -40,6 +40,15 @@ use results::ConsoleResultContext;
 /// Shared height for the secondary toolbar row (Console toolbar, Table Data WHERE bar).
 pub(super) const SQL_TOOLBAR_HEIGHT: f32 = 40.0;
 
+struct TableClauseSegmentSpec {
+    frame_id: &'static str,
+    kw_id: &'static str,
+    clear_id: &'static str,
+    keyword: &'static str,
+    kw_tooltip: &'static str,
+    clear_tooltip: &'static str,
+}
+
 impl SqlWorkbenchView {
     pub fn render_workbench(
         &mut self,
@@ -1135,6 +1144,7 @@ impl SqlWorkbenchView {
                 let tid_next = tab.id.clone();
                 let tid_clear_where = tab.id.clone();
                 let tid_clear_order = tab.id.clone();
+                let tid_apply = tab.id.clone();
                 let sid_ddl = source_id.clone();
                 let db_ddl = database.clone().unwrap_or_default();
                 let sc_ddl = schema.clone();
@@ -1170,8 +1180,11 @@ impl SqlWorkbenchView {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    // Table Data WHERE + ORDER BY bar (Enter triggers query; live field completion on typing / Ctrl+Space)
-                    .child(
+                    // Unified DataGrip-style WHERE + ORDER BY query capsule
+                    .child({
+                        let where_focused = filter_input.read(cx).focus_handle(cx).is_focused(window);
+                        let order_focused = order_input.read(cx).focus_handle(cx).is_focused(window);
+                        let any_focused = where_focused || order_focused;
                         div()
                             .h(px(SQL_TOOLBAR_HEIGHT))
                             .px_3()
@@ -1184,49 +1197,116 @@ impl SqlWorkbenchView {
                             .gap_2()
                             .child(
                                 div()
-                                    .flex_shrink_0()
-                                    .font_family("JetBrains Mono")
-                                    .text_size(text_caption())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c(SYN_KEYWORD))
-                                    .child("WHERE"),
-                            )
-                            .child(
-                                div().flex_1().min_w(px(140.0)).child(
-                                    self.render_table_clause_input(
-                                        "sql-td-where-frame",
-                                        "sql-td-where-clear",
-                                        IconName::Search,
-                                        filter_input,
-                                        tid_clear_where,
-                                        window,
-                                        cx,
+                                    .id("sql-td-clause-bar")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(26.0))
+                                    .rounded(px(RADIUS_MD))
+                                    .bg(c(BG_INPUT))
+                                    .border_1()
+                                    .border_color(if any_focused {
+                                        c(BORDER_STRONG)
+                                    } else {
+                                        c(BORDER_SUBTLE)
+                                    })
+                                    .shadow(control_inset_shadow())
+                                    .overflow_hidden()
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        div().flex_1().min_w(px(160.0)).h_full().child(
+                                            self.render_table_clause_segment(
+                                                TableClauseSegmentSpec {
+                                                    frame_id: "sql-td-where-frame",
+                                                    kw_id: "sql-td-where-kw",
+                                                    clear_id: "sql-td-where-clear",
+                                                    keyword: "WHERE",
+                                                    kw_tooltip: "WHERE 过滤条件 · 支持字段补全 (Ctrl+Space)，回车生效",
+                                                    clear_tooltip: "清空 WHERE 条件",
+                                                },
+                                                filter_input,
+                                                tid_clear_where,
+                                                window,
+                                                cx,
+                                            ),
+                                        ),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(1.0))
+                                            .h(px(14.0))
+                                            .flex_shrink_0()
+                                            .bg(c(BORDER_SUBTLE)),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(gpui::relative(0.32))
+                                            .min_w(px(210.0))
+                                            .max_w(px(360.0))
+                                            .h_full()
+                                            .child(self.render_table_clause_segment(
+                                                TableClauseSegmentSpec {
+                                                    frame_id: "sql-td-order-frame",
+                                                    kw_id: "sql-td-order-kw",
+                                                    clear_id: "sql-td-order-clear",
+                                                    keyword: "ORDER BY",
+                                                    kw_tooltip: "ORDER BY 排序 · 支持多列如 gmt_time DESC, id ASC，回车生效",
+                                                    clear_tooltip: "清空 ORDER BY 排序",
+                                                },
+                                                order_input,
+                                                tid_clear_order,
+                                                window,
+                                                cx,
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("sql-td-apply")
+                                            .w(px(20.0))
+                                            .h(px(20.0))
+                                            .mr(px(3.0))
+                                            .flex_shrink_0()
+                                            .rounded(px(RADIUS_SM))
+                                            .cursor_pointer()
+                                            .when(any_focused, |d| d.bg(c(ACCENT_GREEN_BG)))
+                                            .hover(|s| s.bg(c(BG_HOVER)))
+                                            .tooltip(tip("执行筛选与排序 (Enter)"))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                if let Some(tab) = this
+                                                    .tabs
+                                                    .iter_mut()
+                                                    .find(|t| t.id == tid_apply)
+                                                    && let SqlTabKind::TableData {
+                                                        offset,
+                                                        clause_completion,
+                                                        ..
+                                                    } = &mut tab.kind
+                                                {
+                                                    *offset = 0;
+                                                    *clause_completion = None;
+                                                }
+                                                this.reload_table_data_tab(
+                                                    tid_apply.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(
+                                                icon(IconName::Play, 10.5).text_color(
+                                                    if any_focused {
+                                                        c(ACCENT_GREEN_TEXT)
+                                                    } else {
+                                                        c(TEXT_MUTED)
+                                                    },
+                                                ),
+                                            ),
                                     ),
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .font_family("JetBrains Mono")
-                                    .text_size(text_caption())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c(SYN_KEYWORD))
-                                    .child("ORDER BY"),
-                            )
-                            .child(
-                                div()
-                                    .w(px(230.0))
-                                    .min_w(px(140.0))
-                                    .flex_shrink(0.5)
-                                    .child(self.render_table_clause_input(
-                                        "sql-td-order-frame",
-                                        "sql-td-order-clear",
-                                        IconName::ArrowDown,
-                                        order_input,
-                                        tid_clear_order,
-                                        window,
-                                        cx,
-                                    )),
                             )
                             .when_some(
                                 self.render_data_extractor_popover(
@@ -1268,8 +1348,8 @@ impl SqlWorkbenchView {
                                     }))
                                     .child(icon(IconName::FileCode, 12.0).text_color(c(TEXT_MUTED)))
                                     .child("DDL"),
-                            ),
-                    )
+                            )
+                    })
                     .when_some(last_error.clone(), |d, err| {
                         d.child(
                             div()
@@ -1470,11 +1550,9 @@ impl SqlWorkbenchView {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render_table_clause_input(
+    fn render_table_clause_segment(
         &self,
-        frame_id: &'static str,
-        clear_id: &'static str,
-        lead_icon: IconName,
+        spec: TableClauseSegmentSpec,
         state: &gpui::Entity<InputState>,
         tab_id: String,
         window: &Window,
@@ -1486,32 +1564,32 @@ impl SqlWorkbenchView {
         let state_clear = state.clone();
 
         div()
-            .id(frame_id)
-            .w_full()
-            .h(px(26.0))
-            .px_2()
-            .rounded(px(RADIUS_MD))
-            .bg(if focused { c(BG_CARD) } else { c(BG_INPUT) })
-            .border_1()
-            .border_color(if focused {
-                c(BORDER_STRONG)
-            } else {
-                c(BORDER_SUBTLE)
-            })
-            .shadow(control_inset_shadow())
+            .id(spec.frame_id)
+            .size_full()
+            .pl_2p5()
+            .pr_1p5()
+            .when(focused, |d| d.bg(c(BG_CARD)))
             .cursor_text()
             .flex()
             .items_center()
-            .gap_1p5()
+            .gap_2()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 if !state_focus.read(cx).focus_handle(cx).is_focused(window) {
                     state_focus.update(cx, |st, cx| st.focus(window, cx));
                 }
             })
             .child(
-                icon(lead_icon, 12.0)
+                div()
+                    .id(spec.kw_id)
                     .flex_shrink_0()
-                    .text_color(c(TEXT_MUTED)),
+                    .font_family("JetBrains Mono")
+                    .text_size(text_micro())
+                    .line_height(px(14.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(SYN_KEYWORD))
+                    .when(!focused && !has_value, |d| d.opacity(0.8))
+                    .tooltip(tip(spec.kw_tooltip))
+                    .child(spec.keyword),
             )
             .child(
                 div().flex_1().min_w_0().font_family("JetBrains Mono").child(
@@ -1525,13 +1603,14 @@ impl SqlWorkbenchView {
             .when(has_value, |d| {
                 d.child(
                     div()
-                        .id(clear_id)
-                        .w(px(18.0))
-                        .h(px(18.0))
+                        .id(spec.clear_id)
+                        .w(px(16.0))
+                        .h(px(16.0))
                         .flex_shrink_0()
                         .rounded_full()
                         .cursor_pointer()
                         .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                        .tooltip(tip(spec.clear_tooltip))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1563,7 +1642,7 @@ impl SqlWorkbenchView {
                             }
                             this.reload_table_data_tab(tab_id.clone(), window, cx);
                         }))
-                        .child(icon(IconName::X, 11.0).text_color(c(TEXT_MUTED))),
+                        .child(icon(IconName::X, 10.5).text_color(c(TEXT_MUTED))),
                 )
             })
     }
