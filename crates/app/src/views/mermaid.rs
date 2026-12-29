@@ -32,16 +32,25 @@ use crate::theme::{
 };
 
 const MAX_RENDER_CACHE_ENTRIES: usize = 64;
-const MAX_RENDER_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_RENDER_CACHE_BYTES: usize = 128 * 1024 * 1024;
+/// Minimum diagrams kept resident regardless of byte budget so multiple large diagrams visible
+/// simultaneously in a single Markdown reply can never evict each other into a reload bounce loop.
+const MIN_RESIDENT_RENDER_ENTRIES: usize = 12;
 const MAX_TILE_CACHE_ENTRIES: usize = 16;
-const MAX_TILE_CACHE_BYTES: usize = 48 * 1024 * 1024;
+const MAX_TILE_CACHE_BYTES: usize = 128 * 1024 * 1024;
+const MIN_RESIDENT_TILE_ENTRIES: usize = 4;
 const MAX_VIEW_STATE_ENTRIES: usize = 128;
-const MAX_TEXTURE_EDGE_PX: f32 = 4096.0;
+/// Overview bitmap caps: keeps Fit cards Retina-sharp (~2.5M physical px = <= 10 MiB RGBA)
+/// without allocating 50-64 MiB textures per large sequence diagram; zoomed crispness is handled
+/// on demand by `TILE_CACHE`.
+const MAX_OVERVIEW_EDGE_PX: f32 = 2560.0;
+const MAX_OVERVIEW_PIXELS: f32 = 2_500_000.0;
 /// `gpui::SvgRenderer::render_single_frame` internally multiplies the passed scale by 2.0
 /// (`SMOOTH_SVG_SCALE_FACTOR`). Accounting for it avoids 4x (16x area) double-rasterization.
 const GPUI_SVG_INTERNAL_SCALE: f32 = 2.0;
-/// Maximum logical CSS edge for a crisp 2x viewport tile (`1920 * 2 = 3840 <= 4096`).
+/// Maximum logical CSS edge and physical pixel budget (`~18 MiB` RGBA) for a crisp viewport tile.
 const MAX_TILE_LOGICAL_EDGE_PX: f32 = 1920.0;
+const MAX_TILE_PIXELS: f32 = 4_500_000.0;
 /// Re-rasterize the visible SVG sub-viewport whenever the cached overview bitmap drops below
 /// 1.5 physical pixels per displayed CSS pixel (covers both giant diagrams at 100% and normal
 /// diagrams zoomed past ~150%).
@@ -296,7 +305,8 @@ impl BoundedMermaidCache {
             self.order.push_back(key);
         }
         while self.entries.len() > MAX_RENDER_CACHE_ENTRIES
-            || (self.total_bytes > MAX_RENDER_CACHE_BYTES && self.entries.len() > 1)
+            || (self.total_bytes > MAX_RENDER_CACHE_BYTES
+                && self.entries.len() > MIN_RESIDENT_RENDER_ENTRIES)
         {
             let Some(oldest) = self.order.pop_front() else {
                 break;
@@ -382,7 +392,8 @@ impl BoundedTileCache {
             self.order.push_back(key);
         }
         while self.entries.len() > MAX_TILE_CACHE_ENTRIES
-            || (self.total_bytes > MAX_TILE_CACHE_BYTES && self.entries.len() > 1)
+            || (self.total_bytes > MAX_TILE_CACHE_BYTES
+                && self.entries.len() > MIN_RESIDENT_TILE_ENTRIES)
         {
             let Some(oldest) = self.order.pop_front() else {
                 break;
@@ -530,9 +541,24 @@ pub fn aio_mermaid_theme(mode: UiThemeMode) -> MermaidTheme {
     }
 }
 
-fn mermaid_raster_scale(max_edge: f32) -> f32 {
-    let max_logical_edge = MAX_TEXTURE_EDGE_PX / GPUI_SVG_INTERNAL_SCALE;
-    (max_logical_edge / max_edge.max(1.0)).clamp(0.25, 1.0)
+fn mermaid_overview_raster_scale(width: f32, height: f32) -> f32 {
+    let w = width.max(1.0);
+    let h = height.max(1.0);
+    let max_logical_edge = MAX_OVERVIEW_EDGE_PX / GPUI_SVG_INTERNAL_SCALE;
+    let edge_scale = max_logical_edge / w.max(h);
+    let max_logical_area =
+        MAX_OVERVIEW_PIXELS / (GPUI_SVG_INTERNAL_SCALE * GPUI_SVG_INTERNAL_SCALE);
+    let area_scale = (max_logical_area / (w * h)).sqrt();
+    edge_scale.min(area_scale).clamp(0.15, 1.0)
+}
+
+fn mermaid_tile_raster_scale(css_w: f32, css_h: f32) -> f32 {
+    let w = css_w.max(1.0);
+    let h = css_h.max(1.0);
+    let edge_scale = MAX_TILE_LOGICAL_EDGE_PX / w.max(h);
+    let max_logical_area = MAX_TILE_PIXELS / (GPUI_SVG_INTERNAL_SCALE * GPUI_SVG_INTERNAL_SCALE);
+    let area_scale = (max_logical_area / (w * h)).sqrt();
+    edge_scale.min(area_scale).clamp(0.25, 1.0)
 }
 
 /// Parses `viewBox="minX minY width height"` from the opening `<svg ...>` tag.
@@ -1106,8 +1132,7 @@ fn resolve_viewport_tile_async<V: 'static>(
             (u1 - u0) * vb_w,
             (v1 - v0) * vb_h,
         );
-        let tile_raster_scale =
-            (MAX_TILE_LOGICAL_EDGE_PX / css_w.max(css_h).max(1.0)).clamp(0.25, 1.0);
+        let tile_raster_scale = mermaid_tile_raster_scale(css_w, css_h);
 
         let rendered_image = cx
             .background_executor()
@@ -1377,8 +1402,7 @@ fn compile_and_rasterize_overview(
     };
     match compiled {
         Ok(compiled) => {
-            let max_edge = compiled.width.max(compiled.height).max(1.0);
-            let raster_scale = mermaid_raster_scale(max_edge);
+            let raster_scale = mermaid_overview_raster_scale(compiled.width, compiled.height);
             let raw_vb = parse_svg_viewbox(&compiled.svg, compiled.width, compiled.height);
             let viewbox = effective_meet_viewbox(raw_vb, compiled.width, compiled.height);
             match svg_renderer.render_single_frame(compiled.svg.as_bytes(), raster_scale) {
@@ -3631,10 +3655,25 @@ mod tests {
 
     #[test]
     fn clamps_raster_scale_for_gpui_smooth_factor_and_handles_malformed_diagrams() {
-        assert!((mermaid_raster_scale(400.0) - 1.0).abs() < 1e-4);
-        assert!((mermaid_raster_scale(2048.0) - 1.0).abs() < 1e-4);
-        assert!((mermaid_raster_scale(4096.0) - 0.5).abs() < 1e-4);
-        assert!((mermaid_raster_scale(20_000.0) - 0.25).abs() < 1e-4);
+        // Normal diagram stays at full 1.0 (2x Retina via GPUI internal scale).
+        assert!((mermaid_overview_raster_scale(800.0, 300.0) - 1.0).abs() < 1e-4);
+        // Large square sequence diagram (2000x2000) is bounded by pixel area (~10 MiB max),
+        // preventing multiple visible diagrams in one message from thrashing RENDER_CACHE.
+        let seq_scale = mermaid_overview_raster_scale(2000.0, 2000.0);
+        let seq_phys_px = (2000.0 * seq_scale * GPUI_SVG_INTERNAL_SCALE).powi(2);
+        assert!(
+            seq_phys_px <= MAX_OVERVIEW_PIXELS + 10_000.0,
+            "overview pixels should stay bounded, got {seq_phys_px}"
+        );
+        // Giant 1200x8000 Mindmap stays bounded by edge cap and never drops below 0.15 floor.
+        let mindmap_scale = mermaid_overview_raster_scale(1200.0, 8000.0);
+        assert!((0.15..=0.20).contains(&mindmap_scale));
+
+        // Crisp viewport tile keeps normal modal slice at 1.0 (full 2x Retina) and caps 1920x1920 area.
+        assert!((mermaid_tile_raster_scale(1200.0, 800.0) - 1.0).abs() < 1e-4);
+        let big_tile_scale = mermaid_tile_raster_scale(1920.0, 1920.0);
+        let big_tile_px = (1920.0 * big_tile_scale * GPUI_SVG_INTERNAL_SCALE).powi(2);
+        assert!(big_tile_px <= MAX_TILE_PIXELS + 10_000.0);
 
         for malformed in [
             "flowchart LR\n  A[",
