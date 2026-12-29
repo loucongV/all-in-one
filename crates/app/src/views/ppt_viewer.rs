@@ -369,15 +369,7 @@ impl PptViewerView {
             None => "适应".to_owned(),
             Some(pct) => format!("{pct}%"),
         };
-        let reveal_path = self.clean_host_path();
-        let open_path = reveal_path.clone();
-        let reveal_tip = if cfg!(target_os = "macos") {
-            "在 Finder 中显示"
-        } else if cfg!(target_os = "windows") {
-            "在文件资源管理器中显示"
-        } else {
-            "在文件管理器中显示"
-        };
+        let open_path = self.clean_host_path();
         let hd_tip =
             "使用本机 PowerPoint / WPS / LibreOffice 导出 1:1 高清幻灯片（完美还原图表/公式/字体）";
         let on_close = self.on_close.clone();
@@ -655,50 +647,15 @@ impl PptViewerView {
                     .child(div().w_px().h(px(14.0)).bg(c(BORDER_SUBTLE)))
                     .child(
                         toolbar_icon_btn(
-                            "ppt-reload",
-                            IconName::RefreshCw,
+                            "ppt-open-external",
+                            IconName::ExternalLink,
                             false,
                             false,
-                            "从磁盘重新加载 PPT",
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.reload(cx);
-                        })),
-                    )
-                    .child(
-                        toolbar_icon_btn(
-                            "ppt-reveal",
-                            IconName::FolderOpen,
-                            false,
-                            false,
-                            reveal_tip,
+                            "使用系统默认演示程序打开（如 PowerPoint / WPS / Keynote）",
                         )
                         .on_click(move |_, _, cx| {
-                            cx.reveal_path(&reveal_path);
+                            cx.open_with_system(&open_path);
                         }),
-                    )
-                    .child(
-                        div()
-                            .id("ppt-open-external")
-                            .h(px(26.0))
-                            .px_2()
-                            .rounded(px(RADIUS_SM))
-                            .bg(c(BG_CARD))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .tooltip(tip("使用系统默认演示程序打开（如 PowerPoint / WPS / Keynote）"))
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_size(text_caption())
-                            .text_color(c(TEXT_PRIMARY))
-                            .on_click(move |_, _, cx| {
-                                cx.open_with_system(&open_path);
-                            })
-                            .child(icon(IconName::ExternalLink, 12.0).text_color(c(TEXT_SECONDARY)))
-                            .child("外部打开"),
                     )
                     .when_some(on_close, |d, close_cb| {
                         d.child(
