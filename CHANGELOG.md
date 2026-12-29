@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - 修复 Windows 到 WSL 环境下 `NO_PROXY` 大小写冲突、软链接路径与悬空链接报错、以及 SQL 选区执行中文字符偏移问题。
 - 修复 Kimi / Claude 登录状态探测、Claude 大会话列表截断及后台登录子命令问题。
+- 修复同一回复含多张大型 Mermaid 图表时的缓存互挤与画面跳动问题。
 - 优化 PPT 图片显存回收、SQL 补全与诊断后台异步防抖、Mermaid 渲染缓存及多端并发稳定性。
 
 ## [1.0.2] - 2026-12-28

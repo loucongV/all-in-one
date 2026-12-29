@@ -374,5 +374,10 @@ jobs:
           name: "All-in-One ${{ needs.meta.outputs.tag }}"
           prerelease: ${{ needs.meta.outputs.is_prerelease == 'true' }}
           body_path: dist/release-notes.md
-          generate_release_notes: true
           files: dist/release/*
+
+      - name: Sync GitHub Release Notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: gh release edit "$TAG" --notes-file dist/release-notes.md
