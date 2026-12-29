@@ -35,6 +35,9 @@ const MIN_ZOOM_PERCENT: u16 = 50;
 const MAX_ZOOM_PERCENT: u16 = 250;
 const ZOOM_STEP: i16 = 25;
 const THUMBNAIL_RAIL_WIDTH: f32 = 176.0;
+const THUMBNAIL_MAX_ELEMENTS: usize = 48;
+const THUMBNAIL_MAX_TABLE_ROWS: usize = 8;
+const THUMBNAIL_MAX_TABLE_COLS: usize = 8;
 const NOTES_DRAWER_HEIGHT: f32 = 128.0;
 const DEFAULT_ASPECT_RATIO: f32 = 16.0 / 9.0;
 
@@ -689,6 +692,11 @@ impl PptViewerView {
         let aspect = self.aspect_ratio();
         let thumb_w = THUMBNAIL_RAIL_WIDTH - 24.0;
         let thumb_h = (thumb_w / aspect).clamp(62.0, 118.0);
+        let slide_width_pt = self
+            .deck
+            .as_ref()
+            .map_or(960.0, |d| d.slide_width_pt.max(1.0));
+        let thumb_pt_scale = thumb_w / slide_width_pt;
         let use_hd_thumbs =
             self.mode == PptRenderMode::HighFidelity && !self.hd_slides.is_empty();
 
@@ -717,49 +725,7 @@ impl PptViewerView {
                         .object_fit(ObjectFit::Contain)
                         .into_any_element()
                 } else if let Some(slide) = slide {
-                    let (bg_color, is_dark) = match &slide.background {
-                        PptBackground::Solid(col) => (*col, col.is_dark()),
-                        PptBackground::Image(_) => (PptColor::rgb(248, 250, 252), false),
-                    };
-                    let title_fg = if is_dark {
-                        rgba(0xF8FAFCFF)
-                    } else {
-                        rgba(0x1E293BFF)
-                    };
-                    let badge_fg = if is_dark {
-                        rgba(0x94A3B8FF)
-                    } else {
-                        rgba(0x64748BFF)
-                    };
-                    div()
-                        .size_full()
-                        .bg(rgba(bg_color.to_u32_rgba()))
-                        .p_2()
-                        .flex()
-                        .flex_col()
-                        .justify_between()
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .line_height(px(14.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(title_fg)
-                                .overflow_hidden()
-                                .child(slide.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .text_size(px(9.0))
-                                .text_color(badge_fg)
-                                .when(slide.has_images, |r| r.child("图"))
-                                .when(slide.has_tables, |r| r.child("表"))
-                                .when(slide.has_charts, |r| r.child("图表"))
-                                .when(slide.notes.is_some(), |r| r.child("注")),
-                        )
+                    render_thumbnail_canvas(slide, thumb_w, thumb_h, thumb_pt_scale)
                         .into_any_element()
                 } else {
                     div()
@@ -1136,6 +1102,7 @@ impl PptViewerView {
                 {
                     let line_color = stroke.or(*fill).unwrap_or(PptColor::MUTED_TEXT);
                     let thickness = (stroke_pt * pt_scale).clamp(1.2, 6.0);
+                    let arrow_len = (thickness * 4.2).clamp(7.0, 14.0);
                     return render_ppt_line(
                         rect.x * canvas_w,
                         rect.y * canvas_h,
@@ -1147,6 +1114,7 @@ impl PptViewerView {
                         arrow_end,
                         line_color,
                         thickness,
+                        arrow_len,
                     )
                     .into_any_element();
                 }
@@ -1514,6 +1482,345 @@ fn render_ppt_paragraph(para: &PptParagraph, pt_scale: f32, no_wrap: bool) -> im
     }
 }
 
+fn thumbnail_font_px(font_size_pt: f32, pt_scale: f32) -> f32 {
+    (font_size_pt * pt_scale).clamp(2.5, 14.0)
+}
+
+/// Renders a true proportionally scaled miniature preview of a slide for the left thumbnail rail.
+fn render_thumbnail_canvas(
+    slide: &PptSlide,
+    thumb_w: f32,
+    thumb_h: f32,
+    pt_scale: f32,
+) -> impl IntoElement {
+    let mut root = div()
+        .relative()
+        .w(px(thumb_w))
+        .h(px(thumb_h))
+        .overflow_hidden();
+
+    let is_dark_bg = match &slide.background {
+        PptBackground::Solid(col) => {
+            root = root.bg(rgba(col.to_u32_rgba()));
+            col.is_dark()
+        }
+        PptBackground::Image(bg_path) => {
+            root = root.bg(rgba(0xFFFFFFFF)).child(
+                img(bg_path.clone())
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            );
+            false
+        }
+    };
+
+    if slide.elements.is_empty() {
+        let title_fg = if is_dark_bg {
+            rgba(0xF8FAFCFF)
+        } else {
+            rgba(0x1E293BFF)
+        };
+        return root.p_2().flex().items_center().justify_center().child(
+            div()
+                .text_size(px(9.0))
+                .line_height(px(12.0))
+                .text_color(title_fg)
+                .truncate()
+                .child(slide.title.clone()),
+        );
+    }
+
+    for element in slide.elements.iter().take(THUMBNAIL_MAX_ELEMENTS) {
+        root = root.child(render_thumbnail_element(element, thumb_w, thumb_h, pt_scale));
+    }
+    root
+}
+
+fn render_thumbnail_element(
+    element: &PptElement,
+    thumb_w: f32,
+    thumb_h: f32,
+    pt_scale: f32,
+) -> AnyElement {
+    match element {
+        PptElement::Shape {
+            rect,
+            kind,
+            fill,
+            stroke,
+            stroke_pt,
+            vertical_align,
+            insets,
+            no_wrap,
+            paragraphs,
+        } => {
+            let (left, top, w, h) = rect_to_px(*rect, thumb_w, thumb_h);
+            if let PptShapeKind::Line {
+                flip_h,
+                flip_v,
+                arrow_start,
+                arrow_end,
+            } = *kind
+            {
+                let line_color = stroke.or(*fill).unwrap_or(PptColor::MUTED_TEXT);
+                let thickness = (stroke_pt * pt_scale).clamp(0.75, 2.2);
+                let arrow_len = (thickness * 3.4).clamp(2.5, 5.5);
+                return render_ppt_line(
+                    rect.x * thumb_w,
+                    rect.y * thumb_h,
+                    rect.w * thumb_w,
+                    rect.h * thumb_h,
+                    flip_h,
+                    flip_v,
+                    arrow_start,
+                    arrow_end,
+                    line_color,
+                    thickness,
+                    arrow_len,
+                )
+                .into_any_element();
+            }
+
+            let mut box_el = div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(w))
+                .h(px(h))
+                .overflow_hidden()
+                .flex()
+                .flex_col();
+
+            box_el = match vertical_align {
+                PptVerticalAlign::Top => box_el.justify_start(),
+                PptVerticalAlign::Middle => box_el.justify_center(),
+                PptVerticalAlign::Bottom => box_el.justify_end(),
+            };
+
+            if let PptShapeKind::Arrow(dir) = *kind {
+                box_el = box_el.child(render_ppt_arrow_shape(
+                    dir,
+                    *fill,
+                    *stroke,
+                    (stroke_pt * pt_scale).clamp(0.5, 1.5),
+                ));
+            } else {
+                if let Some(col) = fill {
+                    box_el = box_el.bg(rgba(col.to_u32_rgba()));
+                }
+                if let Some(sc) = stroke {
+                    box_el = box_el
+                        .border(px((stroke_pt * pt_scale).clamp(0.5, 1.5)))
+                        .border_color(rgba(sc.to_u32_rgba()));
+                }
+                match kind {
+                    PptShapeKind::RoundRect => {
+                        box_el = box_el.rounded(px((w.min(h) * 0.14).clamp(1.5, 5.0)));
+                    }
+                    PptShapeKind::Ellipse => {
+                        box_el = box_el.rounded_full();
+                    }
+                    PptShapeKind::Rect | PptShapeKind::Line { .. } | PptShapeKind::Arrow(_) => {}
+                }
+            }
+
+            if !paragraphs.is_empty() {
+                let pad_l = (insets.left_pt * pt_scale).clamp(0.0, (w * 0.18).max(0.0));
+                let pad_r = (insets.right_pt * pt_scale).clamp(0.0, (w * 0.18).max(0.0));
+                let pad_t = (insets.top_pt * pt_scale).clamp(0.0, (h * 0.18).max(0.0));
+                let pad_b = (insets.bottom_pt * pt_scale).clamp(0.0, (h * 0.18).max(0.0));
+                box_el = box_el
+                    .pl(px(pad_l))
+                    .pr(px(pad_r))
+                    .pt(px(pad_t))
+                    .pb(px(pad_b))
+                    .children(
+                        paragraphs
+                            .iter()
+                            .map(|p| render_thumbnail_paragraph(p, pt_scale, *no_wrap)),
+                    );
+            }
+            box_el.into_any_element()
+        }
+        PptElement::Image { rect, path } => {
+            let (left, top, w, h) = rect_to_px(*rect, thumb_w, thumb_h);
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(w))
+                .h(px(h))
+                .overflow_hidden()
+                .child(img(path.clone()).size_full().object_fit(ObjectFit::Contain))
+                .into_any_element()
+        }
+        PptElement::Table {
+            rect,
+            col_weights,
+            rows,
+        } => {
+            let (left, top, w, h) = rect_to_px(*rect, thumb_w, thumb_h);
+            let shown_rows = rows.len().clamp(1, THUMBNAIL_MAX_TABLE_ROWS);
+            let row_h = (h / shown_rows as f32).max(2.0);
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(w))
+                .h(px(h))
+                .overflow_hidden()
+                .border(px(0.5))
+                .border_color(rgba(0xCBD5E1FF))
+                .bg(rgba(0xFFFFFFFF))
+                .flex()
+                .flex_col()
+                .children(rows.iter().take(THUMBNAIL_MAX_TABLE_ROWS).enumerate().map(
+                    |(r_ix, row)| {
+                        let shown_cols = row.cells.len().clamp(1, THUMBNAIL_MAX_TABLE_COLS);
+                        let weights: Vec<f32> = (0..shown_cols)
+                            .map(|c_ix| col_weights.get(c_ix).copied().unwrap_or(1.0).max(0.05))
+                            .collect();
+                        let weight_sum: f32 = weights.iter().sum::<f32>().max(0.01);
+                        div()
+                            .w_full()
+                            .h(px(row_h))
+                            .flex()
+                            .when(r_ix > 0, |r| r.border_t(px(0.5)).border_color(rgba(0xCBD5E1AA)))
+                            .children(
+                                row.cells
+                                    .iter()
+                                    .take(THUMBNAIL_MAX_TABLE_COLS)
+                                    .enumerate()
+                                    .map(|(c_ix, cell)| {
+                                        let cw = w * (weights[c_ix] / weight_sum);
+                                        let bg = cell.fill.unwrap_or_else(|| {
+                                            if r_ix == 0 {
+                                                PptColor::rgb(241, 245, 249)
+                                            } else {
+                                                PptColor::WHITE
+                                            }
+                                        });
+                                        let text_color = cell
+                                            .paragraphs
+                                            .first()
+                                            .and_then(|p| p.runs.first())
+                                            .and_then(|r| r.color)
+                                            .unwrap_or(PptColor::DARK_TEXT);
+                                        let snippet: String = cell
+                                            .paragraphs
+                                            .first()
+                                            .map(PptParagraph::plain_text)
+                                            .unwrap_or_default();
+                                        div()
+                                            .w(px(cw))
+                                            .h_full()
+                                            .overflow_hidden()
+                                            .px(px(1.5))
+                                            .bg(rgba(bg.to_u32_rgba()))
+                                            .when(c_ix > 0, |c| {
+                                                c.border_l(px(0.5)).border_color(rgba(0xCBD5E1AA))
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .text_size(px(2.8))
+                                            .line_height(px(3.4))
+                                            .text_color(rgba(text_color.to_u32_rgba()))
+                                            .child(snippet)
+                                    }),
+                            )
+                    },
+                ))
+                .into_any_element()
+        }
+        PptElement::ChartPlaceholder { rect, title, .. } => {
+            let (left, top, w, h) = rect_to_px(*rect, thumb_w, thumb_h);
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(w))
+                .h(px(h))
+                .rounded(px(2.0))
+                .bg(rgba(0xF1F5F9EB))
+                .border(px(0.5))
+                .border_color(rgba(0x94A3B888))
+                .overflow_hidden()
+                .p(px(2.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(1.5))
+                .child(icon(IconName::ChartBar, (h * 0.28).clamp(7.0, 12.0)).text_color(rgba(0x2563EBFF)))
+                .child(
+                    div()
+                        .w_full()
+                        .text_align(TextAlign::Center)
+                        .truncate()
+                        .text_size(px(3.5))
+                        .line_height(px(4.5))
+                        .text_color(rgba(0x334155FF))
+                        .child(title.clone()),
+                )
+                .into_any_element()
+        }
+    }
+}
+
+fn render_thumbnail_paragraph(
+    para: &PptParagraph,
+    pt_scale: f32,
+    no_wrap: bool,
+) -> impl IntoElement {
+    let text_align = match para.align {
+        PptAlign::Left => TextAlign::Left,
+        PptAlign::Center => TextAlign::Center,
+        PptAlign::Right => TextAlign::Right,
+    };
+    let indent = (para.level as f32) * 14.0 * pt_scale;
+    let max_font_pt = para
+        .runs
+        .iter()
+        .map(|r| r.font_size_pt)
+        .reduce(f32::max)
+        .unwrap_or(14.0);
+    let font_px = thumbnail_font_px(max_font_pt, pt_scale);
+    let first_run = para.runs.first();
+    let bold = first_run.is_some_and(|r| r.bold);
+    let italic = first_run.is_some_and(|r| r.italic);
+    let color = first_run
+        .and_then(|r| r.color)
+        .unwrap_or(PptColor::DARK_TEXT);
+
+    let mut content = String::new();
+    if let Some(bullet) = &para.bullet {
+        content.push_str(bullet);
+    }
+    for run in &para.runs {
+        content.push_str(&run.text);
+    }
+
+    div()
+        .w_full()
+        .pl(px(indent))
+        .when(para.space_before_pt > 0.0, |d| {
+            d.mt(px(para.space_before_pt * pt_scale))
+        })
+        .when(para.space_after_pt > 0.0, |d| {
+            d.mb(px(para.space_after_pt * pt_scale))
+        })
+        .when(no_wrap, |d| d.whitespace_nowrap())
+        .text_size(px(font_px))
+        .line_height(px(font_px * para.line_spacing_mult.clamp(1.0, 1.35)))
+        .text_align(text_align)
+        .text_color(rgba(color.to_u32_rgba()))
+        .when(bold, |d| d.font_weight(FontWeight::BOLD))
+        .when(italic, |d| d.italic())
+        .child(content)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_ppt_line(
     x: f32,
@@ -1526,8 +1833,8 @@ fn render_ppt_line(
     arrow_end: bool,
     color: PptColor,
     thickness: f32,
+    arrow_len: f32,
 ) -> impl IntoElement {
-    let arrow_len = (thickness * 4.2).clamp(7.0, 14.0);
     let pad = (arrow_len + thickness + 2.0).ceil();
     let box_left = x - pad;
     let box_top = y - pad;
@@ -1881,7 +2188,7 @@ fn slide_paper_shadow() -> Vec<BoxShadow> {
 
 #[cfg(test)]
 mod tests {
-    use super::compute_slide_canvas_size;
+    use super::{THUMBNAIL_RAIL_WIDTH, compute_slide_canvas_size, thumbnail_font_px};
 
     #[test]
     fn fit_canvas_respects_both_width_and_height_constraints() {
@@ -1899,5 +2206,14 @@ mod tests {
         let (w3, h3) = compute_slide_canvas_size(640.0, 500.0, 16.0 / 9.0, Some(150));
         assert!((w3 - 1440.0).abs() < 0.5);
         assert!((h3 - 810.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn thumbnail_font_scales_proportionally_without_stage_min_floor() {
+        let thumb_pt_scale = (THUMBNAIL_RAIL_WIDTH - 24.0) / 960.0;
+        let title_px = thumbnail_font_px(32.0, thumb_pt_scale);
+        let body_px = thumbnail_font_px(14.0, thumb_pt_scale);
+        assert!(title_px > 4.5 && title_px < 6.0);
+        assert!(body_px >= 2.5 && body_px < title_px);
     }
 }
