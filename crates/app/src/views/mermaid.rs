@@ -59,7 +59,7 @@ const MAX_ZOOM_SCALE: f32 = 5.0;
 const ZOOM_STEPS: &[f32] = &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0];
 const MODAL_CARD_ID: &str = "aio-mermaid-lightbox";
 
-const AIO_MERMAID_FONT_FAMILY: &str = "Inter, \"Segoe UI\", \"Microsoft YaHei\", \"PingFang SC\", \"Noto Sans CJK SC\", \"WenQuanYi Micro Hei\", \"DejaVu Sans\", sans-serif";
+const AIO_MERMAID_FONT_FAMILY: &str = "Inter, \"Microsoft YaHei\", \"PingFang SC\", \"Noto Sans CJK SC\", \"Segoe UI\", \"WenQuanYi Micro Hei\", \"DejaVu Sans\", sans-serif";
 
 #[derive(Debug, Clone)]
 pub struct CompiledMermaidSvg {
@@ -2230,13 +2230,13 @@ pub fn render_mermaid_card<V: 'static>(
                                     .text_size(text_micro())
                                     .text_color(c(TEXT_SECONDARY))
                                     .tooltip(tip("弹窗放大查看"))
-                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                    .on_click(move |_, _, cx| {
                                         open_mermaid_lightbox(
                                             expand_source.clone(),
                                             expand_zoom,
                                             cx,
                                         );
-                                    }))
+                                    })
                                     .child(
                                         icon(IconName::Maximize2, 11.0)
                                             .text_color(c(TEXT_SECONDARY)),

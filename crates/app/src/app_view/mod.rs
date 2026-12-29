@@ -1285,8 +1285,11 @@ impl AioApp {
         let weak_for_mermaid = cx.entity().downgrade();
         crate::views::mermaid::register_mermaid_lightbox_host(
             move |source, initial_zoom, cx| {
-                let _ = weak_for_mermaid.update(cx, |app, cx| {
-                    app.open_mermaid_preview(source, initial_zoom, cx);
+                let weak = weak_for_mermaid.clone();
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |app, cx| {
+                        app.open_mermaid_preview(source, initial_zoom, cx);
+                    });
                 });
             },
             cx,
