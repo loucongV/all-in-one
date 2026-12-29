@@ -20,9 +20,9 @@ use aio_code::{
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, BoxShadow, Context, FontStyle, FontWeight, HighlightStyle, InteractiveElement,
-    IntoElement, Keystroke, MouseButton, ObjectFit, ParentElement, PathBuilder, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage as _, StyledText,
-    TextAlign, Window, div, hsla, img, point, px, rgba,
+    IntoElement, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
+    ParentElement, PathBuilder, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, StyledImage as _, StyledText, TextAlign, Window, div, hsla, img, point, px, rgba,
 };
 
 use crate::theme::{
@@ -35,7 +35,9 @@ use crate::theme::{
 const MIN_ZOOM_PERCENT: u16 = 50;
 const MAX_ZOOM_PERCENT: u16 = 250;
 const ZOOM_STEP: i16 = 25;
-const THUMBNAIL_RAIL_WIDTH: f32 = 176.0;
+const THUMBNAIL_RAIL_DEFAULT_WIDTH: f32 = 176.0;
+const THUMBNAIL_RAIL_MIN_WIDTH: f32 = 136.0;
+const THUMBNAIL_RAIL_MAX_WIDTH: f32 = 420.0;
 const THUMBNAIL_MAX_ELEMENTS: usize = 48;
 const THUMBNAIL_MAX_TABLE_ROWS: usize = 8;
 const THUMBNAIL_MAX_TABLE_COLS: usize = 8;
@@ -73,6 +75,12 @@ pub struct PptViewerView {
     zoom_percent: Option<u16>,
     show_thumbnails: bool,
     show_notes: bool,
+    /// User-resizable width (px) of the left slide thumbnail rail.
+    thumb_rail_width: f32,
+    /// Active drag state for the thumbnail rail splitter: `(start_mouse_x_px, start_rail_width_px)`.
+    resizing_rail: Option<(f32, f32)>,
+    /// Last measured total viewer width (px) for clamping the left/right split cleanly.
+    viewer_width: Rc<Cell<f32>>,
     stage_bounds: Rc<Cell<(f32, f32)>>,
     thumb_scroll: ScrollHandle,
     load_seq: u64,
@@ -113,6 +121,9 @@ impl PptViewerView {
             zoom_percent: None,
             show_thumbnails: true,
             show_notes: false,
+            thumb_rail_width: THUMBNAIL_RAIL_DEFAULT_WIDTH,
+            resizing_rail: None,
+            viewer_width: Rc::new(Cell::new(0.0)),
             stage_bounds: Rc::new(Cell::new((920.0, 560.0))),
             thumb_scroll: ScrollHandle::new(),
             load_seq: 0,
@@ -677,8 +688,8 @@ impl PptViewerView {
     fn render_thumbnail_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.slide_count();
         let aspect = self.aspect_ratio();
-        let thumb_w = THUMBNAIL_RAIL_WIDTH - 24.0;
-        let thumb_h = (thumb_w / aspect).clamp(62.0, 118.0);
+        let rail_w = clamp_thumbnail_rail_width(self.thumb_rail_width, self.viewer_width.get());
+        let (thumb_w, thumb_h) = compute_thumbnail_card_size(rail_w, aspect);
         let slide_width_pt = self
             .deck
             .as_ref()
@@ -689,12 +700,10 @@ impl PptViewerView {
 
         div()
             .id("ppt-thumb-rail")
-            .w(px(THUMBNAIL_RAIL_WIDTH))
+            .w(px(rail_w))
             .h_full()
             .flex_shrink_0()
             .bg(c(BG_PANEL))
-            .border_r_1()
-            .border_color(c(BORDER_SUBTLE))
             .overflow_y_scroll()
             .track_scroll(&self.thumb_scroll)
             .p_2()
@@ -705,6 +714,10 @@ impl PptViewerView {
                 let active = ix == self.active_slide;
                 let slide = self.deck.as_ref().and_then(|d| d.slides.get(ix));
                 let hd_png = use_hd_thumbs.then(|| self.hd_slides.get(ix)).flatten();
+                let full_title_tip = SharedString::from(format_slide_tooltip(
+                    ix,
+                    slide.map(|s| s.title.as_str()),
+                ));
 
                 let card_body: AnyElement = if let Some(png_path) = hd_png {
                     img(png_path.clone())
@@ -734,6 +747,10 @@ impl PptViewerView {
                     .flex()
                     .flex_col()
                     .gap_1()
+                    .tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(full_title_tip.clone())
+                            .build(window, cx)
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.goto_slide(ix, cx);
                     }))
@@ -754,9 +771,10 @@ impl PptViewerView {
                     )
                     .child(
                         div()
+                            .w(px(thumb_w))
                             .flex()
                             .items_center()
-                            .justify_between()
+                            .gap_1p5()
                             .px_0p5()
                             .text_size(text_micro())
                             .text_color(if active {
@@ -764,17 +782,65 @@ impl PptViewerView {
                             } else {
                                 c(TEXT_MUTED)
                             })
-                            .child(format!("{}", ix + 1))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_family("JetBrains Mono")
+                                    .child(format!("{}", ix + 1)),
+                            )
                             .when_some(slide, |d, s| {
                                 d.child(
                                     div()
-                                        .max_w(px(thumb_w - 22.0))
+                                        .flex_1()
+                                        .min_w_0()
                                         .truncate()
                                         .child(s.title.clone()),
                                 )
                             }),
                     )
             }))
+    }
+
+    fn render_rail_splitter(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = self.resizing_rail.is_some();
+        div()
+            .id("ppt-rail-splitter")
+            .group("ppt-rail-splitter")
+            .w(px(5.0))
+            .h_full()
+            .flex_shrink_0()
+            .cursor_col_resize()
+            .bg(c(BG_PANEL))
+            .flex()
+            .items_center()
+            .justify_center()
+            .tooltip(tip("拖拽调整侧栏宽度（双击恢复默认）"))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if ev.click_count >= 2 {
+                        this.thumb_rail_width = THUMBNAIL_RAIL_DEFAULT_WIDTH;
+                        this.resizing_rail = None;
+                        cx.notify();
+                        return;
+                    }
+                    let current =
+                        clamp_thumbnail_rail_width(this.thumb_rail_width, this.viewer_width.get());
+                    this.thumb_rail_width = current;
+                    this.resizing_rail = Some((f32::from(ev.position.x), current));
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .w(px(if active { 2.0 } else { 1.0 }))
+                    .h_full()
+                    .bg(c(if active { ACCENT_BLUE } else { BORDER_SUBTLE }))
+                    .when(!active, |d| {
+                        d.group_hover("ppt-rail-splitter", |s| s.w(px(2.0)).bg(c(ACCENT_BLUE)))
+                    }),
+            )
     }
 
     fn render_stage(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1343,8 +1409,12 @@ impl PptViewerView {
 
 impl Render for PptViewerView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewer_w_slot = self.viewer_width.clone();
+        let is_resizing = self.resizing_rail.is_some();
+
         div()
             .id("aio-ppt-viewer")
+            .relative()
             .size_full()
             .min_w_0()
             .min_h_0()
@@ -1353,6 +1423,46 @@ impl Render for PptViewerView {
             .flex_col()
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(is_resizing, |d| {
+                d.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                    if ev.pressed_button != Some(MouseButton::Left) {
+                        this.resizing_rail = None;
+                        cx.notify();
+                        return;
+                    }
+                    if let Some((start_x, start_w)) = this.resizing_rail {
+                        let next_w = clamp_thumbnail_rail_width(
+                            start_w + (f32::from(ev.position.x) - start_x),
+                            this.viewer_width.get(),
+                        );
+                        if (next_w - this.thumb_rail_width).abs() > 0.5 {
+                            this.thumb_rail_width = next_w;
+                            cx.notify();
+                        }
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        if this.resizing_rail.take().is_some() {
+                            cx.notify();
+                        }
+                    }),
+                )
+            })
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        let w = f32::from(bounds.size.width);
+                        if w > 120.0 {
+                            viewer_w_slot.set(w);
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(self.render_toolbar(cx))
             .child(
                 div()
@@ -1363,6 +1473,7 @@ impl Render for PptViewerView {
                     .overflow_hidden()
                     .when(self.show_thumbnails && self.slide_count() > 0, |d| {
                         d.child(self.render_thumbnail_rail(cx))
+                            .child(self.render_rail_splitter(cx))
                     })
                     .child(
                         div()
@@ -1470,7 +1581,33 @@ fn render_ppt_paragraph(para: &PptParagraph, pt_scale: f32, no_wrap: bool) -> im
 }
 
 fn thumbnail_font_px(font_size_pt: f32, pt_scale: f32) -> f32 {
-    (font_size_pt * pt_scale).clamp(2.5, 14.0)
+    (font_size_pt * pt_scale).clamp(2.5, 20.0)
+}
+
+fn clamp_thumbnail_rail_width(requested: f32, viewer_w: f32) -> f32 {
+    let dynamic_max = if viewer_w > 0.0 {
+        (viewer_w * 0.45)
+            .min(viewer_w - 320.0)
+            .clamp(THUMBNAIL_RAIL_MIN_WIDTH, THUMBNAIL_RAIL_MAX_WIDTH)
+    } else {
+        THUMBNAIL_RAIL_MAX_WIDTH
+    };
+    requested.clamp(THUMBNAIL_RAIL_MIN_WIDTH, dynamic_max)
+}
+
+fn compute_thumbnail_card_size(rail_w: f32, aspect_ratio: f32) -> (f32, f32) {
+    let aspect = aspect_ratio.clamp(0.5, 3.0);
+    let thumb_w = (rail_w - 24.0).max(96.0);
+    let thumb_h = (thumb_w / aspect).clamp(56.0, 260.0);
+    (thumb_w, thumb_h)
+}
+
+fn format_slide_tooltip(index_0based: usize, title: Option<&str>) -> String {
+    let page = index_0based + 1;
+    match title.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) => format!("第 {page} 页 · {t}"),
+        None => format!("第 {page} 页"),
+    }
 }
 
 /// Renders a true proportionally scaled miniature preview of a slide for the left thumbnail rail.
@@ -2143,7 +2280,11 @@ fn slide_paper_shadow() -> Vec<BoxShadow> {
 
 #[cfg(test)]
 mod tests {
-    use super::{THUMBNAIL_RAIL_WIDTH, compute_slide_canvas_size, thumbnail_font_px};
+    use super::{
+        THUMBNAIL_RAIL_DEFAULT_WIDTH, THUMBNAIL_RAIL_MAX_WIDTH, THUMBNAIL_RAIL_MIN_WIDTH,
+        clamp_thumbnail_rail_width, compute_slide_canvas_size, compute_thumbnail_card_size,
+        format_slide_tooltip, thumbnail_font_px,
+    };
 
     #[test]
     fn fit_canvas_respects_both_width_and_height_constraints() {
@@ -2165,10 +2306,39 @@ mod tests {
 
     #[test]
     fn thumbnail_font_scales_proportionally_without_stage_min_floor() {
-        let thumb_pt_scale = (THUMBNAIL_RAIL_WIDTH - 24.0) / 960.0;
+        let thumb_pt_scale = (THUMBNAIL_RAIL_DEFAULT_WIDTH - 24.0) / 960.0;
         let title_px = thumbnail_font_px(32.0, thumb_pt_scale);
         let body_px = thumbnail_font_px(14.0, thumb_pt_scale);
         assert!(title_px > 4.5 && title_px < 6.0);
         assert!(body_px >= 2.5 && body_px < title_px);
+    }
+
+    #[test]
+    fn thumbnail_rail_width_clamps_and_cards_scale_proportionally() {
+        assert_eq!(
+            clamp_thumbnail_rail_width(80.0, 1200.0),
+            THUMBNAIL_RAIL_MIN_WIDTH
+        );
+        assert_eq!(
+            clamp_thumbnail_rail_width(600.0, 1200.0),
+            THUMBNAIL_RAIL_MAX_WIDTH
+        );
+        // Narrow viewport reserves at least 320px for the main stage.
+        assert_eq!(clamp_thumbnail_rail_width(350.0, 520.0), 200.0);
+
+        let (w_narrow, h_narrow) = compute_thumbnail_card_size(176.0, 16.0 / 9.0);
+        let (w_wide, h_wide) = compute_thumbnail_card_size(320.0, 16.0 / 9.0);
+        assert!(w_wide > w_narrow && h_wide > h_narrow);
+        assert!(((w_wide / h_wide) - 16.0 / 9.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn slide_tooltip_shows_full_title_or_page_number_fallback() {
+        assert_eq!(
+            format_slide_tooltip(1, Some("  VRRP 工作原理：先选出一个 MASTER  ")),
+            "第 2 页 · VRRP 工作原理：先选出一个 MASTER"
+        );
+        assert_eq!(format_slide_tooltip(0, Some("   ")), "第 1 页");
+        assert_eq!(format_slide_tooltip(2, None), "第 3 页");
     }
 }
