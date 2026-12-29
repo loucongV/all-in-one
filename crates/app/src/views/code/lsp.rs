@@ -13,9 +13,9 @@ use aio_code::ide_lsp::{path_to_uri_string, uri_to_path};
 use aio_code::ide_tools::InstallEvent;
 use aio_code::{
     CodeKernel, GutterNavDirection, GutterNavMarker, OpenedDoc, SubprojectKey, UsageMatch,
-    find_implementations_indexed, find_super_declarations_indexed, identifier_at_pos,
-    is_declaration_at_pos, navigable_identifier_on_line, read_location_line_preview_cached,
-    scan_gutter_nav_markers,
+    find_implementations_indexed, find_in_file_value_declaration, find_super_declarations_indexed,
+    identifier_at_pos, is_declaration_at_pos, navigable_identifier_on_line,
+    read_location_line_preview_cached, scan_gutter_nav_markers,
 };
 use anyhow::Result;
 use gpui::{App, Context, Task, Window};
@@ -800,6 +800,21 @@ impl CodeWorkbenchView {
                             {
                                 locations = locs;
                             }
+                        }
+
+                        // Instant in-file lexical resolution for local variables, parameters, and
+                        // class fields before querying cross-workspace `ProjectIndex` (so locals
+                        // like `builder` or `reqContext` never jump to an unrelated file).
+                        if locations.is_empty()
+                            && let Some(local_decl) = find_in_file_value_declaration(
+                                &nav_ctx.active_path,
+                                &nav_ctx.language,
+                                &nav_ctx.text,
+                                line,
+                                character,
+                            )
+                        {
+                            locations.push(local_decl);
                         }
 
                         // Instant in-memory ProjectIndex lookup (with live disk verification on

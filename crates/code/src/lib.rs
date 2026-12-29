@@ -44,8 +44,8 @@ pub use kernel::{
     ActiveLspEntry, CodeKernel, DEFAULT_INDEX_EXCLUDES, LspPool, LspPoolConfig, OpenedDoc,
 };
 pub use symbols::{
-    UsageMatch, identifier_at_pos, is_declaration_at_pos, navigable_identifier_on_line,
-    read_location_line_preview, read_location_line_preview_cached,
+    UsageMatch, find_in_file_value_declaration, identifier_at_pos, is_declaration_at_pos,
+    navigable_identifier_on_line, read_location_line_preview, read_location_line_preview_cached,
 };
 pub use paths::{
     compact_posix_path, format_clean_host_path, format_workspace_display_path,
