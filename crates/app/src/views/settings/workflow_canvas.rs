@@ -1530,7 +1530,6 @@ impl AioApp {
         };
         let error_msg = self.extensions.error.clone();
         let file_path = form.file_path.clone();
-        let layout_dir = form.layout_dir;
 
         div()
             .flex_1()
@@ -1591,52 +1590,6 @@ impl AioApp {
                                 )
                             })
                             .child(badge(scope_badge.0, scope_badge.1)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                segmented_track()
-                                    .child(
-                                        segmented_item(
-                                            "wf-layout-h",
-                                            layout_dir == WorkflowLayoutDir::Horizontal,
-                                        )
-                                        .tooltip(tip("自动整理为横向流程图并居中适配"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.auto_arrange_workflow_canvas(
-                                                WorkflowLayoutDir::Horizontal,
-                                                cx,
-                                            );
-                                        }))
-                                        .child("整理横向"),
-                                    )
-                                    .child(
-                                        segmented_item(
-                                            "wf-layout-v",
-                                            layout_dir == WorkflowLayoutDir::Vertical,
-                                        )
-                                        .tooltip(tip("自动整理为纵向流程图并居中适配"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.auto_arrange_workflow_canvas(
-                                                WorkflowLayoutDir::Vertical,
-                                                cx,
-                                            );
-                                        }))
-                                        .child("整理纵向"),
-                                    ),
-                            )
-                            .child(
-                                compact_button("wf-canvas-fit-top")
-                                    .px_2()
-                                    .icon(IconName::Focus)
-                                    .label("适应画布")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.fit_workflow_canvas_view(cx);
-                                    })),
-                            ),
                     )
                     .child(
                         div()
@@ -3614,28 +3567,7 @@ impl AioApp {
             });
 
         let viewport_bounds = Rc::clone(&form.viewport_bounds);
-        let hint_text = if let Some((op, _, _, _)) = active_wire {
-            if wire_op_disconnects_on_blank(op) {
-                "改线模式：拖到新节点松开切换连接，拖到空白处松开断开，按 Esc 取消"
-            } else {
-                "连线模式：拖到目标节点松开完成连接，空白处松开或按 Esc 取消"
-            }
-        } else {
-            match form.selection {
-                WorkflowSelection::ForwardEdge(_) => {
-                    "已选中连线 · 按 Delete / Backspace 删除 · 拖起/终点圆环改连其他节点 · 拖到空白删除"
-                }
-                WorkflowSelection::ReworkEdge(_) | WorkflowSelection::OuterLoopEdge => {
-                    "已选中连线 · 拖动起/终点圆环可改连其他节点 · 按 Delete 断开 · 拖到空白松开断开"
-                }
-                WorkflowSelection::Stage(_) => {
-                    "已选中阶段 · 拖端口拉线 · 拖卡片排布(按 Shift 自由微调) · Delete 删除"
-                }
-                WorkflowSelection::Orchestrator => {
-                    "拖卡片排布 · 拖端口拉线 · 点连线拖端点改连其他节点 · Delete 删除 · 滚轮缩放"
-                }
-            }
-        };
+        let layout_dir = form.layout_dir;
 
         div()
             .id("wf-canvas-stage-viewport")
@@ -3905,33 +3837,62 @@ impl AioApp {
             .children(edge_reconnect_handles)
             // Layer 5: Topmost live wire-dragging preview & cursor guidance pill
             .when_some(live_wire_layer, |el, layer| el.child(layer))
-            // Layer 6: Bottom-left floating guidance pill
+            // Layer 6: Bottom-left Railway Layout & Fit dock
             .child(
                 div()
                     .absolute()
                     .bottom(px(14.0))
                     .left(px(14.0))
-                    .px_3()
-                    .py_1p5()
+                    .p_1()
                     .rounded_lg()
                     .bg(c(BG_PANEL))
                     .border_1()
-                    .border_color(c(if active_wire.is_some() {
-                        ACCENT_BLUE
-                    } else {
-                        BORDER_SUBTLE
-                    }))
+                    .border_color(c(BORDER_SUBTLE))
                     .shadow(card_shadow())
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .text_size(text_micro())
-                    .text_color(c(if active_wire.is_some() {
-                        TEXT_PRIMARY
-                    } else {
-                        TEXT_MUTED
-                    }))
-                    .child(hint_text),
+                    .gap_1p5()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        segmented_track()
+                            .child(
+                                segmented_item(
+                                    "wf-layout-h",
+                                    layout_dir == WorkflowLayoutDir::Horizontal,
+                                )
+                                .tooltip(tip("自动整理为横向流程图并居中适配"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.auto_arrange_workflow_canvas(
+                                        WorkflowLayoutDir::Horizontal,
+                                        cx,
+                                    );
+                                }))
+                                .child("整理横向"),
+                            )
+                            .child(
+                                segmented_item(
+                                    "wf-layout-v",
+                                    layout_dir == WorkflowLayoutDir::Vertical,
+                                )
+                                .tooltip(tip("自动整理为纵向流程图并居中适配"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.auto_arrange_workflow_canvas(
+                                        WorkflowLayoutDir::Vertical,
+                                        cx,
+                                    );
+                                }))
+                                .child("整理纵向"),
+                            ),
+                    )
+                    .child(
+                        compact_button("wf-canvas-fit-dock")
+                            .px_2()
+                            .icon(IconName::Focus)
+                            .label("适应画布")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.fit_workflow_canvas_view(cx);
+                            })),
+                    ),
             )
             // Layer 7: Bottom-right Railway Zoom & Fit dock
             .child(
