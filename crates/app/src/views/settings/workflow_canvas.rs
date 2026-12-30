@@ -23,9 +23,7 @@ use gpui::{
     ScrollEvent, SharedString, StatefulInteractiveElement, Styled, canvas, div, fill, hsla, point,
     prelude::FluentBuilder as _, px, size,
 };
-use gpui_component::Sizable as _;
 use gpui_component::menu::PopupMenuItem;
-use gpui_component::switch::Switch;
 
 use super::roles::{role_color_token, role_mode_label};
 use super::workflows::{
@@ -4105,123 +4103,6 @@ impl AioApp {
                 )
                 .into_any_element();
 
-                let manual_count = form
-                    .stages
-                    .iter()
-                    .filter(|s| s.gate_mode == GateMode::ManualGate)
-                    .count();
-
-                let loop_toggle = div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .p_2p5()
-                    .rounded_lg()
-                    .bg(c(BG_CARD))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(1.0))
-                            .child(
-                                div()
-                                    .text_size(text_caption())
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child("多轮业务迭代闭环 (Loop)"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(text_micro())
-                                    .text_color(c(TEXT_MUTED))
-                                    .child("也可直接从「本轮验收」顶部端口拖线连接"),
-                            ),
-                    )
-                    .child(
-                        Switch::new("wf-insp-loop-switch")
-                            .small()
-                            .checked(form.loop_enabled)
-                            .on_change(cx.listener(|this, on: &bool, _, cx| {
-                                if let Some(f) = this.extensions.workflow_studio.as_mut() {
-                                    f.loop_enabled = *on;
-                                    cx.notify();
-                                }
-                            })),
-                    );
-
-                let entry_stage_picker = {
-                    let cur_entry = form.next_round_entry_stage_id.clone();
-                    let stage_choices: Vec<(Option<String>, String)> =
-                        std::iter::once((None, "起点（编排者 / 第 1 阶段）".to_owned()))
-                            .chain(form.stages.iter().enumerate().map(|(i, s)| {
-                                let t = s.title_input.read(cx).value().trim().to_owned();
-                                let lbl = if t.is_empty() {
-                                    format!("第 {} 阶段", i + 1)
-                                } else {
-                                    format!("第 {} 阶段 · {t}", i + 1)
-                                };
-                                (Some(s.id.clone()), lbl)
-                            }))
-                            .collect();
-                    let trigger_lbl = stage_choices
-                        .iter()
-                        .find(|(id, _)| id == &cur_entry)
-                        .map(|(_, l)| l.clone())
-                        .unwrap_or_else(|| "起点（编排者 / 第 1 阶段）".to_owned());
-                    let weak = cx.entity().downgrade();
-                    matched_dropdown_menu(
-                        select_trigger_button("wf-insp-entry-stage-picker")
-                            .w_full()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(text_caption())
-                                            .text_color(c(TEXT_PRIMARY))
-                                            .child(trigger_lbl),
-                                    )
-                                    .child(
-                                        icon(IconName::ChevronDown, 13.0)
-                                            .flex_shrink_0()
-                                            .text_color(c(TEXT_MUTED)),
-                                    ),
-                            ),
-                        true,
-                        296.0,
-                        move |mut menu, _, _| {
-                            for (val, lbl) in &stage_choices {
-                                let val_c = val.clone();
-                                let weak_c = weak.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new(lbl.clone())
-                                        .checked(val == &cur_entry)
-                                        .on_click(move |_, _, cx| {
-                                            let _ = weak_c.update(cx, |app, cx| {
-                                                if let Some(f) =
-                                                    app.extensions.workflow_studio.as_mut()
-                                                {
-                                                    f.next_round_entry_stage_id = val_c.clone();
-                                                    cx.notify();
-                                                }
-                                            });
-                                        }),
-                                );
-                            }
-                            menu
-                        },
-                    )
-                    .into_any_element()
-                };
-
                 div()
                     .flex()
                     .flex_col()
@@ -4237,7 +4118,7 @@ impl AioApp {
                                     .text_size(text_ui())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
-                                    .child("流程与闭环配置"),
+                                    .child("流程基本配置"),
                             ),
                     )
                     .when(!is_edit, |col| {
@@ -4265,47 +4146,6 @@ impl AioApp {
                         Some("新建绑定该流程的会话时，主会话自动以此角色启动并协调阶段"),
                         orch_picker,
                     ))
-                    .child(loop_toggle)
-                    .when(form.loop_enabled, |col| {
-                        col.child(field(
-                            "下一轮迭代入口",
-                            Some("也可在画布中直接把「本轮验收」顶部端口拖向目标节点"),
-                            entry_stage_picker,
-                        ))
-                    })
-                    .child(
-                        div()
-                            .p_3()
-                            .rounded_lg()
-                            .bg(c(BG_CARD))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_size(text_micro())
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child("流程概览"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(text_caption())
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child(format!(
-                                        "共 {} 个阶段 · {} 处人工闸门 · {}",
-                                        form.stages.len(),
-                                        manual_count,
-                                        if form.loop_enabled {
-                                            "支持多轮 Loop"
-                                        } else {
-                                            "单轮交付"
-                                        }
-                                    )),
-                            ),
-                    )
                     .into_any_element()
             }
             WorkflowSelection::Stage(idx) => {
