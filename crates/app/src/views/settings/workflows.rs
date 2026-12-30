@@ -72,6 +72,8 @@ pub(super) enum WorkflowSelection {
     #[default]
     Orchestrator,
     Stage(usize),
+    /// Sequential forward pipe (`0` = Orchestrator -> Stage 0, `N` = Stage N-1 -> End).
+    ForwardEdge(usize),
     /// Explicit rework return Loop wire originating from `stage_idx`.
     ReworkEdge(usize),
     /// Outer multi-round business iteration Loop arch.
@@ -89,11 +91,23 @@ pub(super) enum CanvasNodeId {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum WireSourceKind {
-    /// Dragging from a stage's bottom/right port to connect a rework return Loop (`from_idx -> target <= from_idx`).
-    StageRework { from_idx: usize },
-    /// Dragging from the End node's top/right port to connect the outer multi-round Loop entry.
-    OuterLoop,
+pub(super) enum WireDragOp {
+    /// Dragging a fresh wire from `from`'s output or loop handle to connect to another node.
+    ConnectFrom {
+        from: CanvasNodeId,
+        loop_handle: bool,
+    },
+    /// Dragging the arrowhead (target) of an existing rework Loop wire to another node (or empty space to disconnect).
+    RetargetRework { from_idx: usize },
+    /// Dragging the tail (source) of an existing rework Loop wire to another node (or empty space to disconnect).
+    RebaseRework {
+        old_from_idx: usize,
+        fixed_target_idx: usize,
+    },
+    /// Dragging the arrowhead (target) of the outer multi-round Loop arch (or empty space to disable Loop).
+    RetargetOuterLoop,
+    /// Dragging the arrowhead (target) of forward pipe `edge_idx` to rewire execution order directly.
+    RetargetForward { edge_idx: usize },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -111,10 +125,10 @@ pub(super) enum CanvasInteraction {
         start_world_pos: (f32, f32),
         moved: bool,
     },
-    /// Dragging a live bezier wire from a port handle to connect to another node.
+    /// Dragging a live bezier wire (new connection OR reconnecting an existing edge endpoint).
     ConnectingWire {
-        source: WireSourceKind,
-        source_world_pt: (f32, f32),
+        op: WireDragOp,
+        anchor_world_pt: (f32, f32),
         cursor_world_pt: (f32, f32),
         hovered_target: Option<CanvasNodeId>,
     },
@@ -200,6 +214,19 @@ fn new_stage_draft(
         rework_target_stage_id: spec.rework_target_stage_id,
         title_input,
         artifact_input,
+    }
+}
+
+/// Drops any explicit rework target that would point forward after stages are reordered.
+fn sanitize_stage_rework_order(stages: &mut [WorkflowStageDraft]) {
+    let stage_ids: Vec<String> = stages.iter().map(|s| s.id.clone()).collect();
+    for (i, st) in stages.iter_mut().enumerate() {
+        if let Some(target) = st.rework_target_stage_id.as_deref()
+            && let Some(pos) = stage_ids.iter().position(|id| id == target)
+            && pos > i
+        {
+            st.rework_target_stage_id = None;
+        }
     }
 }
 
@@ -504,19 +531,93 @@ impl AioApp {
                 f.node_positions.insert(from_id, tp);
                 f.node_positions.insert(to_id, fp);
             }
-            // Keep rework targets valid (never pointing to a later stage after reordering).
-            let stage_ids: Vec<String> = f.stages.iter().map(|s| s.id.clone()).collect();
-            for (i, st) in f.stages.iter_mut().enumerate() {
-                if let Some(target) = st.rework_target_stage_id.as_deref()
-                    && let Some(pos) = stage_ids.iter().position(|id| id == target)
-                    && pos > i
-                {
-                    st.rework_target_stage_id = None;
-                }
-            }
+            sanitize_stage_rework_order(&mut f.stages);
             f.selection = WorkflowSelection::Stage(to);
             cx.notify();
         }
+    }
+
+    /// Reorders a stage without moving visual card coordinates (used when rewiring forward pipes
+    /// directly on the 2D canvas, matching React Flow / Dify / n8n behavior).
+    pub(super) fn reorder_workflow_stage_preserve_canvas(
+        &mut self,
+        from: usize,
+        to: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(f) = self.extensions.workflow_studio.as_mut() {
+            if from >= f.stages.len() || to >= f.stages.len() || from == to {
+                return;
+            }
+            let item = f.stages.remove(from);
+            f.stages.insert(to, item);
+            sanitize_stage_rework_order(&mut f.stages);
+            cx.notify();
+        }
+    }
+
+    /// Duplicates stage `idx` right next to it on the canvas (classic Dify / n8n / Figma action).
+    pub(super) fn duplicate_workflow_stage(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((spec, src_pos, next_num)) = self.extensions.workflow_studio.as_ref().and_then(|f| {
+            let st = f.stages.get(idx)?;
+            let base_title = st.title_input.read(cx).value().trim().to_owned();
+            let base_artifact = st.artifact_input.read(cx).value().trim().to_owned();
+            let next_num = f.stages.len() + 1;
+            let mut candidate = next_num;
+            let mut unique_id = format!("stage_{candidate}");
+            while f.stages.iter().any(|s| s.id == unique_id) {
+                candidate += 1;
+                unique_id = format!("stage_{candidate}");
+            }
+            let pos = f
+                .node_positions
+                .get(&st.id)
+                .copied()
+                .unwrap_or((320.0, 112.0));
+            Some((
+                WorkflowStageDef {
+                    id: unique_id,
+                    title: if base_title.is_empty() {
+                        format!("阶段 {next_num}")
+                    } else {
+                        format!("{base_title} 副本")
+                    },
+                    role_id: st.role_id.clone(),
+                    gate_mode: st.gate_mode,
+                    max_reworks: st.max_reworks,
+                    default_artifact: if base_artifact.is_empty() {
+                        format!("{next_num:02}-deliverable.md")
+                    } else {
+                        format!("{next_num:02}-{base_artifact}")
+                    },
+                    rework_target_stage_id: st.rework_target_stage_id.clone(),
+                },
+                pos,
+                next_num,
+            ))
+        }) else {
+            return;
+        };
+        let _ = next_num;
+        let new_id = spec.id.clone();
+        let draft = new_stage_draft(spec, window, cx);
+        if let Some(f) = self.extensions.workflow_studio.as_mut() {
+            let insert_at = (idx + 1).min(f.stages.len());
+            let (ox, oy) = match f.layout_dir {
+                WorkflowLayoutDir::Horizontal => (36.0_f32, 132.0_f32),
+                WorkflowLayoutDir::Vertical => (264.0_f32, 24.0_f32),
+            };
+            f.node_positions
+                .insert(new_id, (src_pos.0 + ox, src_pos.1 + oy));
+            f.stages.insert(insert_at, draft);
+            f.selection = WorkflowSelection::Stage(insert_at);
+        }
+        cx.notify();
     }
 
     pub(super) fn remove_workflow_stage(&mut self, idx: usize, cx: &mut Context<Self>) {
