@@ -3,6 +3,7 @@ mod appearance;
 mod cli_picker;
 mod extensions;
 pub(crate) mod roles;
+mod workflow_canvas;
 pub(crate) mod workflows;
 
 pub use extensions::ExtensionsEditorState;

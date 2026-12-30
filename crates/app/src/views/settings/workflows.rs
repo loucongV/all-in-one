@@ -13,33 +13,30 @@ use aio_workbench::{
     sanitize_workflow_id,
 };
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Sizable as _,
     button::{Button, ButtonVariants as _},
-    input::InputState,
+    input::{InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
 };
 
 use super::extensions::PendingDelete;
-use super::roles::{role_badge_tone, role_color_token};
-use super::{row_divider, setting_row};
+use super::roles::role_badge_tone;
+use super::row_divider;
 use crate::app_view::{AioApp, DomainTab, SettingsSection};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_AMBER_BORDER, ACCENT_BLUE, ACCENT_RED, ACCENT_RED_BG,
-    ACCENT_RED_BORDER, ACCENT_RED_TEXT, BG_CARD, BG_INPUT, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE,
-    IconName, RADIUS_MD, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c,
-    compact_button, compact_danger_button, compact_primary_button, icon, matched_dropdown_menu,
-    text_caption, text_micro, text_title, text_ui, tip,
+    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_AMBER_BORDER, ACCENT_RED, ACCENT_RED_BG,
+    ACCENT_RED_BORDER, ACCENT_RED_TEXT, BG_INPUT, BORDER_SUBTLE, IconName, RADIUS_MD, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY, c, compact_button, compact_danger_button, compact_primary_button,
+    icon, text_caption, text_micro, text_title, text_ui, tip,
 };
 use crate::ui::{
     BadgeTone, badge, control_inset_shadow, icon_action_trigger, segmented_item, segmented_track,
-    select_trigger_button, surface_card,
+    surface_card,
 };
-use crate::views::modals::form_input;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TeamSubTab {
@@ -58,13 +55,31 @@ pub(super) struct WorkflowStageDraft {
     pub artifact_input: Entity<InputState>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum WorkflowLayoutDir {
+    #[default]
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum WorkflowSelection {
+    #[default]
+    Orchestrator,
+    Stage(usize),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct WorkflowFormState {
     pub original_id: Option<String>,
     pub target_scope: RoleScope,
     pub file_path: Option<PathBuf>,
     pub orchestrator_role_id: String,
     pub stages: Vec<WorkflowStageDraft>,
+    pub selection: WorkflowSelection,
+    pub layout_dir: WorkflowLayoutDir,
+    pub pan_offset: (f32, f32),
+    pub pan_drag_origin: Option<((f32, f32), (f32, f32))>,
 }
 
 pub(super) struct WorkflowEditorInputs {
@@ -75,9 +90,17 @@ pub(super) struct WorkflowEditorInputs {
 
 impl WorkflowEditorInputs {
     pub fn new(window: &mut Window, cx: &mut Context<AioApp>) -> Self {
+        let name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("例如 需求标准研发"));
+        cx.subscribe(&name_input, |_this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             id_input: cx.new(|cx| InputState::new(window, cx).placeholder("例如 feature_delivery")),
-            name_input: cx.new(|cx| InputState::new(window, cx).placeholder("例如 需求标准研发")),
+            name_input,
             desc_input: cx.new(|cx| {
                 InputState::new(window, cx).placeholder("简要描述该流程适用场景与阶段闭环")
             }),
@@ -100,6 +123,14 @@ fn new_stage_draft(
         s.set_value(spec.default_artifact, window, cx);
         s
     });
+    for input in [&title_input, &artifact_input] {
+        cx.subscribe(input, |_this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+    }
     WorkflowStageDraft {
         id: spec.id,
         role_id: spec.role_id,
@@ -233,6 +264,10 @@ impl AioApp {
             file_path: None,
             orchestrator_role_id: BUILTIN_ROLE_COORDINATOR.to_owned(),
             stages: default_stages,
+            selection: WorkflowSelection::Orchestrator,
+            layout_dir: WorkflowLayoutDir::Horizontal,
+            pan_offset: (0.0, 0.0),
+            pan_drag_origin: None,
         });
         self.extensions
             .workflow_inputs
@@ -276,12 +311,21 @@ impl AioApp {
             file_path: (wf.scope == target_scope).then(|| wf.file_path.clone()),
             orchestrator_role_id: wf.meta.orchestrator_role_id.clone(),
             stages,
+            selection: WorkflowSelection::Orchestrator,
+            layout_dir: WorkflowLayoutDir::Horizontal,
+            pan_offset: (0.0, 0.0),
+            pan_drag_origin: None,
         });
         cx.notify();
     }
 
-    fn add_workflow_stage_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let next_idx = self
+    pub(super) fn insert_workflow_stage_at(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next_num = self
             .extensions
             .workflow_studio
             .as_ref()
@@ -289,23 +333,48 @@ impl AioApp {
             .unwrap_or(1);
         let draft = new_stage_draft(
             WorkflowStageDef {
-                id: format!("stage_{next_idx}"),
-                title: format!("阶段 {next_idx}"),
+                id: format!("stage_{next_num}"),
+                title: format!("阶段 {next_num}"),
                 role_id: BUILTIN_ROLE_IMPLEMENTER.to_owned(),
                 gate_mode: GateMode::AutoAdvance,
                 max_reworks: 2,
-                default_artifact: format!("{next_idx:02}-deliverable.md"),
+                default_artifact: format!("{next_num:02}-deliverable.md"),
             },
             window,
             cx,
         );
         if let Some(f) = self.extensions.workflow_studio.as_mut() {
-            f.stages.push(draft);
+            let pos = index.min(f.stages.len());
+            f.stages.insert(pos, draft);
+            f.selection = WorkflowSelection::Stage(pos);
         }
         cx.notify();
     }
 
-    fn submit_workflow_form(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn move_workflow_stage(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if let Some(f) = self.extensions.workflow_studio.as_mut() {
+            if from >= f.stages.len() || to >= f.stages.len() || from == to {
+                return;
+            }
+            let item = f.stages.remove(from);
+            f.stages.insert(to, item);
+            f.selection = WorkflowSelection::Stage(to);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn remove_workflow_stage(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some(f) = self.extensions.workflow_studio.as_mut()
+            && f.stages.len() > 1
+            && idx < f.stages.len()
+        {
+            f.stages.remove(idx);
+            f.selection = WorkflowSelection::Stage(idx.min(f.stages.len() - 1));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn submit_workflow_form(&mut self, cx: &mut Context<Self>) {
         let Some(form) = self.extensions.workflow_studio.clone() else {
             return;
         };
@@ -1002,650 +1071,5 @@ impl AioApp {
             );
         }
         card
-    }
-
-    /// Full-canvas visual Workflow Studio: configure workflow metadata, pick its Orchestrator
-    /// role, and visually compose/reorder stages with role bindings and gate modes.
-    fn render_workflow_studio_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(form) = self.extensions.workflow_studio.as_ref() else {
-            return div().into_any_element();
-        };
-        let is_edit = form.original_id.is_some();
-        let (pid_opt, _) = self.extensions_role_scope();
-        let roles = self.service.list_roles_for_project(pid_opt.as_deref());
-        let name_val = self
-            .extensions
-            .workflow_inputs
-            .name_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_owned();
-        let title_text = if !name_val.is_empty() {
-            name_val
-        } else if let Some(id) = &form.original_id {
-            id.clone()
-        } else {
-            "新建流程".to_owned()
-        };
-        let scope_badge = match form.target_scope {
-            RoleScope::Global => ("全局", BadgeTone::Neutral),
-            RoleScope::Project => ("项目覆盖", BadgeTone::Amber),
-        };
-        let error_msg = self.extensions.error.clone();
-        let file_path = form.file_path.clone();
-
-        let hint = |text: &'static str| -> Option<AnyElement> {
-            Some(
-                div()
-                    .text_size(text_micro())
-                    .text_color(c(TEXT_MUTED))
-                    .child(text)
-                    .into_any_element(),
-            )
-        };
-
-        // Orchestrator Role dropdown
-        let orch_dropdown = {
-            let cur_id = form.orchestrator_role_id.clone();
-            let cur_role = roles.iter().find(|r| r.meta.id == cur_id);
-            let trigger_label = cur_role
-                .map(|r| format!("{} ({})", r.meta.name, r.meta.id))
-                .unwrap_or_else(|| cur_id.clone());
-            let trigger_dot = cur_role
-                .map(|r| role_color_token(r.meta.color))
-                .unwrap_or(ACCENT_BLUE);
-            let role_items: Vec<(String, String)> = roles
-                .iter()
-                .map(|r| {
-                    (
-                        r.meta.id.clone(),
-                        format!("{} · {} ({})", r.meta.name, r.meta.kind.label_zh(), r.meta.id),
-                    )
-                })
-                .collect();
-            let weak = cx.entity().downgrade();
-            matched_dropdown_menu(
-                select_trigger_button("wf-orch-role-picker").child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .size(px(7.0))
-                                        .rounded_full()
-                                        .flex_shrink_0()
-                                        .bg(c(trigger_dot)),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(text_ui())
-                                        .text_color(c(TEXT_PRIMARY))
-                                        .child(trigger_label),
-                                ),
-                        )
-                        .child(
-                            icon(IconName::ChevronDown, 14.0)
-                                .flex_shrink_0()
-                                .text_color(c(TEXT_MUTED)),
-                        ),
-                ),
-                true,
-                300.0,
-                move |mut menu, _, _| {
-                    for (rid, lbl) in &role_items {
-                        let rid_c = rid.clone();
-                        let weak_c = weak.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(lbl.clone())
-                                .checked(rid == &cur_id)
-                                .on_click(move |_, _, cx| {
-                                    let _ = weak_c.update(cx, |app, cx| {
-                                        if let Some(f) = app.extensions.workflow_studio.as_mut() {
-                                            f.orchestrator_role_id = rid_c.clone();
-                                            cx.notify();
-                                        }
-                                    });
-                                }),
-                        );
-                    }
-                    menu.max_h(px(280.0)).scrollable(true)
-                },
-            )
-        };
-
-        let stage_count = form.stages.len();
-        let stage_cards: Vec<AnyElement> = form
-            .stages
-            .iter()
-            .enumerate()
-            .map(|(idx, st)| {
-                let can_up = idx > 0;
-                let can_down = idx + 1 < stage_count;
-                let can_remove = stage_count > 1;
-                let is_manual = st.gate_mode == GateMode::ManualGate;
-                let next_gate = st.gate_mode.toggle();
-
-                let cur_role_id = st.role_id.clone();
-                let cur_role = roles.iter().find(|r| r.meta.id == cur_role_id);
-                let role_label = cur_role
-                    .map(|r| r.meta.name.clone())
-                    .unwrap_or_else(|| cur_role_id.clone());
-                let role_dot = cur_role
-                    .map(|r| role_color_token(r.meta.color))
-                    .unwrap_or(ACCENT_BLUE);
-                let role_items: Vec<(String, String)> = roles
-                    .iter()
-                    .map(|r| (r.meta.id.clone(), format!("{} ({})", r.meta.name, r.meta.id)))
-                    .collect();
-                let weak = cx.entity().downgrade();
-
-                let stage_role_picker = matched_dropdown_menu(
-                    select_trigger_button(SharedString::from(format!("wf-st-role-{idx}"))).child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(
-                                        div()
-                                            .size(px(6.5))
-                                            .rounded_full()
-                                            .flex_shrink_0()
-                                            .bg(c(role_dot)),
-                                    )
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(text_caption())
-                                            .text_color(c(TEXT_PRIMARY))
-                                            .child(role_label),
-                                    ),
-                            )
-                            .child(
-                                icon(IconName::ChevronDown, 12.5)
-                                    .flex_shrink_0()
-                                    .text_color(c(TEXT_MUTED)),
-                            ),
-                    ),
-                    true,
-                    240.0,
-                    move |mut menu, _, _| {
-                        for (rid, lbl) in &role_items {
-                            let rid_c = rid.clone();
-                            let weak_c = weak.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(lbl.clone())
-                                    .checked(rid == &cur_role_id)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = weak_c.update(cx, |app, cx| {
-                                            if let Some(f) =
-                                                app.extensions.workflow_studio.as_mut()
-                                                && let Some(s) = f.stages.get_mut(idx)
-                                            {
-                                                s.role_id = rid_c.clone();
-                                                cx.notify();
-                                            }
-                                        });
-                                    }),
-                            );
-                        }
-                        menu.max_h(px(260.0)).scrollable(true)
-                    },
-                );
-
-                div()
-                    .p_3p5()
-                    .rounded_lg()
-                    .bg(c(BG_CARD))
-                    .border_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .flex_col()
-                    .gap_2p5()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .size(px(20.0))
-                                            .rounded_full()
-                                            .bg(c(ACCENT_BLUE))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_size(text_micro())
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(c(BG_PANEL))
-                                            .child(format!("{}", idx + 1)),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(200.0))
-                                            .child(form_input(&st.title_input, false)),
-                                    )
-                                    .child(div().w(px(176.0)).child(stage_role_picker)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .when(can_up, |r| {
-                                        r.child(
-                                            icon_action_trigger(
-                                                SharedString::from(format!("wf-st-up-{idx}")),
-                                                false,
-                                            )
-                                            .tooltip(tip("上移阶段"))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(f) =
-                                                    this.extensions.workflow_studio.as_mut()
-                                                    && idx > 0
-                                                {
-                                                    f.stages.swap(idx - 1, idx);
-                                                    cx.notify();
-                                                }
-                                            }))
-                                            .child(icon(IconName::ArrowUp, 12.5)),
-                                        )
-                                    })
-                                    .when(can_down, |r| {
-                                        r.child(
-                                            icon_action_trigger(
-                                                SharedString::from(format!("wf-st-down-{idx}")),
-                                                false,
-                                            )
-                                            .tooltip(tip("下移阶段"))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(f) =
-                                                    this.extensions.workflow_studio.as_mut()
-                                                    && idx + 1 < f.stages.len()
-                                                {
-                                                    f.stages.swap(idx, idx + 1);
-                                                    cx.notify();
-                                                }
-                                            }))
-                                            .child(icon(IconName::ArrowDown, 12.5)),
-                                        )
-                                    })
-                                    .when(can_remove, |r| {
-                                        r.child(
-                                            icon_action_trigger(
-                                                SharedString::from(format!("wf-st-del-{idx}")),
-                                                false,
-                                            )
-                                            .tooltip(tip("删除该阶段"))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(f) =
-                                                    this.extensions.workflow_studio.as_mut()
-                                                    && f.stages.len() > 1
-                                                    && idx < f.stages.len()
-                                                {
-                                                    f.stages.remove(idx);
-                                                    cx.notify();
-                                                }
-                                            }))
-                                            .child(
-                                                icon(IconName::Trash, 12.5)
-                                                    .text_color(c(ACCENT_RED)),
-                                            ),
-                                        )
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_size(text_micro())
-                                            .text_color(c(TEXT_MUTED))
-                                            .child("阶段闸门"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("wf-st-gate-{idx}")))
-                                            .h(px(24.0))
-                                            .px_2p5()
-                                            .rounded(px(RADIUS_MD))
-                                            .cursor_pointer()
-                                            .bg(c(if is_manual {
-                                                ACCENT_AMBER_BG
-                                            } else {
-                                                BG_INPUT
-                                            }))
-                                            .border_1()
-                                            .border_color(c(if is_manual {
-                                                ACCENT_AMBER_BORDER
-                                            } else {
-                                                BORDER_SUBTLE
-                                            }))
-                                            .hover(|s| s.border_color(c(BORDER_STRONG)))
-                                            .flex()
-                                            .items_center()
-                                            .text_size(text_micro())
-                                            .text_color(c(if is_manual {
-                                                ACCENT_AMBER
-                                            } else {
-                                                TEXT_SECONDARY
-                                            }))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(f) =
-                                                    this.extensions.workflow_studio.as_mut()
-                                                    && let Some(s) = f.stages.get_mut(idx)
-                                                {
-                                                    s.gate_mode = next_gate;
-                                                    cx.notify();
-                                                }
-                                            }))
-                                            .child(st.gate_mode.label_zh()),
-                                    )
-                                    .child(
-                                        div()
-                                            .ml_2()
-                                            .text_size(text_micro())
-                                            .text_color(c(TEXT_MUTED))
-                                            .child("最大返工"),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .child(
-                                                compact_button(SharedString::from(format!(
-                                                    "wf-st-rw-dec-{idx}"
-                                                )))
-                                                .w(px(22.0))
-                                                .px_0()
-                                                .label("-")
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if let Some(f) =
-                                                        this.extensions.workflow_studio.as_mut()
-                                                        && let Some(s) = f.stages.get_mut(idx)
-                                                    {
-                                                        s.max_reworks =
-                                                            s.max_reworks.saturating_sub(1);
-                                                        cx.notify();
-                                                    }
-                                                })),
-                                            )
-                                            .child(
-                                                div()
-                                                    .w(px(20.0))
-                                                    .text_center()
-                                                    .font_family("JetBrains Mono")
-                                                    .text_size(text_caption())
-                                                    .text_color(c(TEXT_PRIMARY))
-                                                    .child(st.max_reworks.to_string()),
-                                            )
-                                            .child(
-                                                compact_button(SharedString::from(format!(
-                                                    "wf-st-rw-inc-{idx}"
-                                                )))
-                                                .w(px(22.0))
-                                                .px_0()
-                                                .label("+")
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if let Some(f) =
-                                                        this.extensions.workflow_studio.as_mut()
-                                                        && let Some(s) = f.stages.get_mut(idx)
-                                                    {
-                                                        s.max_reworks =
-                                                            (s.max_reworks + 1).min(5);
-                                                        cx.notify();
-                                                    }
-                                                })),
-                                            ),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(
-                                        div()
-                                            .text_size(text_micro())
-                                            .text_color(c(TEXT_MUTED))
-                                            .child("默认产物"),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(168.0))
-                                            .child(form_input(&st.artifact_input, false)),
-                                    ),
-                            ),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-
-        div()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .h_full()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            // Top Studio Bar
-            .child(
-                div()
-                    .h(px(SUBBAR_HEIGHT + 4.0))
-                    .flex_shrink_0()
-                    .px_4()
-                    .border_b_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .bg(c(BG_PANEL))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                compact_button("wf-studio-back")
-                                    .px_2()
-                                    .icon(IconName::ArrowLeft)
-                                    .label("流程列表")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.extensions.workflow_studio = None;
-                                        this.extensions.error = None;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(div().w(px(1.0)).h(px(16.0)).bg(c(BORDER_SUBTLE)))
-                            .child(icon(IconName::ListTree, 14.0).text_color(c(ACCENT_BLUE)))
-                            .child(
-                                div()
-                                    .text_size(text_ui())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child(title_text),
-                            )
-                            .when_some(form.original_id.clone(), |row, id| {
-                                row.child(
-                                    div()
-                                        .font_family("JetBrains Mono")
-                                        .text_size(text_micro())
-                                        .text_color(c(TEXT_MUTED))
-                                        .child(id),
-                                )
-                            })
-                            .child(badge(scope_badge.0, scope_badge.1)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .when_some(file_path, |row, p| {
-                                row.child(
-                                    icon_action_trigger("wf-studio-reveal", false)
-                                        .tooltip(tip("在系统文件管理器中定位流程配置文件"))
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            cx.reveal_path(&p);
-                                        }))
-                                        .child(icon(IconName::FolderOpen, 13.5)),
-                                )
-                            })
-                            .child(
-                                compact_primary_button("wf-studio-save")
-                                    .px_3()
-                                    .icon(IconName::Save)
-                                    .label(if is_edit { "保存流程" } else { "创建流程" })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.submit_workflow_form(cx);
-                                    })),
-                            ),
-                    ),
-            )
-            .when_some(error_msg, |col, err| {
-                col.child(
-                    div()
-                        .flex_shrink_0()
-                        .px_4()
-                        .py_2()
-                        .bg(c(ACCENT_RED_BG))
-                        .border_b_1()
-                        .border_color(c(ACCENT_RED_BORDER))
-                        .text_size(text_caption())
-                        .text_color(c(ACCENT_RED_TEXT))
-                        .child(err),
-                )
-            })
-            // Smooth single-layer scrollable body
-            .child(
-                div()
-                    .id("wf-studio-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(860.0))
-                            .mx_auto()
-                            .px_6()
-                            .py_6()
-                            .flex()
-                            .flex_col()
-                            .gap_5()
-                            .child(
-                                surface_card()
-                                    .flex_shrink_0()
-                                    .when(!is_edit, |card| {
-                                        card.child(setting_row(
-                                            "流程 ID",
-                                            hint("小写字母、数字、下划线或连字符"),
-                                            div().w(px(280.0)).max_w_full().child(form_input(
-                                                &self.extensions.workflow_inputs.id_input,
-                                                false,
-                                            )),
-                                        ))
-                                        .child(row_divider())
-                                    })
-                                    .child(setting_row(
-                                        "流程名称",
-                                        None,
-                                        div().w(px(280.0)).max_w_full().child(form_input(
-                                            &self.extensions.workflow_inputs.name_input,
-                                            false,
-                                        )),
-                                    ))
-                                    .child(row_divider())
-                                    .child(setting_row(
-                                        "流程简介",
-                                        None,
-                                        div().w(px(380.0)).max_w_full().child(form_input(
-                                            &self.extensions.workflow_inputs.desc_input,
-                                            false,
-                                        )),
-                                    ))
-                                    .child(row_divider())
-                                    .child(setting_row(
-                                        "流程编排者角色",
-                                        hint("新建绑定该流程的会话时，主会话自动以该角色启动并负责协调各阶段"),
-                                        orch_dropdown,
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_2p5()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(
-                                                div()
-                                                    .text_size(text_ui())
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(c(TEXT_PRIMARY))
-                                                    .child(format!("阶段流水线 ({stage_count})")),
-                                            )
-                                            .child(
-                                                compact_button("wf-studio-add-stage")
-                                                    .px_2p5()
-                                                    .icon(IconName::Plus)
-                                                    .label("添加阶段")
-                                                    .on_click(cx.listener(
-                                                        |this, _, window, cx| {
-                                                            this.add_workflow_stage_draft(
-                                                                window, cx,
-                                                            );
-                                                        },
-                                                    )),
-                                            ),
-                                    )
-                                    .children(stage_cards),
-                            ),
-                    ),
-            )
-            .into_any_element()
     }
 }
