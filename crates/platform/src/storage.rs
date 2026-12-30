@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 
-const SCHEMA_VERSION: i32 = 8;
+const SCHEMA_VERSION: i32 = 10;
 
 /// Single-writer SQLite wrapper (WAL mode) shared across workspace crates.
 /// Each domain owns its tables; cross-domain access flows through public APIs.
@@ -29,9 +29,9 @@ impl Database {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("failed to create db parent '{}'", parent.display()))?;
         }
-        let conn = Connection::open(path)
+        let mut conn = Connection::open(path)
             .with_context(|| format!("failed to open sqlite db '{}'", path.display()))?;
-        configure_and_migrate(&conn)?;
+        configure_and_migrate(&mut conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             path: path.to_path_buf(),
@@ -39,8 +39,9 @@ impl Database {
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory().context("failed to open in-memory sqlite db")?;
-        configure_and_migrate(&conn)?;
+        let mut conn =
+            Connection::open_in_memory().context("failed to open in-memory sqlite db")?;
+        configure_and_migrate(&mut conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             path: PathBuf::from(":memory:"),
@@ -100,7 +101,7 @@ impl Database {
     }
 }
 
-fn configure_and_migrate(conn: &Connection) -> Result<()> {
+fn configure_and_migrate(conn: &mut Connection) -> Result<()> {
     conn.execute_batch(
         "
         PRAGMA journal_mode = WAL;
@@ -229,11 +230,108 @@ fn configure_and_migrate(conn: &Connection) -> Result<()> {
         migrate_v7_to_v8(conn)?;
     }
 
+    if current < 9 {
+        migrate_v8_to_v9(conn)?;
+    }
+
+    if current < 10 {
+        migrate_v9_to_v10(conn)?;
+    }
+
     let final_version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     anyhow::ensure!(
         final_version == SCHEMA_VERSION,
         "unexpected SQLite schema version {final_version}, expected {SCHEMA_VERSION}"
     );
+    Ok(())
+}
+
+/// v10 migration:
+/// Retires the redundant `pinned` column on `projects` now that workspaces support free manual
+/// ordering (`sort_order`). Preserves any previously pinned projects at the top by normalizing
+/// `sort_order` in `pinned DESC, sort_order ASC, updated_at DESC` order before dropping `pinned`.
+fn migrate_v9_to_v10(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let ver: i32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if ver >= 10 {
+        return Ok(());
+    }
+    let has_pinned = {
+        let mut stmt = tx.prepare("PRAGMA table_info(projects)")?;
+        let found = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .flatten()
+            .any(|c| c == "pinned");
+        drop(stmt);
+        found
+    };
+    if has_pinned {
+        let ordered_ids: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM projects
+                 ORDER BY pinned DESC, sort_order ASC, updated_at DESC, id ASC",
+            )?;
+            let ids = stmt
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(stmt);
+            ids
+        };
+        {
+            let mut update = tx.prepare("UPDATE projects SET sort_order = ?1 WHERE id = ?2")?;
+            for (idx, id) in ordered_ids.iter().enumerate() {
+                update.execute(params![idx as i64, id])?;
+            }
+        }
+        tx.execute("ALTER TABLE projects DROP COLUMN pinned", [])?;
+    }
+    tx.pragma_update(None, "user_version", 10)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// v9 migration:
+/// Adds `sort_order` to `projects` so users can manually reorder workspaces while preserving
+/// pinned-first grouping. Backfills existing rows in their previous visual order (`pinned DESC,
+/// updated_at DESC`) so upgrading never shuffles existing sidebar layouts.
+fn migrate_v8_to_v9(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let ver: i32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if ver >= 9 {
+        return Ok(());
+    }
+    let has_sort_order = {
+        let mut stmt = tx.prepare("PRAGMA table_info(projects)")?;
+        let found = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .flatten()
+            .any(|c| c == "sort_order");
+        drop(stmt);
+        found
+    };
+    if !has_sort_order {
+        tx.execute(
+            "ALTER TABLE projects ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+        let existing_ids: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM projects
+                 ORDER BY pinned DESC, updated_at DESC, created_at DESC, id ASC",
+            )?;
+            let ids = stmt
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(stmt);
+            ids
+        };
+        let mut update = tx.prepare("UPDATE projects SET sort_order = ?1 WHERE id = ?2")?;
+        for (idx, id) in existing_ids.iter().enumerate() {
+            update.execute(params![idx as i64, id])?;
+        }
+    }
+    tx.pragma_update(None, "user_version", 9)?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -671,7 +769,7 @@ mod tests {
     #[test]
     fn upgrades_v4_to_v5_preserving_events_backfilling_kv_and_allowing_future_agents() -> Result<()>
     {
-        let conn = Connection::open_in_memory()?;
+        let mut conn = Connection::open_in_memory()?;
         conn.execute_batch(
             "
             PRAGMA foreign_keys = ON;
@@ -719,9 +817,9 @@ mod tests {
             ",
         )?;
 
-        configure_and_migrate(&conn)?;
+        configure_and_migrate(&mut conn)?;
         // Idempotent second run
-        configure_and_migrate(&conn)?;
+        configure_and_migrate(&mut conn)?;
 
         let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         assert_eq!(version, SCHEMA_VERSION);
@@ -828,23 +926,46 @@ mod tests {
     }
 
     #[test]
-    fn v7_projects_adds_pinned_column_with_false_default() -> Result<()> {
-        let db = Database::open_in_memory()?;
-        db.with_conn(|conn| {
-            conn.execute(
-                "INSERT INTO projects (id, name, root_path, env_json, created_at, updated_at)
-                 VALUES ('p1', 'demo', '/tmp/demo', '{\"kind\":\"local\"}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
-                [],
-            )?;
-            let pinned: i64 =
-                conn.query_row("SELECT pinned FROM projects WHERE id = 'p1'", [], |r| r.get(0))?;
-            assert_eq!(pinned, 0);
-            conn.execute("UPDATE projects SET pinned = 1 WHERE id = 'p1'", [])?;
-            let pinned_after: i64 =
-                conn.query_row("SELECT pinned FROM projects WHERE id = 'p1'", [], |r| r.get(0))?;
-            assert_eq!(pinned_after, 1);
-            Ok(())
-        })
+    fn v10_projects_retires_pinned_column_and_preserves_order_in_sort_order() -> Result<()> {
+        let mut conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE projects (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                root_path TEXT NOT NULL,
+                env_json TEXT NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            PRAGMA user_version = 9;
+            INSERT INTO projects (id, name, root_path, env_json, pinned, sort_order, created_at, updated_at) VALUES
+                ('p_unpin', 'unpin', '/tmp/u', '{\"kind\":\"local\"}', 0, 0, '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z'),
+                ('p_pin', 'pin', '/tmp/p', '{\"kind\":\"local\"}', 1, 5, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');",
+        )?;
+
+        configure_and_migrate(&mut conn)?;
+        configure_and_migrate(&mut conn)?;
+
+        let ver: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        assert_eq!(ver, SCHEMA_VERSION);
+
+        let cols: Vec<String> = {
+            let mut stmt = conn.prepare("PRAGMA table_info(projects)")?;
+            stmt.query_map([], |r| r.get::<_, String>(1))?
+                .flatten()
+                .collect()
+        };
+        assert!(!cols.iter().any(|c| c == "pinned"));
+        assert!(cols.iter().any(|c| c == "sort_order"));
+
+        let mut stmt = conn.prepare("SELECT id, sort_order FROM projects ORDER BY sort_order ASC")?;
+        let rows: Vec<(String, i64)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(rows, vec![("p_pin".to_string(), 0), ("p_unpin".to_string(), 1)]);
+        Ok(())
     }
 
     #[test]
@@ -863,8 +984,8 @@ mod tests {
 
     #[test]
     fn v8_token_usage_daily_backfills_and_survives_session_deletion() -> Result<()> {
-        let conn = Connection::open_in_memory()?;
-        configure_and_migrate(&conn)?;
+        let mut conn = Connection::open_in_memory()?;
+        configure_and_migrate(&mut conn)?;
         // Reset to v7 without the v8 table to verify upgrade + one-time backfill.
         conn.execute_batch(
             "DROP TABLE token_usage_daily;
@@ -881,9 +1002,9 @@ mod tests {
                  ('s3', 'p1', 'c3', '/tmp/demo', 'idle', 800, 400, 0, 100, '2026-12-26T09:00:00+08:00', '2026-12-26T09:30:00+08:00', 'codex');",
         )?;
 
-        configure_and_migrate(&conn)?;
+        configure_and_migrate(&mut conn)?;
         // Idempotent second run must not double-count.
-        configure_and_migrate(&conn)?;
+        configure_and_migrate(&mut conn)?;
 
         let ver: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         assert_eq!(ver, SCHEMA_VERSION);
@@ -913,6 +1034,52 @@ mod tests {
                 [],
             )
             .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn v9_projects_adds_sort_order_and_backfills_preserving_order() -> Result<()> {
+        let mut conn = Connection::open_in_memory()?;
+        // Build a v8 schema snapshot (without `sort_order` on `projects`) to verify upgrade backfill.
+        conn.execute_batch(
+            "CREATE TABLE projects (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                root_path TEXT NOT NULL,
+                env_json TEXT NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            PRAGMA user_version = 8;
+            INSERT INTO projects (id, name, root_path, env_json, pinned, created_at, updated_at) VALUES
+                ('p_old', 'old', '/tmp/old', '{\"kind\":\"local\"}', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+                ('p_new', 'new', '/tmp/new', '{\"kind\":\"local\"}', 0, '2026-01-02T00:00:00Z', '2026-01-03T00:00:00Z'),
+                ('p_pin', 'pin', '/tmp/pin', '{\"kind\":\"local\"}', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');",
+        )?;
+
+        configure_and_migrate(&mut conn)?;
+        // Second run must be an idempotent no-op and preserve existing sort_order values.
+        conn.execute("UPDATE projects SET sort_order = 99 WHERE id = 'p_old'", [])?;
+        configure_and_migrate(&mut conn)?;
+
+        let ver: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        assert_eq!(ver, SCHEMA_VERSION);
+
+        let mut stmt = conn.prepare(
+            "SELECT id, sort_order FROM projects ORDER BY sort_order ASC, id ASC",
+        )?;
+        let rows: Vec<(String, i64)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(
+            rows,
+            vec![
+                ("p_pin".to_string(), 0),
+                ("p_new".to_string(), 1),
+                ("p_old".to_string(), 99),
+            ]
         );
         Ok(())
     }

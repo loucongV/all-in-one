@@ -1,4 +1,4 @@
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 
 use serde_json::{Value, json};
 
@@ -10,7 +10,7 @@ use crate::service::WorkbenchService;
 pub(crate) async fn dispatch_mcp_http_payload(
     auth_header: &str,
     body: &str,
-    registry: &McpTokenRegistry,
+    registry: &Arc<McpTokenRegistry>,
     weak_svc: &Weak<WorkbenchService>,
 ) -> (u16, String) {
     let provided = auth_header
@@ -72,11 +72,17 @@ pub(crate) async fn dispatch_mcp_http_payload(
             })
         }
         "ping" => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
-        "tools/list" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": { "tools": tool_definitions(&scope) }
-        }),
+        "tools/list" => {
+            let todo_enabled = weak_svc
+                .upgrade()
+                .map(|svc| svc.agent_settings().todo_mcp_enabled)
+                .unwrap_or(true);
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "tools": tool_definitions(&scope, todo_enabled) }
+            })
+        }
         "tools/call" => {
             let tool_name = req
                 .pointer("/params/name")
@@ -87,7 +93,7 @@ pub(crate) async fn dispatch_mcp_http_payload(
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             match weak_svc.upgrade() {
-                Some(svc) => match execute_mcp_tool(&svc, &scope, tool_name, &args).await {
+                Some(svc) => match execute_mcp_tool(&svc, registry, &scope, tool_name, &args).await {
                     Ok(text) => json!({
                         "jsonrpc": "2.0",
                         "id": id,

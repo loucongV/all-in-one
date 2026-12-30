@@ -210,7 +210,7 @@ impl AioApp {
             .clone()
             .update(cx, |st, cx| st.focus(window, cx));
         let toast = if entry.kind == VaultEntryKind::Secret {
-            format!("已脱敏挂载凭据「{}」（发送时自动提供给 AI）", entry.title)
+            format!("已脱敏挂载凭据「{}」（凭据由本地 MCP 托管执行，不传明文）", entry.title)
         } else {
             format!("已挂载片段「{}」（发送时提供给 AI）", entry.title)
         };
@@ -273,7 +273,7 @@ impl AioApp {
                                     .flex_1()
                                     .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
                                     .text_color(c(crate::theme::ACCENT_RED_TEXT))
-                                    .child("该凭据标记为【生产环境 (PROD)】。确认挂载后，虽然聊天界面会脱敏折叠显示，但发送消息时完整账密会提交给当前 AI 模型执行任务。"),
+                                    .child("该凭据标记为【生产环境 (PROD)】。确认挂载后，AIO 不会向 AI 模型发送明文密码，但会授权当前会话通过本地 MCP 工具（如 aio_exec_with_secrets）在子进程中代为注入使用该凭据。"),
                             ),
                     ),
             )

@@ -311,6 +311,7 @@ impl CodeWorkbenchView {
             );
         }
 
+        self.dismiss_active_diff();
         let pane = self.active_pane;
         let tab_idx = self.activate_or_append_tab(pane, &key);
         self.scroll_tab_into_view(pane, tab_idx, window, cx);
@@ -368,6 +369,39 @@ impl CodeWorkbenchView {
         });
     }
 
+    pub(super) fn ensure_ppt_viewer(
+        &mut self,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::views::ppt_viewer::PptViewerView> {
+        if let Some(existing) = self.ppt_viewers.get(path) {
+            return existing.clone();
+        }
+        let host_path = path.to_path_buf();
+        let title = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        let display_path = self
+            .active_workspace()
+            .and_then(|ws| super::strip_workspace_prefix(path, &ws.root()))
+            .unwrap_or_else(|| super::format_clean_host_path(path));
+        let runtime = self.runtime.clone();
+        let viewer = cx.new(|cx| {
+            crate::views::ppt_viewer::PptViewerView::new(
+                host_path,
+                title,
+                display_path,
+                runtime,
+                false,
+                None,
+                cx,
+            )
+        });
+        self.ppt_viewers.insert(path.to_path_buf(), viewer.clone());
+        viewer
+    }
+
     pub fn open_file(
         &mut self,
         path: PathBuf,
@@ -380,9 +414,29 @@ impl CodeWorkbenchView {
         // Canonicalize WSL UNC / `\\?\UNC\` variants back onto the active workspace root
         // so jumping from LSP/ProjectIndex never opens a duplicate tab or breaks breadcrumbs.
         let path = self.normalize_workspace_file_path(path);
+        // Always leave Git Diff view when opening a file and invalidate any in-flight async
+        // diff load so a late diff response cannot reopen over the freshly opened editor.
+        self.dismiss_active_diff();
 
         if record_history {
             self.push_current_to_history(cx);
+        }
+
+        if aio_code::is_ppt_path(&path) {
+            self.ensure_ppt_viewer(&path, cx);
+            let tab_idx = self.activate_or_append_tab(pane, &path);
+            self.active_pane = pane;
+            self.scroll_tab_into_view(pane, tab_idx, window, cx);
+            if let Some(ws) = self.active_workspace_mut() {
+                ws.record_recent(&path.to_string_lossy());
+            }
+            if record_history {
+                self.push_current_to_history(cx);
+            }
+            self.notice = None;
+            self.persist_state(cx);
+            cx.notify();
+            return;
         }
 
         let already_open = self.buffers.contains_key(&path);
@@ -417,7 +471,7 @@ impl CodeWorkbenchView {
     /// Re-anchors equivalent Windows/WSL UNC path variants (e.g. `\\wsl.localhost\...` vs
     /// `\\?\UNC\wsl.localhost\...` vs `\\wsl$\...`) onto the active workspace root so buffer keys,
     /// tabs, and breadcrumbs stay deduplicated and clean.
-    fn normalize_workspace_file_path(&self, path: PathBuf) -> PathBuf {
+    pub(super) fn normalize_workspace_file_path(&self, path: PathBuf) -> PathBuf {
         let Some(ws_root) = self.active_workspace().map(|w| w.root()) else {
             return path;
         };
@@ -558,18 +612,21 @@ impl CodeWorkbenchView {
             return;
         }
 
-        // Drop buffers no longer referenced by either pane and notify LSP.
+        // Drop buffers & PPT viewers no longer referenced by either pane and notify LSP.
         for path in removed {
             let still_open = self.primary_pane.contains(&path) || self.split_pane.contains(&path);
-            if !still_open
-                && let Some(buf) = self.buffers.remove(&path)
-                && let Some(doc) = buf.lsp_doc.lock().expect("doc lock").clone()
-            {
-                let kernel = Arc::clone(&self.kernel);
-                let runtime = self.runtime.clone();
-                runtime.spawn(async move {
-                    kernel.lsp_pool().did_close(&doc).await;
-                });
+            if !still_open {
+                self.ppt_viewers.remove(&path);
+                self.markdown_modes.remove(&path);
+                if let Some(buf) = self.buffers.remove(&path)
+                    && let Some(doc) = buf.lsp_doc.lock().expect("doc lock").clone()
+                {
+                    let kernel = Arc::clone(&self.kernel);
+                    let runtime = self.runtime.clone();
+                    runtime.spawn(async move {
+                        kernel.lsp_pool().did_close(&doc).await;
+                    });
+                }
             }
         }
 
@@ -664,6 +721,10 @@ impl CodeWorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(viewer) = self.ppt_viewers.get(&path).cloned() {
+            viewer.update(cx, |v, cx| v.reload(cx));
+            return;
+        }
         let Some(ws_root) = self.active_workspace().map(CodeWorkspaceState::root) else {
             return;
         };
@@ -704,7 +765,7 @@ impl CodeWorkbenchView {
         .detach();
     }
 
-    fn apply_reloaded_buffer(
+    pub(super) fn apply_reloaded_buffer(
         &mut self,
         path: &Path,
         loaded: aio_code::LoadedFile,
@@ -904,7 +965,7 @@ impl CodeWorkbenchView {
         }
     }
 
-    /// IDEA `Ctrl+W`: expands selection along OpenIDEA's Tree-sitter AST ranges.
+    /// `Alt+Shift+Right`: expands selection along OpenIDEA's Tree-sitter AST ranges.
     pub fn expand_selection(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.active_file().cloned() else {
             return;
@@ -939,7 +1000,7 @@ impl CodeWorkbenchView {
         }
     }
 
-    /// IDEA `Ctrl+Shift+W`: shrinks selection back to the previous step.
+    /// `Alt+Shift+Left`: shrinks selection back to the previous step.
     pub fn shrink_selection(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.active_file().cloned() else {
             return;

@@ -13,6 +13,8 @@ path = "src/main.rs"
 [dependencies]
 aio-agent.workspace = true
 aio-agent-codex.workspace = true
+aio-agent-claude.workspace = true
+aio-agent-kimi.workspace = true
 aio-agent-agy.workspace = true
 aio-code.workspace = true
 aio-db.workspace = true

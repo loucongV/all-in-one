@@ -367,6 +367,11 @@ pub enum AgentEvent {
     Error {
         message: String,
     },
+    /// Non-fatal diagnostic warning surfaced to the session timeline (e.g. an optional MCP
+    /// server failing its startup handshake or requiring OAuth).
+    Notice {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

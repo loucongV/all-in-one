@@ -24,8 +24,9 @@ argv = list(sys.argv[1:])
 # Codex injects per-process MCP overrides via leading `-c key=value` pairs before `app-server`.
 while len(argv) >= 2 and argv[0] == "-c":
     argv = argv[2:]
-assert argv in (["acp", "--stdio"], ["app-server", "--stdio"]), f"unexpected argv: {sys.argv[1:]}"
+assert argv in (["acp", "--stdio"], ["acp"], ["app-server", "--stdio"]), f"unexpected argv: {sys.argv[1:]}"
 is_acp = argv[0] == "acp"
+is_kimi = argv == ["acp"]
 is_initialized = False
 turn_number = 0
 loaded_thread = None
@@ -55,7 +56,8 @@ for line in sys.stdin:
         else:
             reply = {"data": [], "nextCursor": "page2"}
     elif method == "session/list":
-        reply = {"sessions": [{"sessionId": "thread", "cwd": params["cwd"], "title": "Agy"}]}
+        reply = {"sessions": [{"sessionId": "thread", "cwd": params["cwd"],
+                               "title": "Kimi" if is_kimi else "Agy"}]}
     elif method == "session/new":
         assert is_acp
         reply = {"sessionId": "acp", "_meta": {"antigravity": {"tier": {"name": "agy-tier"}}}}

@@ -11,9 +11,10 @@ use gpui_component::popover::{Popover, PopoverState};
 use super::{field_label, form_input, inline_error, modal_shadow};
 use crate::app_view::{ActiveModal, AioApp, ModalErrorField};
 use crate::theme::{
-    ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_RED, BG_ACTIVE, BG_CANVAS, BG_CARD, BG_CHROME, BG_HOVER,
-    BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, ModalSize, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY, action_button, c, icon, width_probe,
+    ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_BLUE_BORDER, ACCENT_RED, BG_ACTIVE, BG_CANVAS, BG_CARD,
+    BG_CHROME, BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, ModalSize,
+    RADIUS_MD, TEXT_MUTED, TEXT_ON_PRIMARY, TEXT_PRIMARY, TEXT_SECONDARY, action_button, c, icon,
+    text_caption, width_probe,
 };
 use crate::ui::{menu_divider, menu_panel, menu_section_header, select_trigger_button};
 
@@ -38,9 +39,13 @@ impl AioApp {
             Some(format!("{proj_name}  ·  {proj_path}"))
         };
 
-        let repo_kind = self.service.project_repo_kind(project_id);
-        let multi_repos: Vec<String> = match &repo_kind {
-            RepoKind::MultiRepo(list) => list.clone(),
+        let multi_repos: Vec<String> = match self
+            .new_session_repo_kind
+            .as_ref()
+            .filter(|(pid, _)| pid == project_id)
+            .map(|(_, kind)| kind)
+        {
+            Some(RepoKind::MultiRepo(list)) => list.clone(),
             _ => Vec::new(),
         };
         let is_multi_repo = !multi_repos.is_empty();
@@ -906,7 +911,7 @@ impl AioApp {
                                                                     box_d.child(
                                                                         icon(IconName::Check, 10.5)
                                                                             .text_color(c(
-                                                                                0xFFFFFF,
+                                                                                TEXT_ON_PRIMARY,
                                                                             )),
                                                                     )
                                                                 }),
@@ -1164,40 +1169,82 @@ impl AioApp {
         let settings = self.service.agent_settings();
         div()
             .flex()
-            .items_center()
-            .gap_2()
-            .child(field_label("Agent", None, false))
-            .children(settings.enabled().map(|kind| {
-                let selected = self.session_agent == kind;
-                let project = project_id.to_owned();
-                let report = self.service.agent_report(kind, Some(project_id));
-                let label = if selected {
-                    format!("✓ {}", kind.name())
-                } else {
-                    kind.name().to_owned()
-                };
-                action_button(SharedString::from(format!("choose-{}", kind.id())))
-                    .w(px(100.0))
-                    .child(crate::theme::agent_icon(kind, 17.))
-                    .child(label)
-                    .when(selected, |button| {
-                        button
-                            .secondary()
-                            .bg(c(BG_ACTIVE))
-                            .text_color(c(TEXT_PRIMARY))
-                    })
-                    .tooltip(format!("{} · {}", kind.name(), report.state()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.creating_session {
-                            return;
-                        }
-                        this.session_agent = kind;
-                        if matches!(this.active_modal, Some(ActiveModal::ImportNative { .. })) {
-                            this.query_history(project.clone(), cx);
-                        }
-                        cx.notify();
-                    }))
-            }))
+            .flex_col()
+            .gap_1p5()
+            .child(field_label("智能体", None, false))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .children(settings.enabled().map(|kind| {
+                        let selected = self.session_agent == kind;
+                        let project = project_id.to_owned();
+                        let report = self.service.agent_report(kind, Some(project_id));
+                        let tip_text = format!("{} · {}", kind.name(), report.state());
+                        div()
+                            .id(SharedString::from(format!("choose-{}", kind.id())))
+                            .h(px(32.0))
+                            .px_3()
+                            .rounded(px(RADIUS_MD))
+                            .cursor_pointer()
+                            .bg(c(if selected {
+                                ACCENT_BLUE_BG
+                            } else {
+                                BG_INPUT
+                            }))
+                            .border_1()
+                            .border_color(c(if selected {
+                                ACCENT_BLUE_BORDER
+                            } else {
+                                BORDER_SUBTLE
+                            }))
+                            .hover(move |s| {
+                                if selected {
+                                    s.border_color(c(ACCENT_BLUE))
+                                } else {
+                                    s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG))
+                                }
+                            })
+                            .tooltip(move |window, cx| {
+                                gpui_component::tooltip::Tooltip::new(tip_text.clone())
+                                    .build(window, cx)
+                            })
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_size(text_caption())
+                            .font_weight(if selected {
+                                gpui::FontWeight::MEDIUM
+                            } else {
+                                gpui::FontWeight::NORMAL
+                            })
+                            .text_color(c(if selected {
+                                TEXT_PRIMARY
+                            } else {
+                                TEXT_SECONDARY
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.creating_session {
+                                    return;
+                                }
+                                this.session_agent = kind;
+                                if matches!(
+                                    this.active_modal,
+                                    Some(ActiveModal::ImportNative { .. })
+                                ) {
+                                    this.query_history(project.clone(), cx);
+                                }
+                                cx.notify();
+                            }))
+                            .child(crate::theme::agent_icon(kind, 15.0))
+                            .child(kind.name())
+                            .when(selected, |d| {
+                                d.child(icon(IconName::Check, 12.0).text_color(c(ACCENT_BLUE)))
+                            })
+                    })),
+            )
     }
 
     pub(super) fn render_import_native_modal(

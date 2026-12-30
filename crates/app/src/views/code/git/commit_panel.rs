@@ -2,11 +2,11 @@
 
 use std::path::PathBuf;
 
-use aio_code::{GitChangeEntry, GitRepoSnapshot};
+use aio_code::{GitChangeEntry, GitFileKind, GitRepoSnapshot};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    AppContext as _, Anchor, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use gpui_component::{Disableable as _, Sizable as _};
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -20,6 +20,10 @@ use crate::theme::{
     BG_ACTIVE, BG_CARD, BG_CHROME, BG_HOVER, BG_INPUT, BORDER_STRONG, BORDER_SUBTLE, IconName,
     TEXT_MUTED, TEXT_ON_PRIMARY, TEXT_PRIMARY, TEXT_SECONDARY, TREE_BG, TREE_ROW_HOVER_BG,
     TREE_ROW_SELECTED_BG, c, compact_button, icon, primary_button, tip,
+};
+use crate::views::code::editor_chrome::{
+    CodeContextMenuTarget, DraggedCodePath, external_drag_payload_for_path,
+    normalize_host_fs_path,
 };
 use crate::views::code::{CodePanelResizeTarget, CodeWorkbenchView, EditorPane};
 use crate::views::workspace_sidebar::SidebarLayout;
@@ -1089,6 +1093,11 @@ impl CodeWorkbenchView {
             .repo_by_root(&entry.repo_root)
             .map(|r| r.host_file_path(&entry.rel_path))
             .unwrap_or_else(|| entry.repo_root.join(&entry.rel_path));
+        let drag_path = open_path.clone();
+        let drag_label = entry.file_name().to_owned();
+        let reveal_path = open_path.clone();
+        let can_drag_or_reveal =
+            kind != GitFileKind::Deleted && normalize_host_fs_path(&open_path).is_some();
         let rollback_repo = entry.repo_root.clone();
         let rollback_entry = entry.clone();
 
@@ -1119,6 +1128,29 @@ impl CodeWorkbenchView {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.open_working_diff(diff_repo.clone(), diff_rel.clone(), kind, cx);
             }))
+            .when(can_drag_or_reveal, |d| {
+                d.on_drag(
+                    DraggedCodePath::new(drag_path, false, drag_label),
+                    |drag, _, _, cx| cx.new(|_| drag.clone()),
+                )
+                .external_drag_payload(|drag: &DraggedCodePath, _, _| {
+                    external_drag_payload_for_path(&drag.path, drag.is_dir)
+                })
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_context_menu(
+                        ev.position,
+                        CodeContextMenuTarget::CommitFile {
+                            path: reveal_path.clone(),
+                            can_reveal: can_drag_or_reveal,
+                        },
+                        cx,
+                    );
+                }),
+            )
             .child(self.render_git_checkbox(
                 SharedString::from(format!("code-git-chk-{repo_idx}-{group}-{ix}")),
                 checked,
@@ -1170,33 +1202,35 @@ impl CodeWorkbenchView {
                     .flex_shrink_0()
                     .invisible()
                     .group_hover("git-chg-row", |s| s.visible())
-                    .child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "code-git-open-{repo_idx}-{group}-{ix}"
-                            )))
-                            .w(px(20.0))
-                            .h(px(20.0))
-                            .rounded_sm()
-                            .hover(|s| s.bg(c(BG_HOVER)))
-                            .tooltip(tip("打开源文件"))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.git.active_diff = None;
-                                this.open_file(
-                                    open_path.clone(),
-                                    EditorPane::Primary,
-                                    None,
-                                    true,
-                                    window,
-                                    cx,
-                                );
-                            }))
-                            .child(icon(IconName::FileCode, 11.5).text_color(c(TEXT_SECONDARY))),
-                    )
+                    .when(kind != GitFileKind::Deleted, |actions| {
+                        actions.child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "code-git-open-{repo_idx}-{group}-{ix}"
+                                )))
+                                .w(px(20.0))
+                                .h(px(20.0))
+                                .rounded_sm()
+                                .hover(|s| s.bg(c(BG_HOVER)))
+                                .tooltip(tip("打开源文件"))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_file(
+                                        open_path.clone(),
+                                        EditorPane::Primary,
+                                        None,
+                                        true,
+                                        window,
+                                        cx,
+                                    );
+                                }))
+                                .child(icon(IconName::FileCode, 11.5).text_color(c(TEXT_SECONDARY))),
+                        )
+                    })
                     .child(
                         div()
                             .id(SharedString::from(format!(
@@ -1212,6 +1246,7 @@ impl CodeWorkbenchView {
                             .justify_center()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
                                 this.git_rollback_entries(
                                     rollback_repo.clone(),
                                     vec![rollback_entry.clone()],

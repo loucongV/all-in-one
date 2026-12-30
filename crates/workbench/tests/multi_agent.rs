@@ -16,6 +16,8 @@ fn service(db: Database) -> Result<Arc<WorkbenchService>> {
     let registry = AgentRegistry::new([
         Arc::new(aio_agent_agy::Agy) as Arc<dyn AgentProvider>,
         Arc::new(aio_agent_codex::Codex),
+        Arc::new(aio_agent_claude::Claude),
+        Arc::new(aio_agent_kimi::Kimi),
     ])?;
     WorkbenchService::new(db, tokio::runtime::Handle::current(), registry)
 }
@@ -143,7 +145,11 @@ async fn routes_both_protocols_in_one_project_without_mixing_history_or_permissi
     assert!(svc.agent_report(Agy, Some(pid)).servers.is_empty());
 
     let mut imported = Vec::new();
-    for kind in AgentKind::ALL {
+    // Claude Code transcripts live on disk (`~/.claude/projects`), not behind the fake CLI.
+    for kind in AgentKind::ALL
+        .into_iter()
+        .filter(|kind| *kind != AgentKind::Claude)
+    {
         let history = svc.list_native_sessions(pid, kind).await?;
         assert_eq!(history[0].title, kind.name());
         let first = svc.import_native_session(pid, kind, history[0].clone())?;

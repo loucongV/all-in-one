@@ -23,7 +23,7 @@
 ## 核心特性
 
 ### 1. 多智能体协作工作台（Agent Workbench）
-- **双协议原生接入**：同时支持 **Antigravity（`agy` ACP）** 与 **OpenAI Codex（`codex` App Server）**，实时流式输出、思考过程与工具调用时间线、权限审批以及上下文/配额遥测一目了然。
+- **多协议原生接入**：同时支持 **Antigravity（`agy` ACP）**、**OpenAI Codex（`codex` App Server）**、**Claude Code（`claude` 双向 stream-json）** 与 **Kimi Code（`kimi` ACP）**，实时流式输出、思考过程与工具调用时间线、权限审批以及上下文/配额遥测一目了然。
 - **原位切换与跨 Agent 上下文交接**：在同一会话中无损切换 Agent（支持快速秒切与自动生成交接摘要），并支持新建或复用 **Git Worktree** 实现多任务隔离。
 - **总控 Bot 抽屉 & 微信远程控制**：任意工作域随时按 `Ctrl+Shift+B`（macOS `⌘⇧B`）唤出右侧总控 Bot；支持微信扫码绑定、手机端远程下发指令与带编号防误触的权限审批。
 - **内置本地 MCP Server**：统一向接入的智能体暴露工作区工具能力。
@@ -115,6 +115,9 @@ all-in-one/
 │   ├── agent/        # 智能体统一抽象与 JSON-RPC stdio 传输层
 │   ├── agent-agy/    # Antigravity CLI (ACP) 适配器与配额探测
 │   ├── agent-codex/  # OpenAI Codex CLI (App Server) 适配器与配额探测
+│   ├── agent-acp/    # ACP (Agent Client Protocol) 共享客户端与协议解析
+│   ├── agent-claude/ # Claude Code CLI (双向 stream-json) 适配器与会话探测
+│   ├── agent-kimi/   # Kimi Code CLI (ACP) 适配器与配置探测
 │   ├── code/         # 基于 OpenIDEA 内核的索引、LSP、Git、构建与 HTTP 路由扫描
 │   ├── db/           # SQL (MySQL/PG/TiDB/ClickHouse/SQLite) 与 Redis 驱动及凭据存储
 │   ├── terminal/     # 基于 alacritty_terminal + portable-pty 的终端与分屏状态机

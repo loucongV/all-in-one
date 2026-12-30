@@ -73,6 +73,21 @@ impl AioApp {
             });
             return;
         }
+        // In Agent / Bot / Inspector conversations, clicking a `.pptx` / `.ppt` link opens the
+        // full-featured PPT Preview modal directly instead of loading binary bytes into text preview.
+        if !is_diff && aio_code::is_ppt_path_str(&clean) {
+            let env = self.current_project_env();
+            let resolved_str = if is_absolute_any_os_path(&clean) {
+                clean.clone()
+            } else if let Some(cwd) = self.current_snapshot().map(|s| s.record.cwd) {
+                join_env_path(&cwd, &clean)
+            } else {
+                clean.clone()
+            };
+            let host_path = resolve_attachment_host_path_for_env(&env, &resolved_str);
+            self.open_ppt_preview_host(host_path, resolved_str, cx);
+            return;
+        }
         self.preview_load_seq = self.preview_load_seq.wrapping_add(1);
         let seq = self.preview_load_seq;
 

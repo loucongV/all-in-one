@@ -154,6 +154,41 @@ struct Client {
     config: Mutex<commands::SessionOptions>,
 }
 
+/// Redacts bearer tokens and URL credentials/query parameters before emitting MCP startup errors
+/// into the persisted session timeline.
+fn sanitize_mcp_notice_error(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(200));
+    let mut tokens = raw.split_whitespace().peekable();
+    while let Some(tok) = tokens.next() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        if tok.eq_ignore_ascii_case("bearer") && tokens.peek().is_some() {
+            let _ = tokens.next();
+            out.push_str("Bearer ***");
+            continue;
+        }
+        if (tok.starts_with("http://") || tok.starts_with("https://"))
+            && let Some((scheme, rest)) = tok.split_once("://")
+        {
+            let without_query = rest.split_once(['?', '#']).map(|(h, _)| h).unwrap_or(rest);
+            let without_userinfo = without_query
+                .split_once('@')
+                .map(|(_, host_and_path)| host_and_path)
+                .unwrap_or(without_query);
+            out.push_str(scheme);
+            out.push_str("://");
+            out.push_str(without_userinfo);
+            continue;
+        }
+        out.push_str(tok);
+        if out.len() >= 180 {
+            break;
+        }
+    }
+    out.chars().take(180).collect()
+}
+
 impl Client {
     async fn replay(&self, id: &str, response: &Value) -> Result<()> {
         // Recent versions can truncate mid-turn. Request all items in chronological order.
@@ -227,6 +262,59 @@ impl AgentClient for Client {
                 title: title.chars().take(120).collect(),
             });
         }
+        // Non-blocking background check of MCP startup health so auth/network failures (e.g.
+        // 401 OAuth required or 502 proxy mismatch) are surfaced cleanly instead of silently
+        // leaving tools absent from the session.
+        let rpc_weak = Arc::downgrade(&self.rpc);
+        tokio::spawn(async move {
+            let Some(rpc) = rpc_weak.upgrade() else {
+                return;
+            };
+            let Ok(Ok(res)) = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                rpc.call("mcpServerStatus/list", json!({})),
+            )
+            .await
+            else {
+                return;
+            };
+            if rpc.was_shutdown_requested() {
+                return;
+            }
+            let Some(servers) = res.get("data").and_then(Value::as_array) else {
+                return;
+            };
+            for srv in servers {
+                let Some(name) = srv.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                if is_reserved_builtin_mcp_name(name) {
+                    continue;
+                }
+                let Some(err) = srv
+                    .get("toolsError")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let lower = err.to_ascii_lowercase();
+                let hint = if lower.contains("auth required") || lower.contains("401") {
+                    format!(
+                        "MCP「{name}」需要 OAuth 认证，当前未加载其工具。请前往「设置 → MCP 与 Skills」点击「OAuth 登录」完成授权。"
+                    )
+                } else if lower.contains("http 502") || lower.contains("http 503") {
+                    format!(
+                        "MCP「{name}」连接失败（代理返回 502/503，可能是内网域名未命中免代理规则）。请检查「设置 → 智能体代理」或「MCP 与 Skills」连通性检测。"
+                    )
+                } else {
+                    let sanitized = sanitize_mcp_notice_error(err);
+                    format!("MCP「{name}」启动失败，工具未加载：{sanitized}")
+                };
+                let _ = rpc.events.send(AgentEvent::Notice { message: hint });
+            }
+        });
         Ok(config)
     }
 

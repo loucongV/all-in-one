@@ -57,10 +57,13 @@ pub struct CachedReplyMeta {
     pub timeline_revision: std::cell::Cell<u64>,
     pub text_hash: u64,
     pub inline_images: Vec<String>,
-    /// True once non-streaming inline image path checks have all resolved (no in-flight probes).
+    pub inline_ppts: Vec<String>,
+    /// True once non-streaming inline image & PPT path checks have all resolved (no in-flight probes).
     pub inline_images_checked: bool,
     pub shell_blocks: Vec<String>,
+    pub shell_blocks_checked: bool,
     pub normalized_markdown: String,
+    pub has_mermaid_fence: bool,
     pub interactive_checked: bool,
     pub interactive_prompt: Option<crate::views::agent_stage::InteractiveChoicePrompt>,
     pub interactive_markdown: Option<String>,
@@ -172,6 +175,14 @@ pub enum ActiveModal {
         display_path: String,
         zoom_percent: u16,
     },
+    PptPreview {
+        host_path: PathBuf,
+        title: String,
+        display_path: String,
+    },
+    MermaidPreview {
+        source: String,
+    },
     CliPicker,
     SessionAction { sid: String, dialog: CommandDialog },
     RenameProject { project_id: String },
@@ -193,6 +204,11 @@ pub enum ActiveModal {
     },
     ContextRefPreview(Box<ContextRefPreviewKind>),
     ExtensionEditor,
+    ConfirmProjectMcpTrust {
+        project_id: String,
+        project_name: String,
+        server_names: Vec<String>,
+    },
 }
 
 /// Unified preview target for clickable `@` reference chips in the composer and timeline.

@@ -13,9 +13,9 @@ use aio_code::ide_lsp::{path_to_uri_string, uri_to_path};
 use aio_code::ide_tools::InstallEvent;
 use aio_code::{
     CodeKernel, GutterNavDirection, GutterNavMarker, OpenedDoc, SubprojectKey, UsageMatch,
-    find_implementations_indexed, find_super_declarations_indexed, identifier_at_pos,
-    is_declaration_at_pos, navigable_identifier_on_line, read_location_line_preview_cached,
-    scan_gutter_nav_markers,
+    find_implementations_indexed, find_in_file_value_declaration, find_super_declarations_indexed,
+    identifier_at_pos, is_declaration_at_pos, navigable_identifier_on_line,
+    read_location_line_preview_cached, scan_gutter_nav_markers,
 };
 use anyhow::Result;
 use gpui::{App, Context, Task, Window};
@@ -598,6 +598,42 @@ impl CodeWorkbenchView {
         );
     }
 
+    pub(super) fn trigger_code_navigation_from_diff(
+        &mut self,
+        target: super::git::diff_interact::DiffNavTarget,
+        mode: CodeNavMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let active_path = self.normalize_workspace_file_path(target.host_path);
+        let (opened, allow_transient_lsp_open) = if target.matches_working_tree {
+            if let Some(buf) = self.buffers.get(&active_path) {
+                let doc = if !buf.dirty {
+                    buf.lsp_doc.lock().expect("doc lock").clone()
+                } else {
+                    None
+                };
+                (doc, !buf.dirty)
+            } else {
+                (None, true)
+            }
+        } else {
+            (None, false)
+        };
+        self.trigger_code_navigation_with_source(
+            active_path,
+            (*target.doc_text).clone(),
+            target.language,
+            opened,
+            allow_transient_lsp_open,
+            target.line_0based,
+            target.utf16_col,
+            mode,
+            window,
+            cx,
+        );
+    }
+
     pub(super) fn trigger_code_navigation_at(
         &mut self,
         active_path: PathBuf,
@@ -613,6 +649,34 @@ impl CodeWorkbenchView {
         let text = buf.editor.read(cx).value().to_string();
         let lang = buf.language.clone();
         let opened = buf.lsp_doc.lock().expect("doc lock").clone();
+        self.trigger_code_navigation_with_source(
+            active_path,
+            text,
+            lang,
+            opened,
+            false,
+            line,
+            character,
+            mode,
+            window,
+            cx,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn trigger_code_navigation_with_source(
+        &mut self,
+        active_path: PathBuf,
+        text: String,
+        lang: LanguageId,
+        opened: Option<OpenedDoc>,
+        allow_transient_lsp_open: bool,
+        line: u32,
+        character: u32,
+        mode: CodeNavMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let index = self.workspace_index.read().expect("index lock").clone();
         let ws_root = self
             .active_workspace()
@@ -628,6 +692,38 @@ impl CodeWorkbenchView {
         let symbol_name = identifier_at_pos(&text, line, character).map(|(w, _)| w);
 
         cx.spawn_in(window, async move |this, cx| {
+            let mut opened = opened;
+            let mut transient_doc: Option<OpenedDoc> = None;
+            if opened.is_none() && allow_transient_lsp_open {
+                let code_lang = aio_code::CodeLanguage::from_language_id(&lang);
+                let sub = SubprojectKey {
+                    root: aio_code::detect_subproject_root(&ws_root, &active_path, code_lang),
+                    language: code_lang,
+                };
+                let kernel_open = Arc::clone(&kernel);
+                let ws_open = ws_root.clone();
+                let path_open = active_path.clone();
+                let text_open = text.clone();
+                if let Ok(Some(doc)) = runtime
+                    .spawn(async move {
+                        if kernel_open.lsp_pool().has_ready_server(&sub).await {
+                            Some(
+                                kernel_open
+                                    .lsp_pool()
+                                    .open_file(&ws_open, &path_open, &text_open)
+                                    .await,
+                            )
+                        } else {
+                            None
+                        }
+                    })
+                    .await
+                {
+                    opened = Some(doc.clone());
+                    transient_doc = Some(doc);
+                }
+            }
+
             let lsp_pos = Pos::new(line, character);
             let scope_root = opened
                 .as_ref()
@@ -704,6 +800,21 @@ impl CodeWorkbenchView {
                             {
                                 locations = locs;
                             }
+                        }
+
+                        // Instant in-file lexical resolution for local variables, parameters, and
+                        // class fields before querying cross-workspace `ProjectIndex` (so locals
+                        // like `builder` or `reqContext` never jump to an unrelated file).
+                        if locations.is_empty()
+                            && let Some(local_decl) = find_in_file_value_declaration(
+                                &nav_ctx.active_path,
+                                &nav_ctx.language,
+                                &nav_ctx.text,
+                                line,
+                                character,
+                            )
+                        {
+                            locations.push(local_decl);
                         }
 
                         // Instant in-memory ProjectIndex lookup (with live disk verification on
@@ -788,6 +899,15 @@ impl CodeWorkbenchView {
                         results = enrich_locations_with_previews(locations, &runtime).await;
                     }
                 }
+            }
+
+            if let Some(doc) = transient_doc {
+                let kernel_close = Arc::clone(&kernel);
+                let _ = runtime
+                    .spawn(async move {
+                        kernel_close.lsp_pool().did_close(&doc).await;
+                    })
+                    .await;
             }
 
             let missing_tool = if results.is_empty() {

@@ -243,6 +243,8 @@ pub struct AioApp {
     pub modal_error: Option<ModalError>,
     pub wsl_distros: Vec<String>,
     pub new_session_workdir: NewSessionWorkdir,
+    /// Cached async `project_repo_kind` for the currently open New Session modal (avoids sync `read_dir` per frame).
+    pub new_session_repo_kind: Option<(String, aio_platform::worktree::RepoKind)>,
     pub worktree_fetch_remote: bool,
     pub worktree_base_refs: Vec<String>,
     pub worktree_base_refs_loading: bool,
@@ -307,6 +309,10 @@ pub struct AioApp {
     pub resizing: Option<ResizeTarget>,
     pub inspector_tab: InspectorTab,
     pub preview: Option<PreviewContent>,
+    pub ppt_preview_viewer: Option<Entity<crate::views::ppt_viewer::PptViewerView>>,
+    pub mermaid_preview_viewer: Option<Entity<crate::views::mermaid::MermaidModalView>>,
+    #[cfg(target_os = "windows")]
+    win_external_drag_in_flight: std::rc::Rc<std::cell::Cell<bool>>,
     pub preview_raw: bool,
     pub preview_soft_wrap: bool,
     pub preview_editor: Entity<EditorState>,
@@ -777,7 +783,8 @@ impl AioApp {
                                 String,
                                 Option<String>,
                                 Option<String>,
-                            )>| {
+                            )>,
+                            mcp_trust_requests: &mut Vec<(String, String, Vec<String>)>| {
                 match ev {
                     WorkbenchEvent::ProjectsChanged => {
                         *projects_changed = true;
@@ -821,6 +828,13 @@ impl AioApp {
                     WorkbenchEvent::RemoteStatusChanged => {
                         *remote_status_changed = true;
                     }
+                    WorkbenchEvent::ProjectMcpTrustRequired {
+                        project_id,
+                        project_name,
+                        server_names,
+                    } => {
+                        mcp_trust_requests.push((project_id, project_name, server_names));
+                    }
                 }
             };
 
@@ -846,6 +860,7 @@ impl AioApp {
                 let mut auto_switched: Vec<(String, AgentKind, usize, bool)> = Vec::new();
                 let mut wiki_raw_captured: Vec<(String, Option<String>, Option<String>)> =
                     Vec::new();
+                let mut mcp_trust_requests: Vec<(String, String, Vec<String>)> = Vec::new();
                 let mut closed = false;
 
                 // Block with zero CPU wakeups when idle until at least one workbench event arrives.
@@ -862,6 +877,7 @@ impl AioApp {
                         &mut updated_sessions,
                         &mut auto_switched,
                         &mut wiki_raw_captured,
+                        &mut mcp_trust_requests,
                     ),
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         sessions_changed = true;
@@ -884,6 +900,7 @@ impl AioApp {
                             &mut updated_sessions,
                             &mut auto_switched,
                             &mut wiki_raw_captured,
+                            &mut mcp_trust_requests,
                         ),
                         Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
                             sessions_changed = true;
@@ -915,6 +932,18 @@ impl AioApp {
                     }
                     for (rel_path, src_pid, src_sid) in wiki_raw_captured {
                         app.dispatch_wiki_auto_cluster_from_raw(rel_path, src_pid, src_sid, cx);
+                    }
+                    if app.active_modal.is_none()
+                        && let Some((project_id, project_name, server_names)) =
+                            mcp_trust_requests.into_iter().last()
+                        && !app.service.is_project_mcp_trusted(&project_id)
+                    {
+                        app.active_modal = Some(ActiveModal::ConfirmProjectMcpTrust {
+                            project_id,
+                            project_name,
+                            server_names,
+                        });
+                        cx.notify();
                     }
                     let had_auto_switch = !auto_switched.is_empty();
                     for (sid, to, inherited, fallback) in auto_switched {
@@ -1188,6 +1217,7 @@ impl AioApp {
             modal_error: None,
             wsl_distros: Vec::new(),
             new_session_workdir: NewSessionWorkdir::ProjectRoot,
+            new_session_repo_kind: None,
             worktree_fetch_remote: false,
             worktree_base_refs: Vec::new(),
             worktree_base_refs_loading: false,
@@ -1237,6 +1267,10 @@ impl AioApp {
             resizing: None,
             inspector_tab: InspectorTab::Changes,
             preview: None,
+            ppt_preview_viewer: None,
+            mermaid_preview_viewer: None,
+            #[cfg(target_os = "windows")]
+            win_external_drag_in_flight: std::rc::Rc::new(std::cell::Cell::new(false)),
             preview_raw: false,
             preview_soft_wrap: true,
             preview_editor,
@@ -1249,6 +1283,19 @@ impl AioApp {
             toast_message: None,
             copied_key: None,
         };
+
+        let weak_for_mermaid = cx.entity().downgrade();
+        crate::views::mermaid::register_mermaid_lightbox_host(
+            move |kind, source, initial_zoom, svg_light_canvas, cx| {
+                let weak = weak_for_mermaid.clone();
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |app, cx| {
+                        app.open_mermaid_preview(kind, source, initial_zoom, svg_light_canvas, cx);
+                    });
+                });
+            },
+            cx,
+        );
 
         app.refresh_current_agent(false);
         if let Some(sid) = app.selected_session_id.clone() {
@@ -1493,10 +1540,16 @@ impl AioApp {
     }
 
     pub fn close_modal(&mut self, cx: &mut Context<Self>) {
+        let closing_mermaid = matches!(self.active_modal, Some(ActiveModal::MermaidPreview { .. }));
         self.editor.close_picker();
         self.extensions.close_editor();
         self.active_modal = None;
+        self.ppt_preview_viewer = None;
+        self.mermaid_preview_viewer = None;
         self.modal_error = None;
+        if closing_mermaid {
+            crate::views::mermaid::close_mermaid_modal(cx);
+        }
         cx.notify();
     }
 
@@ -1643,6 +1696,183 @@ impl AioApp {
         cx.notify();
     }
 
+    #[cfg(target_os = "windows")]
+    fn maybe_promote_windows_file_drag(
+        &mut self,
+        event: &gpui::DragMoveEvent<crate::views::code::DraggedCodePath>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.event.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        if self.win_external_drag_in_flight.get() {
+            return;
+        }
+
+        let dragged = event.drag(cx);
+        let pos = event.event.position;
+        let viewport = gpui::Bounds::new(gpui::Point::default(), window.viewport_size());
+        let left_viewport = !viewport.contains(&pos);
+        let &(ox, oy) = dragged
+            .drag_origin
+            .get_or_init(|| (f32::from(pos.x), f32::from(pos.y)));
+        let dx = f32::from(pos.x) - ox;
+        let dy = f32::from(pos.y) - oy;
+        // Promote once the pointer leaves the window OR drags >= 16px inside the window so
+        // dragging onto Always-on-Top WeChat/DingTalk, Alt+Tab, taskbar, or side-by-side windows
+        // all work seamlessly while ignoring accidental sloppy clicks.
+        let moved_far = dx * dx + dy * dy >= 16.0 * 16.0;
+        if !left_viewport && !moved_far {
+            return;
+        }
+
+        let path = dragged.path.clone();
+        let is_dir = dragged.is_dir;
+
+        // Immediately clear GPUI's in-window drag pill before launching the Windows OLE drag loop.
+        self.win_external_drag_in_flight.set(true);
+        cx.stop_active_drag(window);
+
+        let in_flight = self.win_external_drag_in_flight.clone();
+        let runtime = self.service.runtime().clone();
+        cx.spawn(async move |this, cx| {
+            struct DragGuard(std::rc::Rc<std::cell::Cell<bool>>);
+            impl Drop for DragGuard {
+                fn drop(&mut self) {
+                    self.0.set(false);
+                }
+            }
+            let _guard = DragGuard(in_flight);
+
+            // Stage WSL files onto local Windows temp off the UI thread so 9P I/O never stalls UI.
+            let prepared = runtime
+                .spawn_blocking(move || {
+                    aio_platform::file_share::prepare_windows_shareable_path(&path, is_dir)
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("准备拖拽文件失败: {e}")));
+
+            let prepared_path = match prepared {
+                Ok(p) => p,
+                Err(err) => {
+                    tracing::warn!(%err, "failed to prepare file for Windows OLE drag");
+                    let _ = this.update(cx, |app, cx| {
+                        app.show_toast(format!("文件拖出失败：{err}"), cx);
+                    });
+                    return;
+                }
+            };
+
+            // Runs on the Win32 STA UI thread OUTSIDE any GPUI `App` / `Window` mutable borrow,
+            // so Shell `SHDoDragDrop`'s nested Win32 message loop never triggers re-entrant borrows.
+            if let Err(err) =
+                aio_platform::file_share::start_windows_ole_file_drag_prepared(&prepared_path)
+            {
+                tracing::warn!(%err, path = %prepared_path.display(), "Windows OLE SHDoDragDrop failed");
+                let _ = this.update(cx, |app, cx| {
+                    app.show_toast(format!("文件拖出失败：{err}"), cx);
+                });
+            } else {
+                let _ = this.update(cx, |_, cx| cx.notify());
+            }
+        })
+        .detach();
+    }
+
+    pub fn open_ppt_preview_for(
+        &mut self,
+        slot: crate::views::agent_stage::TimelineSlot,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let host_path = self.resolve_attachment_host_path_for(slot, &path);
+        if self.domain == DomainTab::Code && self.code_agent_split_open {
+            self.code.update(cx, |view, cx| {
+                view.open_file(host_path, crate::views::code::EditorPane::Primary, None, true, window, cx);
+            });
+            return;
+        }
+        self.open_ppt_preview_host(host_path, path, cx);
+    }
+
+    pub fn open_ppt_preview_host(
+        &mut self,
+        host_path: PathBuf,
+        display_path: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_machine_load_popover(cx);
+        let title = host_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| "PPT 预览".to_owned());
+        let runtime = self.service.runtime().clone();
+        let weak_app = cx.entity().downgrade();
+        let on_close: crate::views::ppt_viewer::PptCloseCallback =
+            Arc::new(move |_window, cx| {
+                if let Some(app) = weak_app.upgrade() {
+                    app.update(cx, |this, cx| this.close_modal(cx));
+                }
+            });
+        let viewer_path = host_path.clone();
+        let viewer_title = title.clone();
+        let viewer_display = display_path.clone();
+        let viewer = cx.new(|cx| {
+            crate::views::ppt_viewer::PptViewerView::new(
+                viewer_path,
+                viewer_title,
+                viewer_display,
+                runtime,
+                true,
+                Some(on_close),
+                cx,
+            )
+        });
+        self.ppt_preview_viewer = Some(viewer);
+        self.active_modal = Some(ActiveModal::PptPreview {
+            host_path,
+            title,
+            display_path,
+        });
+        cx.notify();
+    }
+
+    pub fn open_mermaid_preview(
+        &mut self,
+        kind: crate::views::mermaid::VectorDiagramSourceKind,
+        source: String,
+        initial_zoom: Option<f32>,
+        svg_light_canvas: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_machine_load_popover(cx);
+        self.modal_error = None;
+        self.ppt_preview_viewer = None;
+        crate::views::mermaid::prepare_mermaid_modal(
+            kind,
+            &source,
+            initial_zoom,
+            svg_light_canvas,
+            cx,
+        );
+        let weak = cx.entity().downgrade();
+        let viewer_source = source.clone();
+        let viewer = cx.new(|_| {
+            crate::views::mermaid::MermaidModalView::new(kind, viewer_source, move |cx| {
+                let weak = weak.clone();
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |app, cx| app.close_modal(cx));
+                });
+            })
+        });
+        self.mermaid_preview_viewer = Some(viewer);
+        self.active_modal = Some(ActiveModal::MermaidPreview { source });
+        cx.notify();
+    }
+
     pub fn adjust_image_preview_zoom(&mut self, delta: i16, reset: bool, cx: &mut Context<Self>) {
         if let Some(ActiveModal::ImagePreview { zoom_percent, .. }) = self.active_modal.as_mut() {
             if reset {
@@ -1771,16 +2001,45 @@ impl AioApp {
         cx.notify();
     }
 
-    pub fn toggle_pin_project(&mut self, project_id: String, cx: &mut Context<Self>) {
-        let next = self
-            .service
-            .get_project(&project_id)
-            .map(|p| !p.pinned)
-            .unwrap_or(true);
-        if let Err(err) = self.service.set_project_pinned(&project_id, next) {
-            self.banner_message = Some(format!("项目置顶操作失败: {err}"));
+    pub fn move_project_to_top(&mut self, project_id: String, cx: &mut Context<Self>) {
+        match self.service.move_project_to_top(&project_id) {
+            Ok(true) => cx.notify(),
+            Ok(false) => {}
+            Err(err) => {
+                self.banner_message = Some(format!("项目排序保存失败: {err}"));
+                cx.notify();
+            }
         }
-        cx.notify();
+    }
+
+    pub fn reorder_project(
+        &mut self,
+        from_project_id: String,
+        target_project_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        match self
+            .service
+            .reorder_project(&from_project_id, &target_project_id)
+        {
+            Ok(true) => cx.notify(),
+            Ok(false) => {}
+            Err(err) => {
+                self.banner_message = Some(format!("项目排序保存失败: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn move_project(&mut self, project_id: String, move_up: bool, cx: &mut Context<Self>) {
+        match self.service.move_project(&project_id, move_up) {
+            Ok(true) => cx.notify(),
+            Ok(false) => {}
+            Err(err) => {
+                self.banner_message = Some(format!("项目排序保存失败: {err}"));
+                cx.notify();
+            }
+        }
     }
 
     pub fn toggle_pin_session(&mut self, session_id: String, cx: &mut Context<Self>) {
@@ -2040,7 +2299,25 @@ impl AioApp {
                 .refresh_agent(kind, Some(project_id.clone()), false);
         }
         let pid_refs = project_id.clone();
+        let pid_kind = project_id.clone();
+        self.new_session_repo_kind = None;
         self.active_modal = Some(ActiveModal::NewSession { project_id });
+        let svc_kind = Arc::clone(&self.service);
+        cx.spawn(async move |this, cx| {
+            let rt = svc_kind.runtime().clone();
+            let pid_bg = pid_kind.clone();
+            let kind = rt
+                .spawn_blocking(move || svc_kind.project_repo_kind(&pid_bg))
+                .await
+                .unwrap_or(aio_platform::worktree::RepoKind::Plain);
+            let _ = this.update(cx, |app, cx| {
+                if matches!(&app.active_modal, Some(ActiveModal::NewSession { project_id: cur }) if cur == &pid_kind) {
+                    app.new_session_repo_kind = Some((pid_kind, kind));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         self.session_title_input.update(cx, |st, cx| {
             st.set_value("", window, cx);
         });
@@ -2424,10 +2701,7 @@ impl AioApp {
                         app.active_modal = None;
                         app.modal_error = None;
                         if !app.is_agent_split_open_in_current_domain() {
-                            if app.domain == DomainTab::Ssh {
-                                app.hosts.update(cx, |v, _| v.on_leave_domain());
-                            }
-                            app.domain = DomainTab::Agent;
+                            app.transition_domain_to(DomainTab::Agent, cx);
                         }
                         app.selected_project_id = Some(project_id);
                         app.close_terminal_dock(cx);
@@ -2618,6 +2892,10 @@ impl AioApp {
         let applied = self.effective_ui_font_size();
         crate::theme::apply_ui_font_size(applied, cx);
         self.last_applied_rem_size = None;
+        self.code.update(cx, |view, cx| {
+            view.sync_diff_wrap_list_counts(true, cx);
+            cx.notify();
+        });
         self.save_ui_prefs();
         let pct = ((f32::from(applied) / f32::from(crate::theme::UI_FONT_SIZE_DEFAULT)) * 100.0)
             .round() as u32;
@@ -2875,7 +3153,7 @@ impl Render for AioApp {
         // outside `TextSelectionLayer`. Adding a second `window_border()` inside `AioApp`
         // swallows bubble-phase `MouseMoveEvent`s before `TextSelectionLayer` receives them,
         // breaking drag-selection across all `TextView`s.
-        div()
+        let root = div()
             .relative()
             .size_full()
             .overflow_hidden()
@@ -2886,7 +3164,14 @@ impl Render for AioApp {
             .bg(crate::theme::shell_background())
             .text_color(c(TEXT_PRIMARY))
             .flex()
-            .flex_col()
+            .flex_col();
+        #[cfg(target_os = "windows")]
+        let root = root.on_drag_move(cx.listener(
+            |this, event: &gpui::DragMoveEvent<crate::views::code::DraggedCodePath>, window, cx| {
+                this.maybe_promote_windows_file_drag(event, window, cx);
+            },
+        ));
+        root
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 let Some(target) = this.resizing else {
                     return;

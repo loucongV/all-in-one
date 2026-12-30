@@ -6,10 +6,12 @@ use aio_platform::ssh::Host;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
-use super::McpTokenScope;
+use super::broker::{broker_tool_definitions, execute_broker_tool, is_broker_tool};
 use super::policy::{
-    is_production_label, is_vault_entry_prod, resolve_non_prod_secret, shared_db_kernel,
+    is_host_prod, is_redis_source_prod, is_sql_source_prod, is_vault_entry_prod, optional_str_arg,
+    required_str,
 };
+use super::{McpTokenRegistry, McpTokenScope, McpToolGroup};
 use crate::models::SessionStatus;
 use crate::remote::orchestrator::{InspectDetailLevel, extract_session_content_for_bot};
 use crate::service::{SwitchAgentOutcome, WorkbenchService};
@@ -117,15 +119,20 @@ fn wiki_capture_tool_definition() -> Value {
     })
 }
 
-pub(crate) fn tool_definitions(scope: &McpTokenScope) -> Value {
-    if matches!(scope, McpTokenScope::SessionTodo { .. }) {
-        let mut tools = todo_tool_definitions();
-        tools.push(wiki_capture_tool_definition());
-        return Value::Array(tools);
+pub(crate) fn tool_definitions(scope: &McpTokenScope, todo_mcp_enabled: bool) -> Value {
+    let mut tools = Vec::new();
+    if scope.allows(McpToolGroup::BotOrchestration, todo_mcp_enabled) {
+        tools.extend(bot_tool_definitions());
     }
-    let mut tools = bot_tool_definitions();
-    tools.extend(todo_tool_definitions());
-    tools.push(wiki_capture_tool_definition());
+    if scope.allows(McpToolGroup::Todo, todo_mcp_enabled) {
+        tools.extend(todo_tool_definitions());
+    }
+    if scope.allows(McpToolGroup::WikiCapture, todo_mcp_enabled) {
+        tools.push(wiki_capture_tool_definition());
+    }
+    if scope.allows(McpToolGroup::CredentialBroker, todo_mcp_enabled) {
+        tools.extend(broker_tool_definitions());
+    }
     Value::Array(tools)
 }
 
@@ -171,7 +178,7 @@ fn bot_tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "project_id": { "type": "string", "description": "目标项目完整 ID" },
-                    "agent": { "type": "string", "enum": ["agy", "codex"], "description": "可选，指定使用的 CLI" },
+                    "agent": { "type": "string", "enum": ["agy", "codex", "claude", "kimi"], "description": "可选，指定使用的 CLI" },
                     "title": { "type": "string", "description": "可选，会话标题" },
                     "prompt": { "type": "string", "description": "可选，创建后立即派发的首条任务" }
                 },
@@ -219,7 +226,7 @@ fn bot_tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "session_id": { "type": "string", "description": "目标会话 ID" },
-                    "agent": { "type": "string", "enum": ["agy", "codex"] }
+                    "agent": { "type": "string", "enum": ["agy", "codex", "claude", "kimi"] }
                 },
                 "required": ["session_id", "agent"]
             }
@@ -282,24 +289,12 @@ fn bot_tool_definitions() -> Vec<Value> {
         },
         {
             "name": "aio_list_hosts_and_databases",
-            "description": "列出已配置的 SSH 主机与数据库（SQL/Redis）连接元数据（名称、分组/标签、地址、端口、用户名、库名，不含明文密码）。",
+            "description": "列出已配置的 SSH 主机与数据库（SQL/Redis）连接元数据（名称、分组/标签、地址、端口、用户名、库名，不含明文密码）。需要远端执行或查库时请配合 aio_ssh_exec / aio_db_query / aio_exec_with_secrets。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "可选，按名称/地址/标签过滤" }
                 }
-            }
-        },
-        {
-            "name": "aio_get_secret",
-            "description": "按需读取单个非生产环境的加密凭据、SSH 主机密码或数据库密码。生产环境（prod/生产/线上）会被安全策略硬拦截；严禁将返回的明文回发微信或写入磁盘文件。",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "kind": { "type": "string", "enum": ["vault", "host", "database"] },
-                    "id": { "type": "string", "description": "条目 ID（可先通过 aio_vault_search 或 aio_list_hosts_and_databases 获取）" }
-                },
-                "required": ["kind", "id"]
             }
         }
     ]) else {
@@ -310,11 +305,16 @@ fn bot_tool_definitions() -> Vec<Value> {
 
 pub(super) async fn execute_mcp_tool(
     service: &Arc<WorkbenchService>,
+    registry: &Arc<McpTokenRegistry>,
     scope: &McpTokenScope,
     tool_name: &str,
     args: &Value,
 ) -> Result<String> {
+    let todo_enabled = service.agent_settings().todo_mcp_enabled;
     if matches!(tool_name, "aio_todo_add" | "aio_todo_list" | "aio_todo_update") {
+        if !scope.allows(McpToolGroup::Todo, todo_enabled) {
+            bail!("当前已在设置中关闭需求池 MCP 工具（aio_todo_*）");
+        }
         let svc = Arc::clone(service);
         let scope = scope.clone();
         let name = tool_name.to_owned();
@@ -334,8 +334,11 @@ pub(super) async fn execute_mcp_tool(
             .await
             .context("执行知识库保存 MCP 工具任务失败")?;
     }
-    if matches!(scope, McpTokenScope::SessionTodo { .. }) {
-        bail!("当前会话 MCP 仅开放需求池（aio_todo_*）与知识归档（aio_wiki_save_raw）工具，无权调用：{tool_name}");
+    if is_broker_tool(tool_name) {
+        return execute_broker_tool(service, registry, scope, tool_name, args).await;
+    }
+    if !scope.allows(McpToolGroup::BotOrchestration, todo_enabled) {
+        bail!("当前会话 MCP 仅开放需求池、知识归档与凭据托管工具，无权调用：{tool_name}");
     }
     if let Some(res) = try_execute_workspace_tool(service, tool_name, args).await {
         return res;
@@ -347,7 +350,6 @@ pub(super) async fn execute_mcp_tool(
             | "aio_wiki_read"
             | "aio_vault_search"
             | "aio_list_hosts_and_databases"
-            | "aio_get_secret"
     ) {
         let svc = Arc::clone(service);
         let name = tool_name.to_owned();
@@ -385,7 +387,7 @@ fn try_execute_todo_tool(
             let related_files = string_array_arg(args, "related_files");
             let is_global = args["global"].as_bool().unwrap_or(false);
             let (project_id, source_session_id) = match scope {
-                McpTokenScope::SessionTodo {
+                McpTokenScope::Session {
                     session_id,
                     project_id,
                 } => (
@@ -431,13 +433,13 @@ fn try_execute_todo_tool(
         })(),
         "aio_todo_list" => (|| {
             let default_scope = match scope {
-                McpTokenScope::SessionTodo { .. } => "current_project",
+                McpTokenScope::Session { .. } => "current_project",
                 McpTokenScope::BotOrchestrator => "all",
             };
             let scope_arg = optional_str_arg(args, "scope")?.unwrap_or(default_scope);
             let project_filter = match scope_arg {
                 "current_project" => match scope {
-                    McpTokenScope::SessionTodo { project_id, .. }
+                    McpTokenScope::Session { project_id, .. }
                         if !crate::remote::is_internal_project_id(project_id) =>
                     {
                         Some(project_id.as_str())
@@ -868,7 +870,7 @@ fn execute_wiki_save_raw(
         .send(crate::models::WorkbenchEvent::VaultChanged);
     if auto_cluster {
         let (source_project_id, source_session_id) = match scope {
-            McpTokenScope::SessionTodo {
+            McpTokenScope::Session {
                 session_id,
                 project_id,
             } => (Some(project_id.clone()), Some(session_id.clone())),
@@ -897,11 +899,6 @@ fn try_execute_infra_tool(
     let res = match tool_name {
         "aio_vault_search" => execute_vault_search(service, args),
         "aio_list_hosts_and_databases" => Ok(execute_list_hosts_and_databases(service, args)),
-        "aio_get_secret" => (|| {
-            let kind = required_str(args, "kind")?;
-            let id = required_str(args, "id")?;
-            resolve_non_prod_secret(service, kind, id)
-        })(),
         _ => return None,
     };
     Some(res)
@@ -962,7 +959,7 @@ fn execute_vault_search(service: &Arc<WorkbenchService>, args: &Value) -> Result
                 format!(" target={}", e.target)
             };
             let prod_note = if is_vault_entry_prod(e) {
-                " [PROD·禁MCP取密]"
+                " [PROD/未标注·需@授权]"
             } else {
                 ""
             };
@@ -1015,10 +1012,8 @@ fn execute_list_hosts_and_databases(service: &Arc<WorkbenchService>, args: &Valu
             matched_hosts.len()
         )];
         for h in matched_hosts.iter().take(40) {
-            let prod = if is_production_label(&h.name, &h.group, &h.tags)
-                || is_production_label(&h.address, "", &[])
-            {
-                " [PROD·禁MCP取密]"
+            let prod = if is_host_prod(h) {
+                " [PROD·需@授权]"
             } else {
                 ""
             };
@@ -1039,7 +1034,7 @@ fn execute_list_hosts_and_databases(service: &Arc<WorkbenchService>, args: &Valu
 
     // SQL & Redis Databases (masked metadata only)
     let db_store = SqlWorkbenchStoreState::load(service.database());
-    let kernel = shared_db_kernel();
+    let kernel = service.db_kernel();
     let sql_sources = kernel.manager().sources().unwrap_or_default();
     let mut db_lines = Vec::new();
     for s in &sql_sources {
@@ -1059,8 +1054,8 @@ fn execute_list_hosts_and_databases(service: &Arc<WorkbenchService>, args: &Valu
         let engine = DbPreset::from_source(s)
             .map(DbPreset::label)
             .unwrap_or_else(|| s.driver.display_name());
-        let prod = if is_production_label(&s.name, &s.host, &tags) {
-            " [PROD·禁MCP取密]"
+        let prod = if is_sql_source_prod(s, &tags) {
+            " [PROD·需@授权]"
         } else {
             ""
         };
@@ -1095,8 +1090,8 @@ fn execute_list_hosts_and_databases(service: &Arc<WorkbenchService>, args: &Valu
         } else {
             "Redis"
         };
-        let prod = if is_production_label(&r.name, &r.host, &r.tags) {
-            " [PROD·禁MCP取密]"
+        let prod = if is_redis_source_prod(r) {
+            " [PROD·需@授权]"
         } else {
             ""
         };
@@ -1125,23 +1120,5 @@ fn execute_list_hosts_and_databases(service: &Arc<WorkbenchService>, args: &Valu
         "暂无匹配的 SSH 主机或数据库连接。".to_owned()
     } else {
         sections.join("\n\n")
-    }
-}
-
-fn required_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .with_context(|| format!("缺少必填参数：{key}"))
-}
-
-/// Parses an optional string parameter strictly: returns `Ok(None)` when absent or `null`,
-/// `Ok(Some(trimmed))` for strings, and `Err` for non-string JSON types (e.g. numbers/booleans).
-fn optional_str_arg<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>> {
-    match args.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => Ok(Some(s.trim())),
-        Some(_) => bail!("参数类型无效：{key} 必须为字符串"),
     }
 }

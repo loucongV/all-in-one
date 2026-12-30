@@ -14,6 +14,7 @@ pub mod markdown_editor;
 pub mod mermaid;
 pub mod modals;
 pub mod onboarding;
+pub mod ppt_viewer;
 pub mod remote_settings;
 pub mod settings;
 pub mod shortcuts;

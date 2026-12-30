@@ -1,6 +1,7 @@
 //! Profiles are safe to persist. A secret only crosses the OS keyring / askpass boundary.
 mod config;
 mod credentials;
+pub mod exec;
 pub mod metrics;
 mod once;
 pub mod sftp;
@@ -8,6 +9,7 @@ pub mod sftp;
 mod wsl_credentials;
 pub use config::{Import, discover};
 pub use credentials::{ASKPASS_ID, answer_askpass, forget, read_secret, remember};
+pub use exec::{RemoteExecOutput, SshConnectionErrorKind, classify_ssh_stderr};
 pub use once::OneTimeCredential;
 
 use crate::ExecutionEnv;
@@ -181,7 +183,7 @@ impl Host {
         ]);
         // Static, local marker after authentication. Never alter a remote login shell or startup files.
         args.push(if cfg!(windows) && !self.env.is_wsl() {
-            r#"-oLocalCommand=powershell.exe -NoProfile -NonInteractive -Command "[Console]::Write([string][char]27+']777;AIO-SSH'+[char]7)""#.into()
+            r#"-oLocalCommand=powershell.exe -NoProfile -NonInteractive -InputFormat None -Command "[Console]::Write([string][char]27+']777;AIO-SSH'+[char]7)""#.into()
         } else {
             r"-oLocalCommand=printf '\033]777;AIO-SSH\007'".into()
         });

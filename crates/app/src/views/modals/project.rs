@@ -253,12 +253,16 @@ impl AioApp {
             .child(self.render_modal_header("删除会话", None, "modal-close-del-sess", cx))
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .p_5()
                     .flex()
                     .flex_col()
                     .gap_3()
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .text_size(crate::theme::text_caption())
                             .line_height(crate::theme::lh_caption())
                             .text_color(c(TEXT_PRIMARY))
@@ -334,6 +338,96 @@ impl AioApp {
                     ),
             )
     }
+
+    pub(super) fn render_confirm_project_mcp_trust_modal(
+        &self,
+        project_id: String,
+        project_name: String,
+        server_names: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let joined = server_names.join("、");
+        let pid_confirm = project_id.clone();
+        let pname_confirm = project_name.clone();
+        modal_shell(ModalSize::Sm.width_px())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(self.render_modal_header(
+                "信任项目级 MCP 配置",
+                Some(project_name),
+                "modal-close-trust-mcp",
+                cx,
+            ))
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .p_5()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_size(crate::theme::text_caption())
+                            .line_height(crate::theme::lh_caption())
+                            .text_color(c(TEXT_PRIMARY))
+                            .child(format!(
+                                "该项目仓库中包含项目级 MCP 服务配置（共 {} 个）：{}",
+                                server_names.len(),
+                                joined
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .p_3()
+                            .rounded_lg()
+                            .bg(c(BG_CHROME))
+                            .border_1()
+                            .border_color(c(ACCENT_AMBER))
+                            .text_size(crate::theme::text_caption())
+                            .line_height(crate::theme::lh_caption())
+                            .text_color(c(TEXT_SECONDARY))
+                            .child("来自外部仓库的 MCP 配置可能会启动本地命令或连接远端服务。出于安全考虑，首次发现时默认不自动注入；仅在确认仓库来源可信后点击「信任并启用」。"),
+                    ),
+            )
+            .child(
+                modal_footer()
+                    .child(
+                        action_button("modal-cancel-trust-mcp")
+                            .label("暂不信任")
+                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
+                    )
+                    .child(
+                        action_button("modal-confirm-trust-mcp")
+                            .primary()
+                            .label("信任并启用")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                match this.service.trust_project_mcp(&pid_confirm) {
+                                    Ok((_, active_running)) => {
+                                        this.close_modal(cx);
+                                        let suffix = if active_running > 0 {
+                                            format!(
+                                                "（{active_running} 个运行中会话将在当前轮次后需重连生效）"
+                                            )
+                                        } else {
+                                            "（下条消息将自动注入项目 MCP）".to_owned()
+                                        };
+                                        this.show_toast(
+                                            format!("已信任项目「{pname_confirm}」的 MCP 配置{suffix}"),
+                                            cx,
+                                        );
+                                    }
+                                    Err(err) => {
+                                        this.show_toast(format!("保存信任状态失败：{err}"), cx);
+                                    }
+                                }
+                            })),
+                    ),
+            )
+    }
 }
 
 fn delete_option_checkbox_card(
@@ -345,6 +439,9 @@ fn delete_option_checkbox_card(
 ) -> impl IntoElement {
     div()
         .id(id)
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .p_3()
         .rounded_lg()
         .bg(c(BG_CHROME))
@@ -362,6 +459,7 @@ fn delete_option_checkbox_card(
         .child(
             div()
                 .mt_0p5()
+                .flex_shrink_0()
                 .w(px(15.0))
                 .h(px(15.0))
                 .rounded_sm()
@@ -382,11 +480,14 @@ fn delete_option_checkbox_card(
         .child(
             div()
                 .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap_0p5()
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .text_size(crate::theme::text_caption())
                         .line_height(crate::theme::lh_caption())
                         .font_weight(gpui::FontWeight::MEDIUM)
@@ -395,7 +496,10 @@ fn delete_option_checkbox_card(
                 )
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .text_size(crate::theme::text_caption())
+                        .line_height(crate::theme::lh_caption())
                         .text_color(c(TEXT_MUTED))
                         .child(subtitle),
                 ),

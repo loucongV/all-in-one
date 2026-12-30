@@ -246,53 +246,142 @@ pub fn tokenize_redis_command(line: &str) -> Vec<String> {
     args
 }
 
-/// Checks whether a raw Redis command mutates data (for read-only / prod safety guards).
-pub fn is_mutating_redis_command(cmd_upper: &str) -> bool {
-    !matches!(
-        cmd_upper,
-        "PING"
-            | "ECHO"
-            | "INFO"
-            | "DBSIZE"
-            | "TIME"
-            | "GET"
-            | "MGET"
-            | "STRLEN"
-            | "EXISTS"
-            | "TYPE"
-            | "TTL"
-            | "PTTL"
-            | "SCAN"
-            | "HGET"
-            | "HGETALL"
-            | "HKEYS"
-            | "HVALS"
-            | "HLEN"
-            | "HEXISTS"
-            | "HSCAN"
-            | "LRANGE"
-            | "LLEN"
-            | "LINDEX"
-            | "SMEMBERS"
-            | "SCARD"
-            | "SISMEMBER"
-            | "SSCAN"
-            | "ZRANGE"
-            | "ZREVRANGE"
-            | "ZCARD"
-            | "ZSCORE"
-            | "ZRANK"
-            | "ZSCAN"
-            | "XLEN"
-            | "XRANGE"
-            | "XREVRANGE"
-            | "CLUSTER"
-            | "CONFIG"
-            | "CLIENT"
-            | "SLOWLOG"
-            | "MEMORY"
-            | "SELECT"
-    )
+/// Checks whether a tokenized Redis command mutates data or exposes sensitive server config
+/// (subcommand-aware read-only safety guard).
+pub fn is_mutating_redis_command(args: &[String]) -> bool {
+    let Some(cmd) = args.first() else {
+        return true;
+    };
+    let cmd_upper = cmd.to_ascii_uppercase();
+    let sub_upper = args.get(1).map(|s| s.to_ascii_uppercase());
+    match cmd_upper.as_str() {
+        "PING" | "ECHO" | "INFO" | "DBSIZE" | "TIME" | "GET" | "MGET" | "STRLEN" | "EXISTS"
+        | "TYPE" | "TTL" | "PTTL" | "SCAN" | "HGET" | "HGETALL" | "HKEYS" | "HVALS" | "HLEN"
+        | "HEXISTS" | "HSCAN" | "LRANGE" | "LLEN" | "LINDEX" | "SMEMBERS" | "SCARD"
+        | "SISMEMBER" | "SSCAN" | "ZRANGE" | "ZREVRANGE" | "ZCARD" | "ZSCORE" | "ZRANK"
+        | "ZSCAN" | "XLEN" | "XRANGE" | "XREVRANGE" | "SELECT" => false,
+        "CLUSTER" => !matches!(
+            sub_upper.as_deref(),
+            Some("INFO" | "NODES" | "SLOTS" | "SHARDS" | "KEYSLOT" | "COUNTKEYSINSLOT")
+        ),
+        "CLIENT" => !matches!(sub_upper.as_deref(), Some("LIST" | "ID" | "INFO")),
+        "SLOWLOG" => !matches!(sub_upper.as_deref(), Some("GET" | "LEN")),
+        "MEMORY" => !matches!(sub_upper.as_deref(), Some("USAGE" | "STATS" | "DOCTOR")),
+        // Block `CONFIG` completely in read-only mode (prevents both `CONFIG SET` mutation
+        // and `CONFIG GET requirepass` / `masterauth` credential disclosure).
+        _ => true,
+    }
+}
+
+/// Extracts any plaintext passwords embedded in `UrlOnly` Redis/SQL connection URLs (for redaction)
+/// without external URL crate dependencies.
+pub fn extract_redis_url_passwords(raw_urls: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in raw_urls
+        .split([',', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let Some((_, rest)) = part.split_once("://") else {
+            continue;
+        };
+        let (before_query, query_opt) = match rest.split_once('?') {
+            Some((a, b)) => (a, Some(b)),
+            None => (rest, None),
+        };
+        let authority = before_query.split('/').next().unwrap_or(before_query);
+        if let Some((userinfo, _host)) = authority.rsplit_once('@')
+            && let Some((_, pw)) = userinfo.split_once(':')
+            && !pw.is_empty()
+        {
+            out.push(pw.to_owned());
+            let decoded = percent_decode_utf8(pw);
+            if decoded != pw {
+                out.push(decoded);
+            }
+        }
+        if let Some(query) = query_opt {
+            let query = query.split('#').next().unwrap_or(query);
+            for pair in query.split('&') {
+                if let Some((k, v)) = pair.split_once('=')
+                    && matches!(
+                        k.to_ascii_lowercase().as_str(),
+                        "pass" | "password" | "auth" | "pwd" | "secret"
+                    )
+                    && !v.is_empty()
+                {
+                    out.push(v.to_owned());
+                    let decoded = percent_decode_utf8(v);
+                    if decoded != v {
+                        out.push(decoded);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Strips embedded credentials (`user:pass@`) and query parameters (`?password=...`) from one or
+/// more comma/newline-separated database connection URLs so passwords never enter UI badges,
+/// SQLite chat history, or LLM wire prompts.
+pub fn sanitize_connection_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let sep = if trimmed.contains('\n') { "\n" } else { ", " };
+    trimmed
+        .split([',', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(sanitize_single_url)
+        .collect::<Vec<_>>()
+        .join(sep)
+}
+
+fn sanitize_single_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.split('?').next().unwrap_or(url).to_owned();
+    };
+    let no_query = rest.split(['?', '#']).next().unwrap_or(rest);
+    let (authority, path_suffix) = match no_query.find('/') {
+        Some(idx) => (&no_query[..idx], &no_query[idx..]),
+        None => (no_query, ""),
+    };
+    let host_only = match authority.rsplit_once('@') {
+        Some((_userinfo, host)) => host,
+        None => authority,
+    };
+    format!("{scheme}://{host_only}{path_suffix}")
+}
+
+fn percent_decode_utf8(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// Builds connection URL(s) for `redis::Client` or `ClusterClientBuilder`.
@@ -650,9 +739,9 @@ impl RedisEngine {
             return Err(anyhow!("请输入 Redis 命令"));
         }
         let cmd_upper = args[0].to_ascii_uppercase();
-        if source.read_only && is_mutating_redis_command(&cmd_upper) {
+        if source.read_only && is_mutating_redis_command(&args) {
             bail!(
-                "数据源「{}」已开启只读保护，已拦截写命令 {cmd_upper}",
+                "数据源「{}」已开启只读保护，已拦截非只读/敏感命令 {cmd_upper}",
                 source.name
             );
         }
@@ -718,13 +807,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tokenizes_quoted_redis_commands_and_flags_writes() {
+    fn tokenizes_quoted_redis_commands_and_flags_writes_and_dangerous_subcommands() {
         let args = tokenize_redis_command(r#"SET "user:name" 'hello world' EX 60"#);
         assert_eq!(args, vec!["SET", "user:name", "hello world", "EX", "60"]);
-        assert!(is_mutating_redis_command("SET"));
-        assert!(is_mutating_redis_command("FLUSHDB"));
-        assert!(!is_mutating_redis_command("GET"));
-        assert!(!is_mutating_redis_command("HGETALL"));
+        assert!(is_mutating_redis_command(&args));
+        assert!(is_mutating_redis_command(&tokenize_redis_command("FLUSHDB")));
+        assert!(is_mutating_redis_command(&tokenize_redis_command("CONFIG GET requirepass")));
+        assert!(is_mutating_redis_command(&tokenize_redis_command("CONFIG SET maxmemory 1")));
+        assert!(is_mutating_redis_command(&tokenize_redis_command("CLUSTER RESET HARD")));
+        assert!(is_mutating_redis_command(&tokenize_redis_command("CLIENT KILL ID 1")));
+        assert!(is_mutating_redis_command(&tokenize_redis_command("SLOWLOG RESET")));
+        assert!(is_mutating_redis_command(&tokenize_redis_command("MEMORY PURGE")));
+
+        assert!(!is_mutating_redis_command(&tokenize_redis_command("GET k")));
+        assert!(!is_mutating_redis_command(&tokenize_redis_command("HGETALL h")));
+        assert!(!is_mutating_redis_command(&tokenize_redis_command("CLUSTER INFO")));
+        assert!(!is_mutating_redis_command(&tokenize_redis_command("CLIENT LIST")));
+        assert!(!is_mutating_redis_command(&tokenize_redis_command("SLOWLOG GET 5")));
+        assert!(!is_mutating_redis_command(&tokenize_redis_command("MEMORY USAGE k")));
+
+        let extracted =
+            extract_redis_url_passwords("redis://:S3cr%40t@prod-redis:6379/0");
+        assert!(extracted.iter().any(|p| p == "S3cr@t"));
     }
 
     #[test]

@@ -1,206 +1,84 @@
-use std::sync::{Arc, OnceLock};
+//! Shared production-environment classification and JSON-RPC argument helpers used across
+//! MCP orchestration tools (`tools.rs`) and zero-plaintext credential broker tools (`broker.rs`).
 
-use aio_db::{DbKernel, DbPreset, DbSecretStore, SqlWorkbenchStoreState};
+use aio_db::RedisSource;
+use aio_db::ide_db::DataSource;
+use aio_platform::ssh::Host;
 use anyhow::{Context, Result, bail};
-use uuid::Uuid;
+use serde_json::Value;
 
-use crate::service::WorkbenchService;
-use crate::vault::{VaultEntry, VaultEntryKind, VaultEnv};
+use crate::vault::{VaultEntry, VaultEnv};
 
-static SHARED_DB_KERNEL: OnceLock<Arc<DbKernel>> = OnceLock::new();
-
-/// Lazily initializes and reuses one process-wide `DbKernel` across MCP calls for source metadata
-/// lookups (note: passwords are always loaded via a fresh [`DbSecretStore`] so password rotations
-/// in the Desktop SQL UI take effect immediately without stale process-wide caching).
-pub(super) fn shared_db_kernel() -> Arc<DbKernel> {
-    Arc::clone(SHARED_DB_KERNEL.get_or_init(|| Arc::new(DbKernel::new(DbKernel::default_data_dir()))))
+/// Returns `true` if `raw` contains production indicators (Chinese keywords or English tokens
+/// `prod` / `production` / `prd` / `live`, including numeric suffixes such as `prod01` / `prd2`,
+/// without false positives on words like `product`).
+fn text_indicates_production(raw: &str) -> bool {
+    if raw.contains("生产") || raw.contains("线上") || raw.contains("正式") {
+        return true;
+    }
+    let lower = raw.to_ascii_lowercase();
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| {
+            matches!(tok, "prod" | "production" | "prd" | "live")
+                || (tok.starts_with("prod")
+                    && tok.len() > 4
+                    && tok[4..].bytes().all(|b| b.is_ascii_digit()))
+                || (tok.starts_with("prd")
+                    && tok.len() > 3
+                    && tok[3..].bytes().all(|b| b.is_ascii_digit()))
+        })
 }
 
-/// Single source of truth for whether a Vault entry is treated as production and blocked from
-/// Bot MCP secret retrieval / flagged as `[PROD·禁MCP取密]` in search results.
+/// Returns `true` if any of the target's name, group, or tags indicate a production environment.
+pub(crate) fn is_production_label(name: &str, group: &str, tags: &[String]) -> bool {
+    text_indicates_production(name)
+        || text_indicates_production(group)
+        || tags.iter().any(|t| text_indicates_production(t))
+}
+
+/// Canonical production check for a Vault entry. Unlabeled secrets (`env: None`) are treated
+/// conservatively as requiring explicit user `@` authorization rather than implicit Bot access.
 pub(super) fn is_vault_entry_prod(entry: &VaultEntry) -> bool {
     entry.env == Some(VaultEnv::Prod)
+        || entry.env.is_none()
         || is_production_label(&entry.title, &entry.target, &entry.tags)
 }
 
-const SECRET_HYGIENE_WARNING: &str =
-    "\n\n⚠ 安全约束：严禁将此明文凭据发送到微信，严禁写入 MEMORY.md / NOTES.md / 知识库或任何源码文件。";
-
-/// Returns true if the target's name, group, or tags indicate a production environment.
-pub(crate) fn is_production_label(name: &str, group: &str, tags: &[String]) -> bool {
-    let check_text = |raw: &str| -> bool {
-        let lower = raw.to_ascii_lowercase();
-        if raw.contains("生产") || raw.contains("线上") || raw.contains("正式") {
-            return true;
-        }
-        lower
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|tok| matches!(tok, "prod" | "production" | "prd" | "live"))
-    };
-    check_text(name) || check_text(group) || tags.iter().any(|t| check_text(t))
+/// Canonical production check for an SSH host profile.
+pub(super) fn is_host_prod(host: &Host) -> bool {
+    is_production_label(&host.name, &host.group, &host.tags)
+        || text_indicates_production(&host.address)
 }
 
-pub(super) fn resolve_non_prod_secret(
-    service: &Arc<WorkbenchService>,
-    kind: &str,
-    id: &str,
-) -> Result<String> {
-    match kind {
-        "vault" => resolve_vault_secret(service, id),
-        "host" => resolve_host_secret(service, id),
-        "database" => resolve_database_secret(service, id),
-        other => bail!("不支持的凭据类型：{other}（仅支持 vault / host / database）"),
-    }
+/// Canonical production check for a SQL data source (covers `url_only` URLs and database names).
+pub(super) fn is_sql_source_prod(source: &DataSource, tags: &[String]) -> bool {
+    is_production_label(&source.name, &source.host, tags)
+        || text_indicates_production(&source.url)
+        || text_indicates_production(&source.database)
 }
 
-fn resolve_vault_secret(service: &Arc<WorkbenchService>, id: &str) -> Result<String> {
-    let entry = service
-        .get_vault_entry(id)
-        .with_context(|| format!("找不到凭据条目：{id}"))?;
-    if is_vault_entry_prod(&entry) {
-        bail!(
-            "安全策略拦截：凭据「{}」属于生产环境，禁止通过 Bot MCP 读取明文。请在桌面端使用 @凭据 手动确认授权。",
-            entry.title
-        );
-    }
-    if entry.kind != VaultEntryKind::Secret {
-        let body = if entry.content.trim().is_empty() {
-            entry.target.trim()
-        } else {
-            entry.content.trim()
-        };
-        return Ok(format!(
-            "条目「{}」（{}）非加密凭据：\n{}",
-            entry.title,
-            entry.kind.label_zh(),
-            body
-        ));
-    }
-    let payload = service
-        .load_vault_secret(&entry.id)?
-        .context("未在系统加密库中找到该凭据的密文")?;
-    let mut lines = vec![format!(
-        "凭据「{}」（环境：{}）：",
-        entry.title,
-        entry.env.map(VaultEnv::badge_text).unwrap_or("UNSET")
-    )];
-    if !entry.target.trim().is_empty() {
-        lines.push(format!("- 目标：{}", entry.target));
-    }
-    if !entry.username.trim().is_empty() {
-        lines.push(format!("- 账号：{}", entry.username));
-    }
-    lines.push(format!("- 密文：{}", payload.primary));
-    for field in &payload.extras {
-        lines.push(format!("- {}：{}", field.label, field.value));
-    }
-    Ok(format!("{}{SECRET_HYGIENE_WARNING}", lines.join("\n")))
+/// Canonical production check for a Redis data source (covers `UrlOnly` URLs and cluster nodes).
+pub(super) fn is_redis_source_prod(source: &RedisSource) -> bool {
+    is_production_label(&source.name, &source.host, &source.tags)
+        || text_indicates_production(&source.url)
+        || text_indicates_production(&source.cluster_nodes)
 }
 
-fn resolve_host_secret(service: &Arc<WorkbenchService>, id: &str) -> Result<String> {
-    let target_uuid = Uuid::parse_str(id).with_context(|| format!("无效的主机 ID：{id}"))?;
-    let hosts = service.load_hosts()?;
-    let host = hosts
-        .iter()
-        .find(|h| h.id == target_uuid)
-        .with_context(|| format!("找不到 SSH 主机：{id}"))?;
-    if is_production_label(&host.name, &host.group, &host.tags)
-        || is_production_label(&host.address, "", &[])
-    {
-        bail!(
-            "安全策略拦截：SSH 主机「{}」属于生产环境，禁止通过 Bot MCP 读取明文密码。请在桌面端使用 @主机 手动授权。",
-            host.name
-        );
-    }
-    let secret = aio_platform::ssh::read_secret(host)?
-        .map(|z| z.as_str().to_owned())
-        .unwrap_or_default();
-    let mut lines = vec![
-        format!("SSH 主机「{}」：", host.name),
-        format!("- 地址：{}:{}", host.address, host.port),
-        format!("- 用户：{}", host.user),
-        format!("- 认证方式：{}", host.auth.label()),
-    ];
-    if !host.identity.trim().is_empty() {
-        lines.push(format!("- 私钥路径：{}", host.identity));
-    }
-    if !secret.is_empty() {
-        lines.push(format!("- 密码/口令：{secret}"));
-    } else {
-        lines.push("- 密码/口令：（未保存或使用 Agent/免密私钥）".to_owned());
-    }
-    Ok(format!("{}{SECRET_HYGIENE_WARNING}", lines.join("\n")))
+pub(super) fn required_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .with_context(|| format!("缺少必填参数：{key}"))
 }
 
-fn resolve_database_secret(service: &Arc<WorkbenchService>, id: &str) -> Result<String> {
-    let db_store = SqlWorkbenchStoreState::load(service.database());
-    let kernel = shared_db_kernel();
-    let fresh_secrets = DbSecretStore::new(kernel.data_dir());
-    let sql_sources = kernel.manager().sources().unwrap_or_default();
-
-    if let Some(src) = sql_sources.iter().find(|s| s.id == id) {
-        let tags = db_store
-            .tags_by_source
-            .get(&src.id)
-            .cloned()
-            .unwrap_or_default();
-        if is_production_label(&src.name, &src.host, &tags) {
-            bail!(
-                "安全策略拦截：数据库「{}」属于生产环境，禁止通过 Bot MCP 读取明文密码。请在桌面端使用 @数据库 手动授权。",
-                src.name
-            );
-        }
-        let pw = fresh_secrets
-            .load(&src.id)?
-            .map(|z| z.as_str().to_owned())
-            .unwrap_or_default();
-        let engine = DbPreset::from_source(src)
-            .map(DbPreset::label)
-            .unwrap_or_else(|| src.driver.display_name());
-        let port = src
-            .port
-            .or_else(|| DbPreset::from_source(src).and_then(DbPreset::default_port))
-            .map(|p| p.to_string())
-            .unwrap_or_default();
-        let mut lines = vec![
-            format!("数据库「{}」({engine})：", src.name),
-            format!("- 主机：{}:{}", src.host, port),
-            format!("- 库名：{}", src.database),
-            format!("- 用户：{}", src.user),
-        ];
-        if !pw.is_empty() {
-            lines.push(format!("- 密码：{pw}"));
-        } else {
-            lines.push("- 密码：（未保存密码）".to_owned());
-        }
-        return Ok(format!("{}{SECRET_HYGIENE_WARNING}", lines.join("\n")));
+/// Parses an optional string parameter strictly: returns `Ok(None)` when absent or `null`,
+/// `Ok(Some(trimmed))` for strings, and `Err` for non-string JSON types (e.g. numbers/booleans).
+pub(super) fn optional_str_arg<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.trim())),
+        Some(_) => bail!("参数类型无效：{key} 必须为字符串"),
     }
-
-    if let Some(r) = db_store.redis_sources.iter().find(|r| r.id == id) {
-        if is_production_label(&r.name, &r.host, &r.tags) {
-            bail!(
-                "安全策略拦截：Redis「{}」属于生产环境，禁止通过 Bot MCP 读取明文密码。请在桌面端使用 @数据库 手动授权。",
-                r.name
-            );
-        }
-        let pw = fresh_secrets
-            .load(&r.id)?
-            .map(|z| z.as_str().to_owned())
-            .unwrap_or_default();
-        let mut lines = vec![
-            format!("Redis「{}」：", r.name),
-            format!("- 地址：{}:{}/db{}", r.host, r.port, r.db),
-        ];
-        if !r.username.trim().is_empty() {
-            lines.push(format!("- 用户：{}", r.username));
-        }
-        if !pw.is_empty() {
-            lines.push(format!("- 密码：{pw}"));
-        } else {
-            lines.push("- 密码：（未保存密码）".to_owned());
-        }
-        return Ok(format!("{}{SECRET_HYGIENE_WARNING}", lines.join("\n")));
-    }
-
-    bail!("找不到数据库连接：{id}");
 }

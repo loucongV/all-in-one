@@ -5,7 +5,10 @@
 # Usage:
 #   ./scripts/dev-win.sh              # Incremental Debug build + launch DEV window
 #   ./scripts/dev-win.sh --release    # Release build + launch with AIO_PROFILE=dev
+#   ./scripts/dev-win.sh --build-only # Build Windows binary with D3D11 shaders only
 #   ./scripts/dev-win.sh --no-build   # Re-copy & relaunch last built binary
+#   ./scripts/dev-win.sh --status     # Check running aio-dev.exe process & recent logs
+#   ./scripts/dev-win.sh --logs       # Print recent dev-stdout.log / dev-stderr.log
 #   ./scripts/dev-win.sh --stop       # Stop running aio-dev.exe only
 
 set -euo pipefail
@@ -14,21 +17,33 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET="x86_64-pc-windows-msvc"
 PROFILE="debug"
 DO_BUILD=1
+BUILD_ONLY=0
 STOP_ONLY=0
+STATUS_ONLY=0
+LOGS_ONLY=0
 
 for arg in "$@"; do
   case "$arg" in
     --release)
       PROFILE="release"
       ;;
+    --build-only)
+      BUILD_ONLY=1
+      ;;
     --no-build)
       DO_BUILD=0
+      ;;
+    --status)
+      STATUS_ONLY=1
+      ;;
+    --logs)
+      LOGS_ONLY=1
       ;;
     --stop)
       STOP_ONLY=1
       ;;
     -h|--help)
-      sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -45,12 +60,46 @@ if [[ ! -x "$WIN_PS" ]]; then
 fi
 
 run_ps() {
-  (cd /mnt/c && "$WIN_PS" -NoProfile -NonInteractive -InputFormat None -Command "$1" </dev/null)
+  local timeout_secs="${AIO_PS_TIMEOUT:-30}"
+  if command -v timeout >/dev/null 2>&1; then
+    (cd /mnt/c && timeout --kill-after=5s "${timeout_secs}s" "$WIN_PS" -NoProfile -NonInteractive -InputFormat None -Command "$1" </dev/null)
+  else
+    (cd /mnt/c && "$WIN_PS" -NoProfile -NonInteractive -InputFormat None -Command "$1" </dev/null)
+  fi
+}
+
+resolve_dev_dir_wsl() {
+  local win_localappdata
+  win_localappdata="$(AIO_PS_TIMEOUT=15 run_ps '[Console]::Write($env:LOCALAPPDATA)' | tr -d '\r')"
+  if [[ -z "$win_localappdata" ]]; then
+    echo "Error: failed to resolve Windows %LOCALAPPDATA%." >&2
+    return 1
+  fi
+  printf '%s/all-in-one-dev\n' "$(wslpath -u "$win_localappdata")"
+}
+
+print_dev_logs() {
+  local dev_dir="$1"
+  local lines="${2:-30}"
+  local out_log="$dev_dir/dev-stdout.log"
+  local err_log="$dev_dir/dev-stderr.log"
+  echo "--- dev-stderr.log ---"
+  if [[ -s "$err_log" ]]; then
+    tail -n "$lines" "$err_log"
+  else
+    echo "(empty)"
+  fi
+  echo "--- dev-stdout.log ---"
+  if [[ -s "$out_log" ]]; then
+    tail -n "$lines" "$out_log"
+  else
+    echo "(empty)"
+  fi
 }
 
 stop_dev_instance() {
   # Only stop aio-dev.exe so any installed production aio.exe is never touched.
-  run_ps '
+  AIO_PS_TIMEOUT=20 run_ps '
     $procs = Get-Process -Name "aio-dev" -ErrorAction SilentlyContinue
     if ($procs) {
       $procs | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -67,6 +116,29 @@ if [[ "$STOP_ONLY" -eq 1 ]]; then
   stop_dev_instance
   echo "Stopped aio-dev.exe."
   exit 0
+fi
+
+if [[ "$LOGS_ONLY" -eq 1 ]]; then
+  DEV_DIR_WSL="$(resolve_dev_dir_wsl)"
+  print_dev_logs "$DEV_DIR_WSL" 60
+  exit 0
+fi
+
+if [[ "$STATUS_ONLY" -eq 1 ]]; then
+  DEV_DIR_WSL="$(resolve_dev_dir_wsl)"
+  AIO_PS_TIMEOUT=15 run_ps '
+    $procs = @(Get-Process -Name "aio-dev" -ErrorAction SilentlyContinue)
+    if ($procs.Count -eq 0) {
+      Write-Host "==> All-in-One · DEV is NOT running."
+      exit 3
+    }
+    foreach ($p in $procs) {
+      $memMb = [Math]::Round($p.WorkingSet64 / 1MB, 1)
+      Write-Host "==> All-in-One · DEV is running (PID=$($p.Id), mem=${memMb}MB, title=$($p.MainWindowTitle))."
+    }
+  ' || rc=$?
+  print_dev_logs "$DEV_DIR_WSL" 15
+  exit "${rc:-0}"
 fi
 
 # Compile gpui_renderer_d3d11 HLSL shaders once using Windows' built-in D3DCompiler_47.dll.
@@ -96,7 +168,7 @@ ensure_gpui_shaders() {
   win_hlsl="$(wslpath -w "$hlsl_path")"
   win_out="$(wslpath -w "$out_dir")"
 
-  AIO_HLSL_PATH="$win_hlsl" AIO_SHADER_OUT="$win_out" WSLENV="AIO_HLSL_PATH:AIO_SHADER_OUT" run_ps '
+  AIO_PS_TIMEOUT=60 AIO_HLSL_PATH="$win_hlsl" AIO_SHADER_OUT="$win_out" WSLENV="AIO_HLSL_PATH:AIO_SHADER_OUT" run_ps '
     Add-Type @"
     using System;
     using System.IO;
@@ -186,16 +258,20 @@ if [[ "$DO_BUILD" -eq 1 ]]; then
 
   ensure_gpui_shaders
 
-  BUILD_ARGS=(-p aio-app --target "$TARGET")
+  BUILD_ARGS=(--locked -p aio-app --target "$TARGET")
   if [[ "$PROFILE" == "release" ]]; then
     BUILD_ARGS+=(--release)
   fi
 
   START_TS=$(date +%s)
-  echo "==> Building aio-app ($PROFILE, $TARGET)..."
+  echo "==> Building aio-app ($PROFILE, $TARGET, GPUI_SHADERS_DIR=$GPUI_SHADERS_DIR)..."
   (cd "$ROOT_DIR" && cargo xwin build "${BUILD_ARGS[@]}")
   END_TS=$(date +%s)
   echo "==> Build finished in $((END_TS - START_TS))s."
+fi
+
+if [[ "$BUILD_ONLY" -eq 1 ]]; then
+  exit 0
 fi
 
 SRC_EXE="$ROOT_DIR/target/$TARGET/$PROFILE/aio.exe"
@@ -204,18 +280,15 @@ if [[ ! -f "$SRC_EXE" ]]; then
   exit 1
 fi
 
-WIN_LOCALAPPDATA="$(run_ps '[Console]::Write($env:LOCALAPPDATA)' | tr -d '\r')"
-if [[ -z "$WIN_LOCALAPPDATA" ]]; then
-  echo "Error: failed to resolve Windows %LOCALAPPDATA%." >&2
-  exit 1
-fi
-
-DEV_DIR_WSL="$(wslpath -u "$WIN_LOCALAPPDATA")/all-in-one-dev"
+DEV_DIR_WSL="$(resolve_dev_dir_wsl)"
 DEV_BIN_DIR_WSL="$DEV_DIR_WSL/bin"
 DEV_EXE_WSL="$DEV_BIN_DIR_WSL/aio-dev.exe"
 
 mkdir -p "$DEV_BIN_DIR_WSL"
 stop_dev_instance
+# Clear stale logs before launch so startup verification only inspects the fresh run.
+: > "$DEV_DIR_WSL/dev-stdout.log"
+: > "$DEV_DIR_WSL/dev-stderr.log"
 cp -f "$SRC_EXE" "$DEV_EXE_WSL"
 
 echo "==> Launching All-in-One · DEV on Windows..."
@@ -233,15 +306,49 @@ setsid bash -c '
   "
 ' _ "$WIN_PS" </dev/null >/dev/null 2>&1 &
 
-sleep 3
-run_ps '
+AIO_PS_TIMEOUT=25 run_ps '
   $dir = Join-Path $env:LOCALAPPDATA "all-in-one-dev"
   $err = Join-Path $dir "dev-stderr.log"
-  $p = Get-Process -Name "aio-dev" -ErrorAction SilentlyContinue | Select-Object -First 1
-  if (-not $p) {
-    Write-Error "aio-dev.exe is not running after startup."
-    Get-Content $err -ErrorAction SilentlyContinue | Select-Object -Last 20
+  $out = Join-Path $dir "dev-stdout.log"
+  $p = $null
+  $windowReady = $false
+  $startupError = $null
+  for ($i = 0; $i -lt 48; $i++) {
+    if (Test-Path $err) {
+      $errText = Get-Content $err -Raw -ErrorAction SilentlyContinue
+      if ($errText -and $errText -match "failed to open GPUI window|panicked at") {
+        $startupError = $errText.Trim()
+        break
+      }
+    }
+    $p = Get-Process -Name "aio-dev" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($p) {
+      $outText = if (Test-Path $out) { Get-Content $out -Raw -ErrorAction SilentlyContinue } else { "" }
+      if ($p.MainWindowTitle -or ($outText -and $outText -match "GPUI window opened successfully")) {
+        $windowReady = $true
+        break
+      }
+    }
+    Start-Sleep -Milliseconds 250
+  }
+  if ($startupError) {
+    Get-Process -Name "aio-dev" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Write-Error "aio-dev.exe failed to open window (killed zombie process):`n$startupError"
+    if (Test-Path $out) { Get-Content $out -Tail 20 }
     exit 1
   }
-  Write-Host "==> All-in-One · DEV is running (PID=$($p.Id), profile=all-in-one-dev, title=$($p.MainWindowTitle))."
+  if (-not $p) {
+    Write-Error "aio-dev.exe is not running after startup (waited 12s)."
+    if (Test-Path $err) { Get-Content $err -Tail 20 }
+    if (Test-Path $out) { Get-Content $out -Tail 20 }
+    exit 1
+  }
+  if (-not $windowReady) {
+    Write-Error "aio-dev.exe (PID=$($p.Id)) started but GPUI window did not open within 12s."
+    if (Test-Path $err) { Get-Content $err -Tail 20 }
+    if (Test-Path $out) { Get-Content $out -Tail 20 }
+    exit 1
+  }
+  $memMb = [Math]::Round($p.WorkingSet64 / 1MB, 1)
+  Write-Host "==> All-in-One · DEV is running (PID=$($p.Id), mem=${memMb}MB, profile=all-in-one-dev, title=$($p.MainWindowTitle))."
 '

@@ -11,13 +11,19 @@ pub use choices::{
 };
 pub mod extensions;
 pub use extensions::{
-    ExtensionScope, ExtensionsSnapshot, McpServerDraft, McpServerEntry, McpTransport, SkillDraft,
-    SkillEntry, delete_mcp_server, delete_skill, format_args_text, format_env_lines,
-    format_header_lines, load_extensions_snapshot, parse_args_text, parse_env_lines,
-    parse_header_lines, parse_mcp_json_snippet, save_mcp_server, save_skill,
+    ExtensionScope, ExtensionsSnapshot, McpServerDraft, McpServerEntry, McpTransport,
+    ProjectMcpLoadResult, SkillDraft, SkillEntry, delete_mcp_server, delete_skill,
+    format_args_text, format_env_lines, format_header_lines, load_extensions_snapshot,
+    parse_args_text, parse_env_lines, parse_header_lines, parse_mcp_json_snippet,
+    save_mcp_server, save_skill,
 };
 pub mod handoff;
 pub mod installer;
+pub mod mcp_oauth;
+pub use mcp_oauth::{
+    EnvProxyCache, McpHttpProbeResult, McpHttpProbeStatus, McpOAuthMeta, ResolveTokenError,
+    canonical_mcp_url,
+};
 pub mod models;
 pub mod remote;
 pub mod repo;
@@ -44,9 +50,10 @@ pub use handoff::{
 };
 pub use models::*;
 pub use remote::{
-    BOT_PROJECT_ID, DEFAULT_ILINK_BASE_URL, QrMatrix, RemoteActivityEntry, RemoteConnectionState,
-    RemoteDirection, WeixinRemoteConfig, WeixinRemoteIndicator, WeixinRemoteSnapshot,
-    is_internal_project_id,
+    AuthorizedCredentialRef, BOT_PROJECT_ID, CredentialBindingRef, DEFAULT_ILINK_BASE_URL,
+    QrMatrix, RemoteActivityEntry, RemoteConnectionState, RemoteDirection, TOOL_DB_QUERY,
+    TOOL_EXEC_WITH_SECRETS, TOOL_SSH_EXEC, WeixinRemoteConfig, WeixinRemoteIndicator,
+    WeixinRemoteSnapshot, is_internal_project_id,
 };
 pub use service::{
     CommandOutcome, ExistingWorktreeInfo, PromptDelivery, PromptDispatchOutcome, PromptRequest,

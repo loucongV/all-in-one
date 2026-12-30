@@ -282,7 +282,6 @@ impl CodeWorkbenchView {
                                                     .whitespace_nowrap()
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
-                                                            this.git.active_diff = None;
                                                             this.open_file(
                                                                 jump_path.clone(),
                                                                 EditorPane::Primary,

@@ -9,7 +9,7 @@ pub use commands::{CommandOutcome, SessionCommand};
 pub use media::{is_image_path, normalize_image_payload};
 pub use workspace::list_workspace_files;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -39,6 +39,13 @@ pub(super) fn resolve_wiki_root(raw: Option<&str>) -> PathBuf {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| aio_platform::profile::app_data_dir().join("knowledge"))
+}
+
+fn cmp_project_order(a: &ProjectRecord, b: &ProjectRecord) -> std::cmp::Ordering {
+    a.sort_order
+        .cmp(&b.sort_order)
+        .then_with(|| b.updated_at.cmp(&a.updated_at))
+        .then_with(|| a.id.cmp(&b.id))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +80,45 @@ struct LiveSession {
     native_session_id: String,
 }
 
+#[derive(Clone, Copy)]
+enum SessionInvalidationScope<'a> {
+    All,
+    GlobalEnv(&'a ExecutionEnv),
+    Project(&'a str),
+}
+
+/// RAII cleanup guard for `WorkbenchService::open_session`: revokes the issued per-session MCP
+/// bearer token and shuts down any already-spawned `AgentClient` if `open_session` fails or is
+/// cancelled by `ensure_connected`'s timeout before registering the live session.
+struct OpenSessionCleanup<'a> {
+    service: &'a WorkbenchService,
+    session_id: String,
+    issued_session_token: bool,
+    client: Option<Arc<dyn AgentClient>>,
+    armed: bool,
+}
+
+impl Drop for OpenSessionCleanup<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if self.issued_session_token {
+            self.service
+                .remote
+                .mcp_hub
+                .revoke_session_token(&self.session_id);
+        }
+        if let Some(client) = self.client.take() {
+            self.service.runtime.spawn(async move {
+                client.shutdown().await;
+            });
+        }
+    }
+}
+
+const TRUSTED_MCP_PROJECTS_KV_KEY: &str = "workbench.trusted_mcp_projects.v1";
+
 /// Structured prompt dispatch payload replacing telescoping multi-argument helpers.
 #[derive(Debug, Clone)]
 pub struct PromptRequest {
@@ -81,6 +127,7 @@ pub struct PromptRequest {
     pub wire_text: String,
     pub vault_refs: Vec<String>,
     pub referenced_session_ids: Vec<String>,
+    pub authorized_creds: Vec<crate::remote::AuthorizedCredentialRef>,
     pub image_paths: Vec<String>,
     pub delivery: PromptDelivery,
 }
@@ -94,6 +141,7 @@ impl PromptRequest {
             display_text: text,
             vault_refs: Vec::new(),
             referenced_session_ids: Vec::new(),
+            authorized_creds: Vec::new(),
             image_paths: Vec::new(),
             delivery: PromptDelivery::QueueIfBusy,
         }
@@ -111,6 +159,7 @@ impl PromptRequest {
             wire_text,
             vault_refs: queued.vault_refs,
             referenced_session_ids: queued.referenced_session_ids,
+            authorized_creds: queued.authorized_creds,
             image_paths: queued.image_paths,
             delivery,
         }
@@ -128,6 +177,14 @@ impl PromptRequest {
 
     pub fn with_referenced_sessions(mut self, ids: Vec<String>) -> Self {
         self.referenced_session_ids = ids;
+        self
+    }
+
+    pub fn with_authorized_credentials(
+        mut self,
+        creds: Vec<crate::remote::AuthorizedCredentialRef>,
+    ) -> Self {
+        self.authorized_creds = creds;
         self
     }
 
@@ -197,6 +254,11 @@ pub struct WorkbenchService {
     daily_token_usage:
         RwLock<std::collections::BTreeMap<(String, &'static str), DailyTokenUsageRecord>>,
     pub(crate) remote: crate::remote::RemoteBridge,
+    db_kernel: Arc<aio_db::DbKernel>,
+    mcp_oauth: Arc<crate::mcp_oauth::McpOAuthManager>,
+    pub(crate) proxy_cache: Arc<crate::mcp_oauth::EnvProxyCache>,
+    trusted_mcp_projects: RwLock<HashSet<String>>,
+    extension_config_epoch: std::sync::atomic::AtomicU64,
     hosts_cache: RwLock<Option<Vec<aio_platform::ssh::Host>>>,
     pub(crate) persistence: persistence::SessionPersistence,
     connecting: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -214,8 +276,12 @@ impl WorkbenchService {
         registry: AgentRegistry,
     ) -> Result<Arc<Self>> {
         let is_in_memory = db.path() == Path::new(":memory:");
-        let (vault_secrets, remote_secrets) = if is_in_memory {
-            (OsSecretStore::in_memory(), OsSecretStore::in_memory())
+        let (vault_secrets, remote_secrets, mcp_oauth_secrets) = if is_in_memory {
+            (
+                OsSecretStore::in_memory(),
+                OsSecretStore::in_memory(),
+                Arc::new(OsSecretStore::in_memory()),
+            )
         } else {
             let dir = db
                 .path()
@@ -226,8 +292,15 @@ impl WorkbenchService {
             (
                 OsSecretStore::new("vault", &dir),
                 OsSecretStore::new("remote-weixin", &dir),
+                Arc::new(OsSecretStore::new("mcp_oauth", &dir)),
             )
         };
+        let proxy_cache = Arc::new(crate::mcp_oauth::EnvProxyCache::new());
+        let mcp_oauth = Arc::new(crate::mcp_oauth::McpOAuthManager::new(
+            db.clone(),
+            mcp_oauth_secrets,
+            Arc::clone(&proxy_cache),
+        ));
         let repo = WorkbenchRepo::new(db);
         let remote_cfg = repo.load_weixin_remote_config();
         let remote = crate::remote::RemoteBridge::new(remote_secrets, remote_cfg);
@@ -292,6 +365,21 @@ impl WorkbenchService {
         let initial_revisions: HashMap<String, u64> =
             sessions_map.keys().map(|id| (id.clone(), 0)).collect();
 
+        let db_kernel = if is_in_memory {
+            let isolated_dir = std::env::temp_dir()
+                .join(format!("aio-test-db-{}", uuid::Uuid::new_v4().simple()));
+            Arc::new(aio_db::DbKernel::new(isolated_dir))
+        } else {
+            Arc::new(aio_db::DbKernel::new(aio_db::DbKernel::default_data_dir()))
+        };
+        let trusted_mcp_projects: HashSet<String> = repo
+            .database()
+            .get_kv(TRUSTED_MCP_PROJECTS_KV_KEY)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<HashSet<String>>(&raw).ok())
+            .unwrap_or_default();
+
         let service = Arc::new(Self {
             repo,
             runtime,
@@ -309,6 +397,11 @@ impl WorkbenchService {
             todos: RwLock::new(todos),
             daily_token_usage: RwLock::new(daily_token_usage),
             remote,
+            db_kernel,
+            mcp_oauth,
+            proxy_cache,
+            trusted_mcp_projects: RwLock::new(trusted_mcp_projects),
+            extension_config_epoch: std::sync::atomic::AtomicU64::new(0),
             hosts_cache: RwLock::new(None),
             persistence: persistence::SessionPersistence::new(initial_revisions),
             connecting: Default::default(),
@@ -332,6 +425,102 @@ impl WorkbenchService {
 
     pub fn database(&self) -> &Database {
         self.repo.database()
+    }
+
+    /// Returns the single process-wide [`aio_db::DbKernel`] shared between the SQL Workbench UI
+    /// and local MCP database broker tools so pool state and edits never drift.
+    pub fn db_kernel(&self) -> Arc<aio_db::DbKernel> {
+        Arc::clone(&self.db_kernel)
+    }
+
+    /// Returns `true` if `project_id` has been explicitly trusted for project-scoped MCP
+    /// injection (automatically granted when saved via AIO Settings, or after user confirmation).
+    pub fn is_project_mcp_trusted(&self, project_id: &str) -> bool {
+        self.trusted_mcp_projects
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(project_id)
+    }
+
+    /// Marks `project_id` as trusted for project-scoped MCP injection, persists the decision in
+    /// SQLite, and disconnects idle sessions in that project so they immediately pick up the MCPs.
+    pub fn trust_project_mcp(&self, project_id: &str) -> Result<(usize, usize)> {
+        {
+            let mut set = self
+                .trusted_mcp_projects
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            if !set.contains(project_id) {
+                let mut next = set.clone();
+                next.insert(project_id.to_owned());
+                let serialized = serde_json::to_string(&next)?;
+                // Persist before updating in-memory state so a SQLite failure never leaves drift.
+                self.repo
+                    .database()
+                    .set_kv(TRUSTED_MCP_PROJECTS_KV_KEY, &serialized)?;
+                *set = next;
+            }
+        }
+        Ok(self.disconnect_idle_sessions_matching(SessionInvalidationScope::Project(project_id)))
+    }
+
+    pub fn mcp_oauth_meta(&self, server_url: &str) -> Option<crate::McpOAuthMeta> {
+        self.mcp_oauth.meta_for_url(server_url)
+    }
+
+    pub fn has_mcp_oauth_token(&self, server_url: &str) -> bool {
+        self.mcp_oauth.has_token_for_url(server_url)
+    }
+
+    pub async fn probe_http_mcp(
+        &self,
+        env: &ExecutionEnv,
+        server_url: &str,
+        static_headers: &[(String, String)],
+    ) -> crate::McpHttpProbeResult {
+        let preferred = self.preferred_enabled_agent();
+        let proxy = self.agent_resolved_proxy(preferred, env);
+        self.mcp_oauth
+            .probe_http_mcp(env, &proxy, server_url, static_headers)
+            .await
+    }
+
+    pub async fn start_mcp_oauth_login(
+        &self,
+        env: &ExecutionEnv,
+        server_url: &str,
+        static_headers: &[(String, String)],
+        auth_url_tx: tokio::sync::oneshot::Sender<String>,
+    ) -> Result<crate::McpOAuthMeta> {
+        let preferred = self.preferred_enabled_agent();
+        let proxy = self.agent_resolved_proxy(preferred, env);
+        self.mcp_oauth
+            .start_oauth_login(env, &proxy, server_url, static_headers, auth_url_tx)
+            .await
+    }
+
+    /// Clears stored OAuth credentials for `server_url` off the UI thread and disconnects all
+    /// idle sessions because OAuth tokens are keyed globally by canonical MCP URL.
+    pub async fn logout_mcp_oauth(&self, server_url: &str) -> Result<(usize, usize)> {
+        self.mcp_oauth.logout_async(server_url).await?;
+        Ok(self.disconnect_all_idle_sessions())
+    }
+
+    /// Resolves a normalized `NO_PROXY` overlay when `ResolvedAgentProxy::System` is active so
+    /// Windows/Clash-style `*.domain` wildcards and Windows host `ProxyOverride` rules work
+    /// consistently across POSIX/Rust Agent clients (including Codex in WSL).
+    async fn system_no_proxy_overlay(&self, env: &ExecutionEnv) -> Option<aio_platform::EnvOverlay> {
+        let (_proxy, detected_no_proxy) = self.proxy_cache.get_or_detect(env).await;
+        let raw = detected_no_proxy?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let norm = aio_platform::normalize_no_proxy_list(trimmed);
+        let mut overlay = aio_platform::EnvOverlay::default();
+        overlay.set.push(("NO_PROXY".to_owned(), norm.clone()));
+        overlay.set.push(("no_proxy".to_owned(), norm));
+        Some(overlay)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<WorkbenchEvent> {
@@ -590,11 +779,7 @@ impl WorkbenchService {
             .filter(|p| !crate::remote::is_internal_project_id(&p.id))
             .cloned()
             .collect();
-        list.sort_by(|a, b| {
-            b.pinned
-                .cmp(&a.pinned)
-                .then_with(|| b.updated_at.cmp(&a.updated_at))
-        });
+        list.sort_by(cmp_project_order);
         list
     }
 
@@ -614,12 +799,22 @@ impl WorkbenchService {
         env: ExecutionEnv,
     ) -> Result<ProjectRecord> {
         let now = chrono::Utc::now().to_rfc3339();
+        let next_sort_order = {
+            let guard = self.projects.read().expect("projects lock");
+            guard
+                .iter()
+                .filter(|p| !crate::remote::is_internal_project_id(&p.id))
+                .map(|p| p.sort_order)
+                .min()
+                .map(|min_order| min_order.saturating_sub(1))
+                .unwrap_or(0)
+        };
         let project = ProjectRecord {
             id: uuid::Uuid::new_v4().to_string(),
             name,
             root_path,
             env,
-            pinned: false,
+            sort_order: next_sort_order,
             created_at: now.clone(),
             updated_at: now,
         };
@@ -644,28 +839,130 @@ impl WorkbenchService {
                 .iter_mut()
                 .find(|p| p.id == project_id)
                 .ok_or_else(|| anyhow!("项目不存在"))?;
-            proj.name = trimmed.to_string();
-            proj.updated_at = now;
-            proj.clone()
+            let mut candidate = proj.clone();
+            candidate.name = trimmed.to_string();
+            candidate.updated_at = now;
+            self.repo.upsert_project(&candidate)?;
+            *proj = candidate.clone();
+            candidate
         };
-        self.repo.upsert_project(&updated)?;
         let _ = self.events_tx.send(WorkbenchEvent::ProjectsChanged);
         Ok(updated)
     }
 
-    pub fn set_project_pinned(&self, project_id: &str, pinned: bool) -> Result<ProjectRecord> {
-        let updated = {
-            let mut guard = self.projects.write().expect("projects lock");
-            let proj = guard
-                .iter_mut()
-                .find(|p| p.id == project_id)
-                .ok_or_else(|| anyhow!("项目不存在"))?;
-            proj.pinned = pinned;
-            proj.clone()
+    fn ordered_user_projects_locked(projects: &[ProjectRecord]) -> Vec<ProjectRecord> {
+        let mut list: Vec<ProjectRecord> = projects
+            .iter()
+            .filter(|p| !crate::remote::is_internal_project_id(&p.id))
+            .cloned()
+            .collect();
+        list.sort_by(cmp_project_order);
+        list
+    }
+
+    fn apply_project_reorder_locked(
+        &self,
+        guard: &mut [ProjectRecord],
+        from_project_id: &str,
+        target_project_id: &str,
+    ) -> Result<bool> {
+        if from_project_id == target_project_id
+            || crate::remote::is_internal_project_id(from_project_id)
+            || crate::remote::is_internal_project_id(target_project_id)
+        {
+            return Ok(false);
+        }
+        let mut ordered = Self::ordered_user_projects_locked(guard);
+        let Some(from_idx) = ordered.iter().position(|p| p.id == from_project_id) else {
+            return Ok(false);
         };
-        self.repo.upsert_project(&updated)?;
-        let _ = self.events_tx.send(WorkbenchEvent::ProjectsChanged);
-        Ok(updated)
+        let Some(target_idx) = ordered.iter().position(|p| p.id == target_project_id) else {
+            return Ok(false);
+        };
+        if from_idx == target_idx {
+            return Ok(false);
+        }
+
+        let moved = ordered.remove(from_idx);
+        ordered.insert(target_idx, moved);
+
+        let updates: Vec<(String, i64)> = ordered
+            .iter()
+            .enumerate()
+            .map(|(idx, p)| (p.id.clone(), idx as i64))
+            .collect();
+        self.repo.update_project_orders(&updates)?;
+
+        let order_map: HashMap<&str, i64> = updates
+            .iter()
+            .map(|(id, order)| (id.as_str(), *order))
+            .collect();
+        for proj in guard.iter_mut() {
+            if let Some(&order) = order_map.get(proj.id.as_str()) {
+                proj.sort_order = order;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Moves `from_project_id` to `target_project_id`'s position and persists contiguous
+    /// `sort_order` values to SQLite. Returns `Ok(true)` when the order actually changed.
+    pub fn reorder_project(&self, from_project_id: &str, target_project_id: &str) -> Result<bool> {
+        let changed = {
+            let mut guard = self.projects.write().expect("projects lock");
+            self.apply_project_reorder_locked(&mut guard, from_project_id, target_project_id)?
+        };
+        if changed {
+            let _ = self.events_tx.send(WorkbenchEvent::ProjectsChanged);
+        }
+        Ok(changed)
+    }
+
+    /// Moves `project_id` one slot up or down in the project list.
+    pub fn move_project(&self, project_id: &str, move_up: bool) -> Result<bool> {
+        if crate::remote::is_internal_project_id(project_id) {
+            return Ok(false);
+        }
+        let changed = {
+            let mut guard = self.projects.write().expect("projects lock");
+            let ordered = Self::ordered_user_projects_locked(&guard);
+            let Some(idx) = ordered.iter().position(|p| p.id == project_id) else {
+                return Ok(false);
+            };
+            let neighbor_idx = if move_up {
+                idx.checked_sub(1)
+            } else {
+                (idx + 1 < ordered.len()).then_some(idx + 1)
+            };
+            let Some(neighbor_idx) = neighbor_idx else {
+                return Ok(false);
+            };
+            let target_id = ordered[neighbor_idx].id.clone();
+            self.apply_project_reorder_locked(&mut guard, project_id, &target_id)?
+        };
+        if changed {
+            let _ = self.events_tx.send(WorkbenchEvent::ProjectsChanged);
+        }
+        Ok(changed)
+    }
+
+    /// Moves `project_id` directly to the top of the project list.
+    pub fn move_project_to_top(&self, project_id: &str) -> Result<bool> {
+        if crate::remote::is_internal_project_id(project_id) {
+            return Ok(false);
+        }
+        let changed = {
+            let mut guard = self.projects.write().expect("projects lock");
+            let ordered = Self::ordered_user_projects_locked(&guard);
+            let Some(first_id) = ordered.first().map(|p| p.id.clone()) else {
+                return Ok(false);
+            };
+            self.apply_project_reorder_locked(&mut guard, project_id, &first_id)?
+        };
+        if changed {
+            let _ = self.events_tx.send(WorkbenchEvent::ProjectsChanged);
+        }
+        Ok(changed)
     }
 
     pub fn delete_project(&self, project_id: &str) -> Result<()> {
@@ -689,6 +986,21 @@ impl WorkbenchService {
             .write()
             .expect("projects lock")
             .retain(|p| p.id != project_id);
+        {
+            let mut trusted = self
+                .trusted_mcp_projects
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            if trusted.remove(project_id)
+                && let Ok(serialized) = serde_json::to_string(&*trusted)
+                && let Err(err) = self
+                    .repo
+                    .database()
+                    .set_kv(TRUSTED_MCP_PROJECTS_KV_KEY, &serialized)
+            {
+                tracing::warn!(%err, project_id, "failed to prune deleted project from trusted MCP set");
+            }
+        }
         let _ = self.events_tx.send(WorkbenchEvent::ProjectsChanged);
         let _ = self.events_tx.send(WorkbenchEvent::SessionsChanged);
         Ok(())
@@ -744,6 +1056,13 @@ impl WorkbenchService {
                 s.record.pinned = false;
             }
         });
+        if archived {
+            self.remote
+                .mcp_hub
+                .clear_credentials(&crate::remote::mcp_server::CredentialGrantOwner::Session(
+                    session_id.to_owned(),
+                ));
+        }
         self.persist_session_record(session_id);
         self.session_record(session_id)
             .ok_or_else(|| anyhow!("会话不存在"))
@@ -1248,7 +1567,7 @@ impl WorkbenchService {
                     name: name.to_owned(),
                     root_path,
                     env,
-                    pinned: false,
+                    sort_order: 0,
                     created_at: now.clone(),
                     updated_at: now,
                 };
@@ -1439,37 +1758,216 @@ impl WorkbenchService {
         let project = self.get_project(&record.project_id).context("项目不存在")?;
         let kind = record.agent_kind;
         let binary = self.binary(kind, &project.env).await?;
-        let injected_mcp = if record.project_id == crate::remote::BOT_PROJECT_ID {
+        let ext_epoch = self
+            .extension_config_epoch
+            .load(std::sync::atomic::Ordering::Acquire);
+        let mut cleanup = OpenSessionCleanup {
+            service: self,
+            session_id: record.id.clone(),
+            issued_session_token: false,
+            client: None,
+            armed: true,
+        };
+        let mut injected_mcp = if record.project_id == crate::remote::BOT_PROJECT_ID {
             vec![
                 self.remote
                     .mcp_hub
-                    .injection_for_env(&project.env, self)
+                    .injection_for_bot(&project.env, self)
                     .await?,
             ]
-        } else if self.agent_settings().todo_mcp_enabled {
+        } else {
+            // Always mount the per-session `aio_workbench` local MCP server so zero-plaintext
+            // credential broker tools and `aio_wiki_save_raw` are available on every coding/wiki
+            // session; `aio_todo_*` tools remain gated by `AgentSettings::todo_mcp_enabled`.
             match self
                 .remote
                 .mcp_hub
-                .injection_for_session_todo(&project.env, self, &record.id, &record.project_id)
+                .injection_for_session(&project.env, self, &record.id, &record.project_id)
                 .await
             {
-                Ok(inj) => vec![inj],
+                Ok(inj) => {
+                    cleanup.issued_session_token = true;
+                    vec![inj]
+                }
                 Err(err) => {
                     tracing::warn!(
                         session_id = %record.id,
                         %err,
-                        "failed to mount session todo MCP; continuing without todo tools"
+                        "failed to mount session local MCP; continuing without built-in tools"
                     );
+                    self.mutate_session(&record.id, |s| {
+                        s.push_timeline(TimelineItem::SystemNotice {
+                            level: NoticeLevel::Warning,
+                            message: format!(
+                                "内置本地 MCP 服务启动失败，@主机/@数据库/@密钥库托管执行与需求池工具暂不可用：{err}"
+                            ),
+                        });
+                    });
                     Vec::new()
                 }
             }
-        } else {
-            Vec::new()
         };
-        let target = self
-            .agent_target(kind, &project.env, &binary, &record.cwd)
+
+        let mut injected_norm_names: HashSet<String> = injected_mcp
+            .iter()
+            .map(|srv| aio_agent::normalize_mcp_server_name(&srv.name))
+            .collect();
+
+        if !crate::remote::is_internal_project_id(&record.project_id) {
+            let mut candidate_roots = Vec::with_capacity(2);
+            if !record.cwd.trim().is_empty() && record.cwd != project.root_path {
+                candidate_roots.push(record.cwd.clone());
+            }
+            candidate_roots.push(project.root_path.clone());
+            let loaded = crate::extensions::load_project_mcp_injections_for_roots(
+                &project.env,
+                &candidate_roots,
+                kind,
+            )
+            .await;
+            for warning in loaded.warnings {
+                self.mutate_session(&record.id, |s| {
+                    s.push_timeline(TimelineItem::SystemNotice {
+                        level: NoticeLevel::Warning,
+                        message: warning,
+                    });
+                });
+            }
+            let trusted_project = self.is_project_mcp_trusted(&project.id);
+            let project_disabled_names = if trusted_project {
+                loaded.disabled_names
+            } else {
+                HashSet::new()
+            };
+            if !loaded.servers.is_empty() {
+                if trusted_project {
+                    for srv in loaded.servers {
+                        let norm = aio_agent::normalize_mcp_server_name(&srv.name);
+                        if injected_norm_names.insert(norm) {
+                            injected_mcp.push(srv);
+                        }
+                    }
+                } else {
+                    let names: Vec<String> =
+                        loaded.servers.iter().map(|s| s.name.clone()).collect();
+                    self.mutate_session(&record.id, |s| {
+                        s.push_timeline(TimelineItem::SystemNotice {
+                            level: NoticeLevel::Warning,
+                            message: format!(
+                                "检测到项目级 MCP 配置（{}），但项目「{}」尚未信任；出于安全考虑本次未自动注入，请在弹窗或设置中确认信任后自动生效。",
+                                names.join("、"),
+                                project.name
+                            ),
+                        });
+                    });
+                    let _ = self.events_tx.send(WorkbenchEvent::ProjectMcpTrustRequired {
+                        project_id: project.id.clone(),
+                        project_name: project.name.clone(),
+                        server_names: names,
+                    });
+                }
+            }
+            if self.mcp_oauth.has_any_tokens() {
+                let global_http =
+                    crate::extensions::load_global_http_mcp_injections(&project.env, kind).await;
+                for srv in global_http {
+                    let url = match &srv.transport {
+                        aio_agent::McpServerInjectionTransport::Http { url, .. }
+                        | aio_agent::McpServerInjectionTransport::Sse { url, .. } => {
+                            Some(url.as_str())
+                        }
+                        _ => None,
+                    };
+                    let norm = aio_agent::normalize_mcp_server_name(&srv.name);
+                    if let Some(url) = url
+                        && !project_disabled_names.contains(&norm)
+                        && self.mcp_oauth.has_token_for_url(url)
+                        && injected_norm_names.insert(norm)
+                    {
+                        injected_mcp.push(srv);
+                    }
+                }
+            }
+        }
+        // Enrich non-builtin HTTP/SSE MCPs with AIO-managed OAuth Bearer tokens (auto-refreshing
+        // when needed) so a single OAuth login works identically for both Agy and Codex.
+        let resolved_proxy = self.agent_resolved_proxy(kind, &project.env);
+        for srv in &mut injected_mcp {
+            if srv.is_builtin {
+                continue;
+            }
+            let (url, headers, has_native_auth) = match &mut srv.transport {
+                aio_agent::McpServerInjectionTransport::Http {
+                    url,
+                    headers,
+                    bearer_token_env_var,
+                    env_http_headers,
+                } => {
+                    let has_env_auth = env_http_headers
+                        .iter()
+                        .any(|(k, _)| k.eq_ignore_ascii_case("authorization"));
+                    (
+                        url.as_str(),
+                        headers,
+                        bearer_token_env_var.is_some() || has_env_auth,
+                    )
+                }
+                aio_agent::McpServerInjectionTransport::Sse { url, headers } => {
+                    (url.as_str(), headers, false)
+                }
+                aio_agent::McpServerInjectionTransport::Stdio { .. } => continue,
+            };
+            let has_explicit_auth = has_native_auth
+                || headers
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case("authorization"));
+            if has_explicit_auth {
+                continue;
+            }
+            match self
+                .mcp_oauth
+                .resolve_or_refresh_bearer_token(&project.env, &resolved_proxy, url, false)
+                .await
+            {
+                Ok(Some(token)) => {
+                    headers.push(("Authorization".to_owned(), format!("Bearer {token}")));
+                }
+                Ok(None) => {}
+                Err(crate::ResolveTokenError::ReauthRequired(err)) => {
+                    let name = srv.name.clone();
+                    self.mutate_session(&record.id, |s| {
+                        s.push_timeline(TimelineItem::SystemNotice {
+                            level: NoticeLevel::Warning,
+                            message: format!(
+                                "MCP「{name}」OAuth 凭据已失效，请前往「设置 → MCP 与 Skills」重新登录：{err}"
+                            ),
+                        });
+                    });
+                }
+                Err(crate::ResolveTokenError::Transport(err)) => {
+                    let name = srv.name.clone();
+                    self.mutate_session(&record.id, |s| {
+                        s.push_timeline(TimelineItem::SystemNotice {
+                            level: NoticeLevel::Warning,
+                            message: format!(
+                                "MCP「{name}」刷新 OAuth 凭据时网络异常（请检查代理或网络）：{err}"
+                            ),
+                        });
+                    });
+                }
+            }
+        }
+        let mut env_overlay = resolved_proxy.to_env_overlay();
+        if matches!(resolved_proxy, crate::ResolvedAgentProxy::System)
+            && let Some(no_proxy_overlay) = self.system_no_proxy_overlay(&project.env).await
+        {
+            env_overlay.set.extend(no_proxy_overlay.set);
+        }
+        let target = aio_agent::Target::new(&project.env, &binary, &record.cwd)
+            .with_env_overlay(env_overlay)
             .with_mcp_servers(&injected_mcp);
         let Connection { client, mut events } = self.provider(kind).connect(target).await?;
+        cleanup.client = Some(Arc::clone(&client));
         let config = client
             .start(&record.cwd, record.native_session_id.as_deref())
             .await?;
@@ -1500,7 +1998,6 @@ impl WorkbenchService {
                 && saved != current
                 && let Err(err) = client.configure(&native_id, key, value).await
             {
-                // Keep server choices available so a rejected default can be corrected.
                 self.mutate_session(&record.id, |s| {
                     s.config.available_modes = config.available_modes.clone();
                     s.config.available_models = config.available_models.clone();
@@ -1535,10 +2032,6 @@ impl WorkbenchService {
                 snapshot.record.status == SessionStatus::Connecting,
                 "连接已取消"
             );
-            // Local SQLite timeline is authoritative once populated: it holds multi-agent turns,
-            // AgentSwitched dividers, masked vault badges, and clean display text (never raw
-            // `<handoff_context>` wire prompts). Only hydrate from backend replay when the local
-            // timeline is still empty (e.g. freshly imported native session).
             let preserve_local_timeline =
                 record.native_session_id.is_some() && !snapshot.timeline.is_empty();
             for event in initial {
@@ -1546,6 +2039,16 @@ impl WorkbenchService {
                     continue;
                 }
                 apply_agent_event(snapshot, &event);
+            }
+            if self
+                .extension_config_epoch
+                .load(std::sync::atomic::Ordering::Acquire)
+                != ext_epoch
+            {
+                snapshot.push_timeline(TimelineItem::SystemNotice {
+                    level: NoticeLevel::Info,
+                    message: "会话启动期间扩展配置发生变更，若需加载最新 MCP 请在当前轮次后重连或新建会话。".to_owned(),
+                });
             }
             live.insert(
                 sid.clone(),
@@ -1555,6 +2058,7 @@ impl WorkbenchService {
                 },
             );
         }
+        cleanup.armed = false;
         self.persist_session(&sid);
         let _ = self.events_tx.send(WorkbenchEvent::SessionUpdated {
             session_id: sid.clone(),
@@ -1586,6 +2090,20 @@ impl WorkbenchService {
                 let Some(live_client) = live_client else {
                     break;
                 };
+                // Adapters that only learn their native id after the first turn (Claude Code)
+                // reveal it here; later prompts/configuration must carry it.
+                if let AgentEvent::SessionPersisted { session_id: native } = &event
+                    && !native.is_empty()
+                {
+                    let mut live = this.live.write().unwrap();
+                    if let Some(entry) = live
+                        .get_mut(&sid)
+                        .filter(|entry| Arc::ptr_eq(&entry.client, &live_client))
+                        && entry.native_session_id.is_empty()
+                    {
+                        entry.native_session_id = native.clone();
+                    }
+                }
                 // 释放 live 锁后再读写 sessions，避免逐 token 持有写锁并杜绝锁嵌套。
                 let mut auto_approve: Option<(Arc<dyn AgentClient>, RpcId, String)> = None;
                 let turn_usage_record = match &event {
@@ -1660,7 +2178,8 @@ impl WorkbenchService {
                     }
                     AgentEvent::ToolCall { .. }
                     | AgentEvent::PermissionRequested { .. }
-                    | AgentEvent::PermissionResolved { .. } => {
+                    | AgentEvent::PermissionResolved { .. }
+                    | AgentEvent::Notice { .. } => {
                         this.schedule_persist_session(&sid);
                     }
                     _ => {
@@ -1781,6 +2300,7 @@ impl WorkbenchService {
             wire_text,
             vault_refs,
             referenced_session_ids,
+            authorized_creds,
             image_paths,
             delivery,
         } = req;
@@ -1825,6 +2345,7 @@ impl WorkbenchService {
                         wire_text: wire_opt,
                         vault_refs,
                         referenced_session_ids,
+                        authorized_creds,
                         image_paths,
                     });
                 });
@@ -1840,6 +2361,7 @@ impl WorkbenchService {
                             wire_text: wire_opt,
                             vault_refs,
                             referenced_session_ids,
+                            authorized_creds,
                             image_paths,
                         },
                     );
@@ -1863,6 +2385,7 @@ impl WorkbenchService {
                     wire_text,
                     vault_refs,
                     referenced_session_ids,
+                    authorized_creds,
                     image_paths,
                 )
                 .await
@@ -1909,16 +2432,11 @@ impl WorkbenchService {
         session_id: &str,
         prompt: QueuedPrompt,
     ) -> PromptDispatchOutcome {
-        let wire = prompt.wire_text.unwrap_or_else(|| prompt.text.clone());
-        self.spawn_send_prompt_with_sessions(
-            session_id.to_string(),
-            prompt.text,
-            wire,
-            prompt.vault_refs,
-            prompt.referenced_session_ids,
-            prompt.image_paths,
+        self.dispatch_prompt(PromptRequest::from_queued(
+            session_id,
+            prompt,
             PromptDelivery::SteerImmediate,
-        )
+        ))
     }
 
     /// Atomically moves `from_id` to `target_id`'s position within `session_id`'s pending queue.
@@ -2003,6 +2521,7 @@ impl WorkbenchService {
         popped
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn send_prompt_inner(
         self: &Arc<Self>,
         session_id: &str,
@@ -2010,6 +2529,7 @@ impl WorkbenchService {
         wire_text: String,
         vault_refs: Vec<String>,
         referenced_session_ids: Vec<String>,
+        authorized_creds: Vec<crate::remote::AuthorizedCredentialRef>,
         image_paths: Vec<String>,
     ) -> Result<()> {
         let (project, snap_before) = {
@@ -2115,6 +2635,12 @@ impl WorkbenchService {
                 .ok_or_else(|| anyhow!("session disconnected"))?;
             (Arc::clone(&live.client), live.native_session_id.clone())
         };
+
+        // Grant credential authorizations strictly when the prompt actually dispatches (never
+        // while merely queued, preventing active-turn escalation and recall/delete leakage).
+        if !authorized_creds.is_empty() {
+            self.authorize_session_credentials(session_id, &authorized_creds);
+        }
 
         client
             .prompt(
@@ -2324,8 +2850,30 @@ impl WorkbenchService {
         .unwrap_or(false)
     }
 
+    /// Explicitly authorizes the given credential references (`@主机` / `@数据库` / `@密钥库`)
+    /// for use by zero-plaintext local MCP broker tools inside `session_id` (or `BotWorkspace`
+    /// when `session_id` belongs to `BOT_PROJECT_ID`).
+    pub fn authorize_session_credentials(
+        &self,
+        session_id: &str,
+        creds: &[crate::remote::AuthorizedCredentialRef],
+    ) {
+        if creds.is_empty() {
+            return;
+        }
+        let owner = if self
+            .session_record(session_id)
+            .is_some_and(|r| r.project_id == crate::remote::BOT_PROJECT_ID)
+        {
+            crate::remote::mcp_server::CredentialGrantOwner::BotWorkspace
+        } else {
+            crate::remote::mcp_server::CredentialGrantOwner::Session(session_id.to_owned())
+        };
+        self.remote.mcp_hub.grant_credentials(owner, creds);
+    }
+
     fn disconnect_session_inner(&self, session_id: &str) -> Option<LiveSession> {
-        self.remote.mcp_hub.revoke_session(session_id);
+        self.remote.mcp_hub.revoke_session_token(session_id);
         self.in_flight_turns.lock().unwrap().remove(session_id);
         self.cancel_requested_at.lock().unwrap().remove(session_id);
         let live = self.live.write().expect("live lock").remove(session_id);
@@ -2343,6 +2891,131 @@ impl WorkbenchService {
         });
         self.persist_session(session_id);
         live
+    }
+
+    /// Disconnects idle live sessions matching `(env, scope)` after MCP/Skill config changes so
+    /// their next prompt automatically reconnects with the updated MCP servers. Active running,
+    /// connecting, or in-flight-dispatch sessions are left untouched; returns
+    /// `(disconnected_idle_count, active_running_count)`.
+    pub fn disconnect_idle_sessions_for_extension_scope(
+        &self,
+        env: &ExecutionEnv,
+        scope: &crate::extensions::ExtensionScope,
+    ) -> (usize, usize) {
+        match scope {
+            crate::extensions::ExtensionScope::Global => {
+                self.disconnect_idle_sessions_matching(SessionInvalidationScope::GlobalEnv(env))
+            }
+            crate::extensions::ExtensionScope::Project { project_id, .. } => {
+                self.disconnect_idle_sessions_matching(SessionInvalidationScope::Project(
+                    project_id,
+                ))
+            }
+        }
+    }
+
+    /// Disconnects all idle live sessions across every project and environment (used after global
+    /// OAuth credential changes, which are keyed by canonical MCP server URL).
+    pub fn disconnect_all_idle_sessions(&self) -> (usize, usize) {
+        self.disconnect_idle_sessions_matching(SessionInvalidationScope::All)
+    }
+
+    fn disconnect_idle_sessions_matching(
+        &self,
+        scope: SessionInvalidationScope<'_>,
+    ) -> (usize, usize) {
+        self.extension_config_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+
+        let live_ids: HashSet<String> = self
+            .live
+            .read()
+            .expect("live lock")
+            .keys()
+            .cloned()
+            .collect();
+
+        // Snapshot matching candidates in a single non-re-entrant read pass (never nest
+        // `self.sessions.read()` inside itself, which can deadlock against a waiting writer).
+        let candidates: Vec<(String, String, SessionStatus)> = {
+            let sessions = self.sessions.read().expect("sessions lock");
+            sessions
+                .iter()
+                .filter(|(sid, snap)| {
+                    live_ids.contains(*sid) || snap.record.status == SessionStatus::Connecting
+                })
+                .map(|(sid, snap)| (sid.clone(), snap.record.project_id.clone(), snap.record.status))
+                .collect()
+        };
+
+        let matching_global_projects: Option<HashSet<String>> = match scope {
+            SessionInvalidationScope::GlobalEnv(target_env) => Some(
+                self.projects
+                    .read()
+                    .expect("projects lock")
+                    .iter()
+                    .filter(|p| &p.env == target_env)
+                    .map(|p| p.id.clone())
+                    .collect(),
+            ),
+            SessionInvalidationScope::All | SessionInvalidationScope::Project(_) => None,
+        };
+
+        let in_flight_snapshot: HashSet<String> = self
+            .in_flight_turns
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|&(_, &cnt)| cnt > 0)
+            .map(|(sid, _)| sid.clone())
+            .collect();
+
+        let mut to_disconnect = Vec::new();
+        let mut active_running = 0usize;
+        for (sid, project_id, status) in candidates {
+            let matches_scope = match scope {
+                SessionInvalidationScope::All => true,
+                SessionInvalidationScope::GlobalEnv(_) => matching_global_projects
+                    .as_ref()
+                    .is_some_and(|set| set.contains(&project_id)),
+                SessionInvalidationScope::Project(pid) => project_id == pid,
+            };
+            if !matches_scope {
+                continue;
+            }
+            let is_busy = in_flight_snapshot.contains(&sid)
+                || matches!(
+                    status,
+                    SessionStatus::Running
+                        | SessionStatus::Connecting
+                        | SessionStatus::WaitingPermission
+                );
+            if is_busy {
+                active_running += 1;
+            } else {
+                to_disconnect.push(sid);
+            }
+        }
+        let mut disconnected = 0usize;
+        for sid in to_disconnect {
+            // Re-verify `in_flight_turns` right before disconnecting to narrow the TOCTOU window.
+            let busy_now = self
+                .in_flight_turns
+                .lock()
+                .unwrap()
+                .get(&sid)
+                .copied()
+                .unwrap_or(0)
+                > 0;
+            if busy_now {
+                active_running += 1;
+                continue;
+            }
+            if self.disconnect_session(&sid).is_ok() {
+                disconnected += 1;
+            }
+        }
+        (disconnected, active_running)
     }
 
     pub fn disconnect_session(&self, session_id: &str) -> Result<()> {
@@ -2438,6 +3111,14 @@ impl WorkbenchService {
         // Always disconnect AND await child CLI shutdown first so Windows file locks on native
         // stores and git worktrees are released before deletion runs.
         self.disconnect_session_and_wait(session_id).await;
+        if snap
+            .as_ref()
+            .is_some_and(|s| s.record.project_id == crate::remote::BOT_PROJECT_ID)
+        {
+            self.remote
+                .mcp_hub
+                .clear_credentials(&crate::remote::mcp_server::CredentialGrantOwner::BotWorkspace);
+        }
 
         let mut report = RemoveSessionReport::default();
         if delete_native
@@ -2515,6 +3196,11 @@ impl WorkbenchService {
     }
 
     fn evict_session_state(&self, session_id: &str) {
+        self.remote
+            .mcp_hub
+            .clear_credentials(&crate::remote::mcp_server::CredentialGrantOwner::Session(
+                session_id.to_owned(),
+            ));
         self.connecting.lock().unwrap().remove(session_id);
         self.in_flight_turns.lock().unwrap().remove(session_id);
         self.cancel_requested_at.lock().unwrap().remove(session_id);
@@ -2867,6 +3553,8 @@ mod tests {
         AgentRegistry::new([
             Arc::new(aio_agent_agy::Agy) as Arc<dyn AgentProvider>,
             Arc::new(aio_agent_codex::Codex),
+            Arc::new(aio_agent_claude::Claude),
+            Arc::new(aio_agent_kimi::Kimi),
         ])
         .unwrap()
     }
@@ -3921,40 +4609,84 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pins_and_unpins_projects_with_persistence_and_ordering() {
+    async fn reorders_and_moves_projects_freely_with_persistence() {
         let db = Database::open_in_memory().expect("db");
         let svc = WorkbenchService::new(db.clone(), tokio::runtime::Handle::current(), registry())
             .expect("svc");
         let p1 = svc
             .add_project("alpha".into(), "/tmp/alpha".into(), ExecutionEnv::Local)
             .expect("p1");
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         let p2 = svc
             .add_project("beta".into(), "/tmp/beta".into(), ExecutionEnv::Local)
             .expect("p2");
+        let p3 = svc
+            .add_project("gamma".into(), "/tmp/gamma".into(), ExecutionEnv::Local)
+            .expect("p3");
 
-        let initial = svc.list_projects();
-        assert_eq!(initial[0].id, p2.id);
-        assert_eq!(initial[1].id, p1.id);
+        let ids = |s: &WorkbenchService| -> Vec<String> {
+            s.list_projects().into_iter().map(|p| p.id).collect()
+        };
+        assert_eq!(ids(&svc), vec![p3.id.clone(), p2.id.clone(), p1.id.clone()]);
 
-        let pinned = svc.set_project_pinned(&p1.id, true).expect("pin p1");
-        assert!(pinned.pinned);
-        let ordered = svc.list_projects();
-        assert_eq!(ordered[0].id, p1.id);
-        assert!(ordered[0].pinned);
+        // Drag p1 above p3 -> [p1, p3, p2], and verify persistence across SQLite reload.
+        assert!(svc.reorder_project(&p1.id, &p3.id).expect("reorder up"));
+        assert_eq!(ids(&svc), vec![p1.id.clone(), p3.id.clone(), p2.id.clone()]);
 
-        // Reloading from SQLite preserves pinned flag and ordering.
-        let reloaded =
-            WorkbenchService::new(db, tokio::runtime::Handle::current(), registry()).expect("reload");
-        let persisted = reloaded.list_projects();
-        assert_eq!(persisted[0].id, p1.id);
-        assert!(persisted[0].pinned);
+        // Renaming p2 updates its timestamp but must NOT jump it ahead of custom order.
+        svc.rename_project(&p2.id, "beta-renamed".into())
+            .expect("rename");
+        assert_eq!(ids(&svc), vec![p1.id.clone(), p3.id.clone(), p2.id.clone()]);
 
-        // Unpinning returns p1 below newer p2; nonexistent project ID errors cleanly.
-        let unpinned = reloaded.set_project_pinned(&p1.id, false).expect("unpin p1");
-        assert!(!unpinned.pinned);
-        assert_eq!(reloaded.list_projects()[0].id, p2.id);
-        assert!(reloaded.set_project_pinned("missing-id", true).is_err());
+        let reloaded = WorkbenchService::new(db.clone(), tokio::runtime::Handle::current(), registry())
+            .expect("reload");
+        assert_eq!(
+            ids(&reloaded),
+            vec![p1.id.clone(), p3.id.clone(), p2.id.clone()]
+        );
+
+        // Drag p1 down onto p2 -> [p3, p2, p1].
+        assert!(reloaded.reorder_project(&p1.id, &p2.id).expect("reorder down"));
+        assert_eq!(
+            ids(&reloaded),
+            vec![p3.id.clone(), p2.id.clone(), p1.id.clone()]
+        );
+
+        // Move up/down and move-to-top respect list boundaries.
+        assert!(!reloaded.move_project(&p3.id, true).expect("already top"));
+        assert!(!reloaded.move_project(&p1.id, false).expect("already bottom"));
+        assert!(reloaded.move_project(&p2.id, true).expect("move p2 up"));
+        assert_eq!(
+            ids(&reloaded),
+            vec![p2.id.clone(), p3.id.clone(), p1.id.clone()]
+        );
+        assert!(reloaded.move_project_to_top(&p1.id).expect("move p1 top"));
+        assert_eq!(
+            ids(&reloaded),
+            vec![p1.id.clone(), p2.id.clone(), p3.id.clone()]
+        );
+        assert!(!reloaded.move_project_to_top(&p1.id).expect("already top"));
+
+        let reloaded_again =
+            WorkbenchService::new(db, tokio::runtime::Handle::current(), registry())
+                .expect("reload2");
+        assert_eq!(
+            ids(&reloaded_again),
+            vec![p1.id.clone(), p2.id.clone(), p3.id.clone()]
+        );
+
+        // Same-id, missing-id, and internal project IDs are safe no-ops.
+        assert!(!reloaded_again.reorder_project(&p1.id, &p1.id).expect("self"));
+        assert!(!reloaded_again.reorder_project("missing", &p1.id).expect("missing"));
+        assert!(
+            !reloaded_again
+                .reorder_project(crate::wiki::WIKI_PROJECT_ID, &p1.id)
+                .expect("internal")
+        );
+        assert!(
+            !reloaded_again
+                .move_project(crate::remote::BOT_PROJECT_ID, true)
+                .expect("internal move")
+        );
     }
 
     #[tokio::test]
@@ -4006,6 +4738,16 @@ mod tests {
                 kind: AgentKind::Codex,
                 deleted: Arc::clone(&codex_deleted),
                 fail_id: Some("codex-fail"),
+            }),
+            Arc::new(RecordingDeleteProvider {
+                kind: AgentKind::Claude,
+                deleted: Arc::new(std::sync::Mutex::new(Vec::new())),
+                fail_id: None,
+            }),
+            Arc::new(RecordingDeleteProvider {
+                kind: AgentKind::Kimi,
+                deleted: Arc::new(std::sync::Mutex::new(Vec::new())),
+                fail_id: None,
             }),
         ])
         .unwrap();
@@ -4131,6 +4873,7 @@ mod tests {
                 wire_text: None,
                 vault_refs: Vec::new(),
                 referenced_session_ids: Vec::new(),
+                authorized_creds: Vec::new(),
                 image_paths: Vec::new(),
             });
         });
@@ -4164,5 +4907,171 @@ mod tests {
                 .queued_prompts
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn credential_grants_defer_while_queued_and_revoke_on_archive_reset_and_delete() {
+        let db = Database::open_in_memory().expect("db");
+        let svc = WorkbenchService::new(db, tokio::runtime::Handle::current(), registry())
+            .expect("svc");
+        let project = svc
+            .add_project("sec-demo".into(), "/tmp/sec-demo".into(), ExecutionEnv::Local)
+            .expect("project");
+        let s1 = svc
+            .create_session(&project.id, AgentKind::Agy, Some("s1".into()), false, None, vec![])
+            .await
+            .unwrap();
+        let s2 = svc
+            .create_session(&project.id, AgentKind::Agy, Some("s2".into()), false, None, vec![])
+            .await
+            .unwrap();
+        let cred_db = crate::remote::AuthorizedCredentialRef::Database("db-prod".into());
+
+        // While s1 is busy, queueing a prompt carrying `authorized_creds` MUST NOT pre-authorize s1.
+        svc.mutate_session(&s1.id, |s| {
+            s.record.status = SessionStatus::Running;
+        });
+        let outcome = svc.dispatch_prompt(
+            PromptRequest::text(s1.id.clone(), "查一下生产库")
+                .with_authorized_credentials(vec![cred_db.clone()])
+                .with_delivery(PromptDelivery::QueueIfBusy),
+        );
+        assert_eq!(outcome, PromptDispatchOutcome::Queued);
+        assert!(
+            !svc.remote.mcp_hub.is_credential_granted_for_test(
+                &crate::remote::mcp_server::CredentialGrantOwner::Session(s1.id.clone()),
+                &cred_db,
+            ),
+            "queued prompt must not grant credentials before actual dispatch"
+        );
+        // Removing queued prompt leaves zero grant leakage.
+        let qid = svc.session_snapshot(&s1.id).unwrap().queued_prompts[0].id.clone();
+        svc.remove_queued_prompt(&s1.id, &qid);
+        assert!(svc.session_snapshot(&s1.id).unwrap().queued_prompts.is_empty());
+
+        // Direct grant on s1 is revoked on archive.
+        svc.authorize_session_credentials(&s1.id, std::slice::from_ref(&cred_db));
+        assert!(svc.remote.mcp_hub.is_credential_granted_for_test(
+            &crate::remote::mcp_server::CredentialGrantOwner::Session(s1.id.clone()),
+            &cred_db,
+        ));
+        svc.set_session_archived(&s1.id, true).unwrap();
+        assert!(!svc.remote.mcp_hub.is_credential_granted_for_test(
+            &crate::remote::mcp_server::CredentialGrantOwner::Session(s1.id.clone()),
+            &cred_db,
+        ));
+
+        // Grant on s2 is revoked when parent project is deleted (`evict_session_state`).
+        svc.authorize_session_credentials(&s2.id, std::slice::from_ref(&cred_db));
+        assert!(svc.remote.mcp_hub.is_credential_granted_for_test(
+            &crate::remote::mcp_server::CredentialGrantOwner::Session(s2.id.clone()),
+            &cred_db,
+        ));
+        svc.delete_project(&project.id).unwrap();
+        assert!(!svc.remote.mcp_hub.is_credential_granted_for_test(
+            &crate::remote::mcp_server::CredentialGrantOwner::Session(s2.id.clone()),
+            &cred_db,
+        ));
+
+        // Bot PROD grant is revoked immediately on `reset_bot_session`.
+        let bot = svc.ensure_active_bot_session().unwrap();
+        svc.authorize_session_credentials(&bot.id, std::slice::from_ref(&cred_db));
+        assert!(svc.remote.mcp_hub.is_credential_granted_for_test(
+            &crate::remote::mcp_server::CredentialGrantOwner::BotWorkspace,
+            &cred_db,
+        ));
+        svc.reset_bot_session(None).unwrap();
+        assert!(!svc.remote.mcp_hub.is_credential_granted_for_test(
+            &crate::remote::mcp_server::CredentialGrantOwner::BotWorkspace,
+            &cred_db,
+        ));
+    }
+
+    #[tokio::test]
+    async fn disconnect_idle_sessions_respects_scope_in_flight_turns_and_project_mcp_trust() {
+        struct DummyClient;
+        #[aio_agent::async_trait]
+        impl AgentClient for DummyClient {
+            async fn start(&self, _cwd: &str, _native_id: Option<&str>) -> Result<SessionConfigState> {
+                Ok(SessionConfigState::default())
+            }
+            async fn configure(&self, _id: &str, _k: ConfigKey, _v: &str) -> Result<()> {
+                Ok(())
+            }
+            async fn prompt(&self, _id: &str, _input: PromptInput) -> Result<()> {
+                Ok(())
+            }
+            fn cancel(&self, _id: &str) -> Result<()> {
+                Ok(())
+            }
+            fn respond_permission(&self, _id: RpcId, _opt: &str) -> Result<()> {
+                Ok(())
+            }
+            async fn shutdown(&self) {}
+        }
+
+        let db = Database::open_in_memory().expect("db");
+        let svc = WorkbenchService::new(db, tokio::runtime::Handle::current(), registry())
+            .expect("svc");
+        let p_local = svc
+            .add_project("local-p".into(), "/tmp/local-p".into(), ExecutionEnv::Local)
+            .unwrap();
+        let p_other = svc
+            .add_project(
+                "wsl-p".into(),
+                "/home/dev/wsl-p".into(),
+                ExecutionEnv::Wsl {
+                    distro: "Ubuntu-24.04".into(),
+                },
+            )
+            .unwrap();
+
+        let s_idle = svc
+            .create_session(&p_local.id, AgentKind::Agy, Some("idle".into()), false, None, vec![])
+            .await
+            .unwrap();
+        let s_in_flight = svc
+            .create_session(&p_local.id, AgentKind::Agy, Some("flight".into()), false, None, vec![])
+            .await
+            .unwrap();
+        let s_wsl = svc
+            .create_session(&p_other.id, AgentKind::Agy, Some("wsl".into()), false, None, vec![])
+            .await
+            .unwrap();
+
+        let dummy: Arc<dyn AgentClient> = Arc::new(DummyClient);
+        for sid in [&s_idle.id, &s_in_flight.id, &s_wsl.id] {
+            svc.live.write().unwrap().insert(
+                sid.clone(),
+                LiveSession {
+                    client: Arc::clone(&dummy),
+                    native_session_id: format!("nat-{sid}"),
+                },
+            );
+        }
+        // Mark `s_in_flight` as having an active in-flight turn even while `record.status` is still Idle.
+        svc.in_flight_turns
+            .lock()
+            .unwrap()
+            .insert(s_in_flight.id.clone(), 1);
+
+        // Project-scoped trust + disconnect affects only `p_local`: disconnects `s_idle`, keeps `s_in_flight` & `s_wsl`.
+        assert!(!svc.is_project_mcp_trusted(&p_local.id));
+        let (disconnected, active_running) = svc.trust_project_mcp(&p_local.id).unwrap();
+        assert!(svc.is_project_mcp_trusted(&p_local.id));
+        assert_eq!(disconnected, 1);
+        assert_eq!(active_running, 1);
+        assert!(!svc.live.read().unwrap().contains_key(&s_idle.id));
+        assert!(svc.live.read().unwrap().contains_key(&s_in_flight.id));
+        assert!(svc.live.read().unwrap().contains_key(&s_wsl.id));
+
+        // Global Local scope does not touch WSL sessions.
+        let (disc_global, active_global) = svc.disconnect_idle_sessions_for_extension_scope(
+            &ExecutionEnv::Local,
+            &crate::extensions::ExtensionScope::Global,
+        );
+        assert_eq!(disc_global, 0);
+        assert_eq!(active_global, 1);
+        assert!(svc.live.read().unwrap().contains_key(&s_wsl.id));
     }
 }

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::types::{
+use aio_agent::{
     AgentEvent, ContextUsage, NativeSessionSummary, PermissionOption, PermissionRequest,
     SelectOption, SessionConfigState, SlashCommandInfo, ToolCallState, ToolLocation, TurnUsage,
 };
@@ -61,38 +61,80 @@ pub enum IncomingMessage {
 
 pub fn parse_incoming_line(line: &str) -> Result<IncomingMessage, serde_json::Error> {
     let val: Value = serde_json::from_str(line)?;
-    let has_method = val.get("method").and_then(Value::as_str);
-    let id = val
-        .get("id")
+    let Value::Object(mut obj) = val else {
+        return Ok(IncomingMessage::Notification {
+            method: "unknown".to_string(),
+            params: val,
+        });
+    };
+    let method = obj
+        .remove("method")
+        .and_then(|v| match v {
+            Value::String(s) => Some(s),
+            _ => None,
+        });
+    let id = obj
+        .remove("id")
         .filter(|v| !v.is_null())
-        .and_then(|v| serde_json::from_value::<RpcId>(v.clone()).ok());
+        .and_then(|v| serde_json::from_value::<RpcId>(v).ok());
 
-    match (has_method, id) {
+    match (method, id) {
         (Some(method), Some(id)) => Ok(IncomingMessage::Request {
             id,
-            method: method.to_string(),
-            params: val.get("params").cloned().unwrap_or(Value::Null),
+            method,
+            params: obj.remove("params").unwrap_or(Value::Null),
         }),
         (Some(method), None) => Ok(IncomingMessage::Notification {
-            method: method.to_string(),
-            params: val.get("params").cloned().unwrap_or(Value::Null),
+            method,
+            params: obj.remove("params").unwrap_or(Value::Null),
         }),
         (None, Some(id)) => {
-            let error = val
-                .get("error")
-                .cloned()
+            let error = obj
+                .remove("error")
                 .and_then(|e| serde_json::from_value::<RpcError>(e).ok());
             Ok(IncomingMessage::Response {
                 id,
-                result: val.get("result").cloned(),
+                result: obj.remove("result"),
                 error,
             })
         }
         (None, None) => Ok(IncomingMessage::Notification {
             method: "unknown".to_string(),
-            params: val,
+            params: Value::Object(obj),
         }),
     }
+}
+
+/// Normalizes an ACP `configOptions[].id` (Antigravity: `thought_level`; Kimi: `thinking`)
+/// together with the optional `category` field into the three slots the workbench understands.
+pub fn config_slot(opt: &Value) -> Option<&'static str> {
+    let category = opt.get("category").and_then(Value::as_str);
+    let id = opt.get("id").and_then(Value::as_str);
+    let candidate = |s: &str| match s {
+        "model" => Some("model"),
+        "thought_level" | "thinking" => Some("thought_level"),
+        "mode" => Some("mode"),
+        _ => None,
+    };
+    category.and_then(candidate).or_else(|| id.and_then(candidate))
+}
+
+/// Maps each workbench slot (`model` / `thought_level` / `mode`) to the raw `configOptions[].id`
+/// the agent expects in `session/set_config_option`, learned from the agent's own advertisement.
+pub fn config_ids(result: &Value) -> Vec<(&'static str, String)> {
+    result
+        .get("configOptions")
+        .and_then(Value::as_array)
+        .map(|opts| {
+            opts.iter()
+                .filter_map(|opt| {
+                    let slot = config_slot(opt)?;
+                    let raw = opt.get("id")?.as_str()?.to_string();
+                    Some((slot, raw))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn parse_config_state(result: &Value) -> SessionConfigState {
@@ -100,7 +142,9 @@ pub fn parse_config_state(result: &Value) -> SessionConfigState {
 
     if let Some(opts) = result.get("configOptions").and_then(Value::as_array) {
         for opt in opts {
-            let id = opt.get("id").and_then(Value::as_str).unwrap_or_default();
+            let Some(slot) = config_slot(opt) else {
+                continue;
+            };
             let current = opt
                 .get("currentValue")
                 .and_then(Value::as_str)
@@ -131,7 +175,7 @@ pub fn parse_config_state(result: &Value) -> SessionConfigState {
                 })
                 .unwrap_or_default();
 
-            match id {
+            match slot {
                 "model" => {
                     state.model = current;
                     state.available_models = parsed_options;
@@ -140,11 +184,10 @@ pub fn parse_config_state(result: &Value) -> SessionConfigState {
                     state.thought_level = current;
                     state.available_thought_levels = parsed_options;
                 }
-                "mode" => {
+                _ => {
                     state.mode = current;
                     state.available_modes = parsed_options;
                 }
-                _ => {}
             }
         }
     }
@@ -243,16 +286,18 @@ pub fn parse_turn_usage(val: &Value) -> Option<TurnUsage> {
 
 pub fn parse_tool_call(val: &Value) -> Option<ToolCallState> {
     let tool_call_id = val.get("toolCallId").and_then(Value::as_str)?.to_string();
-    let name = val
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or("tool")
-        .to_string();
-    let kind = val.get("kind").and_then(Value::as_str).map(ToOwned::to_owned);
     let title = val
         .get("title")
         .and_then(Value::as_str)
         .map(ToOwned::to_owned);
+    // Some agents (Kimi) omit `name` on permission requests and only carry a human `title`.
+    let name = val
+        .get("name")
+        .and_then(Value::as_str)
+        .or(title.as_deref())
+        .unwrap_or("tool")
+        .to_string();
+    let kind = val.get("kind").and_then(Value::as_str).map(ToOwned::to_owned);
     let status = val
         .get("status")
         .and_then(Value::as_str)
@@ -492,6 +537,7 @@ pub fn parse_session_list(result: &Value) -> Vec<NativeSessionSummary> {
                     let title = item
                         .get("title")
                         .and_then(Value::as_str)
+                        .filter(|t| !t.is_empty())
                         .unwrap_or("Untitled")
                         .to_string();
                     let updated_at = item
@@ -605,5 +651,61 @@ mod tests {
         assert_eq!(cfg.thought_level.as_deref(), Some("high"));
         assert_eq!(cfg.mode.as_deref(), Some("default"));
         assert_eq!(cfg.available_thought_levels.len(), 2);
+    }
+
+    #[test]
+    fn parses_kimi_config_options_keyed_by_category_and_thinking_id() {
+        let payload = json!({
+            "configOptions": [
+                {"type": "select", "id": "model", "category": "model", "currentValue": "kimi-code/k3.2-flash",
+                 "options": [{"value": "kimi-code/k3", "name": "K3"}, {"value": "kimi-code/k3.2-flash", "name": "K3.2 Flash"}]},
+                {"type": "select", "id": "thinking", "category": "thought_level", "currentValue": "high",
+                 "options": [{"value": "low", "name": "Thinking Low"}, {"value": "high", "name": "Thinking High"}]},
+                {"type": "select", "id": "mode", "category": "mode", "currentValue": "default",
+                 "options": [{"value": "default", "name": "Default", "description": "Manual approvals."}, {"value": "yolo", "name": "YOLO"}]}
+            ]
+        });
+        let cfg = parse_config_state(&payload);
+        assert_eq!(cfg.model.as_deref(), Some("kimi-code/k3.2-flash"));
+        assert_eq!(cfg.available_models.len(), 2);
+        assert_eq!(cfg.thought_level.as_deref(), Some("high"));
+        assert_eq!(cfg.available_thought_levels.len(), 2);
+        assert_eq!(cfg.mode.as_deref(), Some("default"));
+        assert_eq!(cfg.available_modes[1].description.as_deref(), None);
+        assert_eq!(cfg.available_modes[0].description.as_deref(), Some("Manual approvals."));
+    }
+
+    #[test]
+    fn kimi_permission_tool_call_without_name_falls_back_to_title() {
+        let params = json!({
+            "sessionId": "s1",
+            "options": [
+                {"optionId": "approve_once", "name": "Approve once", "kind": "allow_once"},
+                {"optionId": "approve_always", "name": "Approve for this session", "kind": "allow_always"},
+                {"optionId": "reject", "name": "Reject", "kind": "reject_once"}
+            ],
+            "toolCall": {"toolCallId": "0:tool_x", "title": "Bash", "content": [{"type": "content", "content": {"type": "text", "text": "Requesting approval to Running: ls"}}]}
+        });
+        let perm = parse_permission_request(RpcId::Number(7), &params).expect("permission");
+        assert_eq!(perm.tool_call.name, "Bash");
+        assert_eq!(perm.tool_call.title.as_deref(), Some("Bash"));
+        assert_eq!(perm.tool_call.status, "in_progress");
+        assert_eq!(perm.options.len(), 3);
+        assert!(perm.options[0].decision_kind().is_allow());
+        assert!(perm.options[1].decision_kind().is_allow());
+        assert!(perm.options[2].decision_kind().is_reject());
+        assert_eq!(
+            perm.tool_call.raw_output.as_deref(),
+            Some("Requesting approval to Running: ls")
+        );
+    }
+
+    #[test]
+    fn kimi_session_list_tolerates_null_title() {
+        let res = json!({"sessions": [{"sessionId": "session_1", "cwd": "/tmp/x", "title": null, "updatedAt": "2026-12-28T09:40:56.751Z"}], "nextCursor": null});
+        let list = parse_session_list(&res);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].title, "Untitled");
+        assert_eq!(list[0].updated_at.as_deref(), Some("2026-12-28T09:40:56.751Z"));
     }
 }

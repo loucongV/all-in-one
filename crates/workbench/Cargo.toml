@@ -25,10 +25,12 @@ tracing.workspace = true
 uuid.workspace = true
 url = "2"
 percent-encoding = "2"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots", "socks"] }
 qrcode = { version = "0.14", default-features = false }
 
 [dev-dependencies]
 aio-agent-agy.workspace = true
 aio-agent-codex.workspace = true
+aio-agent-claude.workspace = true
+aio-agent-kimi.workspace = true
 tempfile = "3.19"

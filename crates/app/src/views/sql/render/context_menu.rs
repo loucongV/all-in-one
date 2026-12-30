@@ -36,8 +36,8 @@ impl SqlWorkbenchView {
         let vp_h = f32::from(vp.height);
         let approx_h = match &menu.target {
             SqlTreeMenuTarget::AddNew => 200.0,
-            SqlTreeMenuTarget::Source { .. } => 270.0,
-            SqlTreeMenuTarget::Database { .. } => 180.0,
+            SqlTreeMenuTarget::Source { .. } => 300.0,
+            SqlTreeMenuTarget::Database { .. } => 210.0,
             SqlTreeMenuTarget::Table { .. } => 240.0,
             SqlTreeMenuTarget::RedisSource { .. } => 160.0,
         };
@@ -139,6 +139,8 @@ impl SqlWorkbenchView {
                 );
                 let connected = self.connected_sources.contains(sid);
                 let sid_refresh = sid.clone();
+                let sid_schemas = sid.clone();
+                let schemas_pos = menu.position;
                 let sid_edit = sid.clone();
                 let sid_hist = sid.clone();
                 let sid_copy = sid.clone();
@@ -179,6 +181,27 @@ impl SqlWorkbenchView {
                                 this.expand_and_introspect_source(
                                     sid_refresh.clone(),
                                     true,
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        menu_item_row("sql-ctx-src-schemas", false)
+                            .on_hover(cx.listener(|this, hovered, _, cx| {
+                                if *hovered {
+                                    this.set_submenu(None, cx);
+                                }
+                            }))
+                            .child(menu_label(
+                                IconName::ListTree,
+                                TEXT_SECONDARY,
+                                "选择显示的数据库",
+                            ))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_schema_picker(
+                                    sid_schemas.clone(),
+                                    schemas_pos,
                                     window,
                                     cx,
                                 );
@@ -283,6 +306,8 @@ impl SqlWorkbenchView {
                 );
                 let sid_ref = sid.clone();
                 let db_ref = db_name.clone();
+                let sid_hide = sid.clone();
+                let db_hide = db_name.clone();
                 let db_copy = db_name.clone();
                 let sid_drop = sid.clone();
                 let db_drop = db_name.clone();
@@ -336,6 +361,21 @@ impl SqlWorkbenchView {
                                 cx.notify();
                             })),
                     )
+                    .when(!db_name.is_empty(), |d| {
+                        d.child(
+                            menu_item_row("sql-ctx-db-hide", false)
+                                .on_hover(cx.listener(|this, hovered, _, cx| {
+                                    if *hovered {
+                                        this.set_submenu(None, cx);
+                                    }
+                                }))
+                                .child(menu_label(IconName::EyeOff, TEXT_SECONDARY, "隐藏此库"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.tree_context_menu = None;
+                                    this.hide_database_in_tree(&sid_hide, &db_hide, cx);
+                                })),
+                        )
+                    })
                     .when(!db_name.is_empty(), |d| {
                         d.child(menu_divider()).child(
                             menu_danger_row("sql-ctx-db-drop")

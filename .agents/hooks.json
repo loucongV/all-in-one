@@ -1,0 +1,16 @@
+{
+  "wsl-win-interop-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/guard-wsl-win-exe.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

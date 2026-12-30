@@ -191,6 +191,10 @@ impl AioApp {
             self.code.update(cx, |view, cx| {
                 view.open_file(host_file, EditorPane::Primary, target_pos, true, window, cx);
             });
+        } else {
+            self.code.update(cx, |view, cx| {
+                view.close_diff_view(cx);
+            });
         }
 
         if self.domain != DomainTab::Code {
@@ -258,7 +262,11 @@ impl AioApp {
         let host_dir = project.env.to_host_path(&project.root_path);
         let preferred_name = (!project.name.trim().is_empty()).then(|| project.name.clone());
         let open_result = self.code.update(cx, |view, cx| {
-            view.open_or_select_workspace_path(host_dir, preferred_name, window, cx)
+            let res = view.open_or_select_workspace_path(host_dir, preferred_name, window, cx);
+            if res.is_ok() {
+                view.close_diff_view(cx);
+            }
+            res
         });
         match open_result {
             Ok(ws_name) => {

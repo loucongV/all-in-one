@@ -1,4 +1,9 @@
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
 use aio_agent::*;
+use aio_agent_acp::AcpSpawn;
 use anyhow::{Result, ensure};
 use async_trait::async_trait;
 use serde_json::Value;
@@ -6,6 +11,44 @@ use serde_json::Value;
 use crate::{AgyAcpClient, parse_usage_json};
 
 pub struct Agy;
+
+const ACP_ARGS: [&str; 2] = ["acp", "--stdio"];
+
+/// Polls two futures concurrently without adding a crate dependency to `aio-agent-agy`.
+async fn join2<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
+    let mut a = Box::pin(a);
+    let mut b = Box::pin(b);
+    let mut out_a: Option<A::Output> = None;
+    let mut out_b: Option<B::Output> = None;
+    std::future::poll_fn(|cx: &mut Context<'_>| {
+        if out_a.is_none()
+            && let Poll::Ready(v) = Pin::as_mut(&mut a).poll(cx)
+        {
+            out_a = Some(v);
+        }
+        if out_b.is_none()
+            && let Poll::Ready(v) = Pin::as_mut(&mut b).poll(cx)
+        {
+            out_b = Some(v);
+        }
+        if out_a.is_some() && out_b.is_some() {
+            Poll::Ready((out_a.take().unwrap(), out_b.take().unwrap()))
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
+}
+
+fn spawn(binary: &str) -> AcpSpawn<'_> {
+    AcpSpawn {
+        binary,
+        args: &ACP_ARGS,
+        label: "agy acp",
+        compact_command: None,
+        compact_grace: false,
+    }
+}
 
 #[test]
 fn mcp_summaries_omit_credentials_in_arguments_urls_and_environment() {
@@ -87,25 +130,26 @@ impl AgentProvider for Agy {
                 Err(_) => report.warnings.push(format!("{source} 无法解析")),
             }
         }
-        let (client, init, _) = AgyAcpClient::connect_with_options(
-            target.env,
-            target.binary,
-            root,
-            &[],
-            &target.env_overlay,
-        )
-        .await?;
-        report.health.auth_methods = init.auth_methods;
-        client.shutdown().await;
-        let usage = target
-            .env
-            .exec_with_env(
+        let (acp_res, usage_res) = join2(
+            AgyAcpClient::connect_with_options(
+                target.env,
+                spawn(target.binary),
+                root,
+                &[],
+                &target.env_overlay,
+            ),
+            target.env.exec_with_env(
                 target.binary,
                 &["usage", "--json"],
                 None,
                 &target.env_overlay,
-            )
-            .await?;
+            ),
+        )
+        .await;
+        let (client, init, _) = acp_res?;
+        report.health.auth_methods = init.auth_methods;
+        client.shutdown().await;
+        let usage = usage_res?;
         let raw = usage.stdout.trim();
         let account = serde_json::from_str::<Value>(&raw[raw.find('{').unwrap_or(0)..]).ok();
         if !usage.success() || account.as_ref().is_some_and(|v| v["status"] == "ERROR") {
@@ -138,7 +182,7 @@ impl AgentProvider for Agy {
     async fn connect(&self, target: Target<'_>) -> Result<Connection> {
         let (client, _, events) = AgyAcpClient::connect_with_options(
             target.env,
-            target.binary,
+            spawn(target.binary),
             target.cwd,
             target.mcp_servers,
             &target.env_overlay,
@@ -156,7 +200,7 @@ impl AgentProvider for Agy {
     async fn list_sessions(&self, target: Target<'_>) -> Result<Vec<NativeSessionSummary>> {
         let (client, _, _) = AgyAcpClient::connect_with_options(
             target.env,
-            target.binary,
+            spawn(target.binary),
             target.cwd,
             &[],
             &target.env_overlay,
@@ -202,67 +246,35 @@ impl AgentProvider for Agy {
 }
 
 // Launch arguments, URLs and environment values can all contain credentials.
+// Later config layers override earlier ones.
 fn append_servers(config: &Value, source: &str, report: &mut AgentReport) {
     let Some(servers) = config["mcpServers"].as_object() else {
         return;
     };
     for (name, server) in servers {
-        if report.servers.iter().any(|s| s.name == *name) {
+        if server["disabled"].as_bool() == Some(true) || server["enabled"].as_bool() == Some(false)
+        {
+            report.servers.retain(|s| s.name != *name);
             continue;
         }
         let transport = if server["command"].is_string() {
             "stdio"
+        } else if server["type"]
+            .as_str()
+            .is_some_and(|t| t.eq_ignore_ascii_case("sse"))
+        {
+            "SSE"
         } else if server["url"].is_string() || server["serverUrl"].is_string() {
             "HTTP"
         } else {
             "未知"
         };
+        report.servers.retain(|s| s.name != *name);
         report.servers.push(McpServerSummary {
             name: name.clone(),
             transport: transport.into(),
             target: "已隐藏连接参数".into(),
             source: source.into(),
         });
-    }
-}
-
-#[async_trait]
-impl AgentClient for AgyAcpClient {
-    async fn start(&self, cwd: &str, native_id: Option<&str>) -> Result<SessionConfigState> {
-        let started = match native_id {
-            Some(id) => self.load_session(id, cwd).await?,
-            None => self.new_session(cwd).await?,
-        };
-        Ok(started.config)
-    }
-
-    async fn configure(&self, session_id: &str, key: ConfigKey, value: &str) -> Result<()> {
-        let id = match key {
-            ConfigKey::Mode => "mode",
-            ConfigKey::Model => "model",
-            ConfigKey::ThoughtLevel => "thought_level",
-        };
-        if let Some(config) = self.set_config_option(session_id, id, value).await? {
-            let applied = match key {
-                ConfigKey::Mode => config.mode,
-                ConfigKey::Model => config.model,
-                ConfigKey::ThoughtLevel => config.thought_level,
-            };
-            ensure!(applied.as_deref() == Some(value), "Agy 未接受配置 {id}");
-        }
-        Ok(())
-    }
-
-    async fn prompt(&self, id: &str, input: PromptInput) -> Result<()> {
-        AgyAcpClient::prompt(self, id, input).await.map(|_| ())
-    }
-    fn cancel(&self, id: &str) -> Result<()> {
-        AgyAcpClient::cancel(self, id)
-    }
-    fn respond_permission(&self, id: RpcId, option: &str) -> Result<()> {
-        AgyAcpClient::respond_permission(self, id, option)
-    }
-    async fn shutdown(&self) {
-        AgyAcpClient::shutdown(self).await;
     }
 }

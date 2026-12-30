@@ -33,63 +33,126 @@ async fn read_bounded_line(
     Ok(n)
 }
 
-/// Tiny WSL-local HTTP/1.1 → stdin/stdout JSON-RPC relay so WSL CLIs talk to WSL `127.0.0.1`
-/// while AIO handles every MCP call in-process on Windows (immune to NAT/Firewall).
+/// Multiplexed WSL-local HTTP/1.1 → stdin/stdout JSON-RPC relay so WSL CLIs talk to WSL
+/// `127.0.0.1` while AIO handles every MCP call concurrently in-process on Windows (immune to
+/// NAT/Firewall and immune to head-of-line blocking when one session runs a long broker tool).
 pub(super) const WSL_MCP_RELAY_PY: &str = r#"
 import http.server, json, sys, threading
 
-lock = threading.Lock()
-req_id = 0
+MAX_BODY = 2 * 1024 * 1024
+write_lock = threading.Lock()
+state_lock = threading.Lock()
+next_req_id = 0
+pending = {}
+closed = False
+
+def stdin_reader():
+    global closed
+    try:
+        while True:
+            line = sys.stdin.readline()
+            if not line:
+                break
+            try:
+                resp = json.loads(line)
+            except Exception:
+                continue
+            rid = resp.get("id")
+            with state_lock:
+                slot = pending.pop(rid, None)
+            if slot is not None:
+                slot["resp"] = resp
+                slot["ev"].set()
+    finally:
+        with state_lock:
+            closed = True
+            for slot in list(pending.values()):
+                slot["ev"].set()
+            pending.clear()
+
+threading.Thread(target=stdin_reader, daemon=True).start()
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, fmt, *args):
         pass
+    def _send_empty(self, status):
+        self.send_response(status)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
     def do_GET(self):
-        self.send_response(405)
-        self.send_header("Content-Length", "0")
-        self.end_headers()
+        self._send_empty(405)
     def do_DELETE(self):
-        self.send_response(204)
-        self.send_header("Content-Length", "0")
-        self.end_headers()
+        self._send_empty(204)
     def do_POST(self):
-        global req_id
+        global next_req_id
         if self.path.split("?")[0] != "/mcp":
-            self.send_response(404)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+            self._send_empty(404)
             return
         auth = self.headers.get("Authorization", "")
         te = self.headers.get("Transfer-Encoding", "")
         if "chunked" in te.lower():
             chunks = []
+            total = 0
             while True:
-                size_line = self.rfile.readline().strip()
+                size_line = self.rfile.readline(128).strip()
                 if not size_line:
                     break
-                size = int(size_line.split(b";")[0], 16)
+                try:
+                    size = int(size_line.split(b";")[0], 16)
+                except ValueError:
+                    self._send_empty(400)
+                    return
                 if size == 0:
-                    self.rfile.readline()
+                    self.rfile.readline(4096)
                     break
+                if total + size > MAX_BODY:
+                    self._send_empty(413)
+                    return
                 chunks.append(self.rfile.read(size))
-                self.rfile.readline()
+                total += size
+                self.rfile.readline(8)
             body = b"".join(chunks).decode("utf-8", "replace")
         else:
-            length = int(self.headers.get("Content-Length", "0") or "0")
+            try:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+            except ValueError:
+                self._send_empty(400)
+                return
+            if length < 0 or length > MAX_BODY:
+                self._send_empty(413)
+                return
             body = self.rfile.read(length).decode("utf-8", "replace") if length > 0 else ""
-        with lock:
-            req_id += 1
-            frame = json.dumps({"id": req_id, "auth": auth, "body": body}, ensure_ascii=False)
-            sys.stdout.write(frame + "\n")
-            sys.stdout.flush()
-            resp_line = sys.stdin.readline()
-        if not resp_line:
-            self.send_response(503)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+
+        ev = threading.Event()
+        slot = {"ev": ev, "resp": None}
+        with state_lock:
+            if closed:
+                self._send_empty(503)
+                return
+            next_req_id += 1
+            rid = next_req_id
+            pending[rid] = slot
+        try:
+            frame = json.dumps({"id": rid, "auth": auth, "body": body}, ensure_ascii=False)
+            with write_lock:
+                sys.stdout.write(frame + "\n")
+                sys.stdout.flush()
+        except Exception:
+            with state_lock:
+                pending.pop(rid, None)
+            self._send_empty(503)
             return
-        resp = json.loads(resp_line)
+
+        if not ev.wait(timeout=320):
+            with state_lock:
+                pending.pop(rid, None)
+            self._send_empty(504)
+            return
+        resp = slot["resp"]
+        if resp is None:
+            self._send_empty(503)
+            return
         status = int(resp.get("status", 200))
         payload = resp.get("body", "").encode("utf-8")
         self.send_response(status)
@@ -230,7 +293,6 @@ async fn read_chunked_body(reader: &mut BufReader<TcpStream>) -> Result<Vec<u8>>
             .to_owned();
         let chunk_len = usize::from_str_radix(&size_str, 16).context("invalid hex chunk size")?;
         if chunk_len == 0 {
-            // Drain any optional RFC 9112 trailer lines until the terminating empty line.
             let mut trailer_bytes = 0usize;
             loop {
                 let remaining = MAX_CHUNK_TRAILER_BYTES.saturating_sub(trailer_bytes);

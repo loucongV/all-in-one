@@ -153,11 +153,44 @@ impl AioApp {
         }
         if matches!(
             self.active_modal,
-            Some(ActiveModal::Shortcuts | ActiveModal::ImagePreview { .. })
+            Some(
+                ActiveModal::Shortcuts
+                    | ActiveModal::ImagePreview { .. }
+                    | ActiveModal::PptPreview { .. }
+                    | ActiveModal::MermaidPreview { .. }
+            )
         ) && keystroke.key == "escape"
         {
             self.close_modal(cx);
             return true;
+        }
+        if matches!(self.active_modal, Some(ActiveModal::MermaidPreview { .. })) {
+            if let Some(viewer) = self.mermaid_preview_viewer.clone() {
+                match keystroke.key.as_str() {
+                    "+" | "=" => {
+                        viewer.update(cx, |v, cx| v.step_zoom(1, cx));
+                        return true;
+                    }
+                    "-" => {
+                        viewer.update(cx, |v, cx| v.step_zoom(-1, cx));
+                        return true;
+                    }
+                    "0" => {
+                        viewer.update(cx, |v, cx| v.reset_zoom(cx));
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            return false;
+        }
+        if matches!(self.active_modal, Some(ActiveModal::PptPreview { .. })) {
+            if let Some(viewer) = self.ppt_preview_viewer.clone()
+                && viewer.update(cx, |v, cx| v.handle_keystroke(keystroke, cx))
+            {
+                return true;
+            }
+            return false;
         }
         if matches!(self.active_modal, Some(ActiveModal::ImagePreview { .. })) {
             match keystroke.key.as_str() {
@@ -237,6 +270,14 @@ impl AioApp {
             return false;
         }
         if matches!(self.active_modal, Some(ActiveModal::ExtensionEditor)) {
+            if keystroke.key == "escape"
+                && !keystroke.modifiers.control
+                && !keystroke.modifiers.platform
+                && !keystroke.modifiers.alt
+            {
+                self.close_modal(cx);
+                return true;
+            }
             if keystroke.key == "c"
                 && (keystroke.modifiers.control || keystroke.modifiers.platform)
                 && !keystroke.modifiers.shift
@@ -278,6 +319,7 @@ impl AioApp {
                     && !shift
                     && keystroke.key == "c"
                     && !self.code.read(cx).has_editor_focus(window, cx)
+                    && !self.code.read(cx).has_diff_selection()
                     && self.try_copy_window_selection(window, cx)
                 {
                     return true;
@@ -735,6 +777,7 @@ mod composer_history_tests {
             wire_text: None,
             vault_refs: Vec::new(),
             referenced_session_ids: Vec::new(),
+            authorized_creds: Vec::new(),
             image_paths: Vec::new(),
         }
     }

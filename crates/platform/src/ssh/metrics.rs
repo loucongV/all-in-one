@@ -5,15 +5,10 @@
 //! Uses a single POSIX `sh -s` round-trip over the existing OpenSSH + askpass
 //! boundary so no remote agent needs to be installed and no secrets cross argv.
 
-use super::{ASKPASS_ID, Auth, Host};
-use crate::ExecutionEnv;
+use super::Host;
 use anyhow::{Result, ensure};
 use std::collections::HashSet;
-use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::Command;
-use tokio::time::timeout;
 
 const COLLECT_TIMEOUT: Duration = Duration::from_secs(12);
 const SAMPLE_INTERVAL_SECS: f64 = 0.5;
@@ -332,10 +327,9 @@ impl std::fmt::Display for MetricsCollectError {
 impl std::error::Error for MetricsCollectError {}
 
 impl Host {
-    /// Returns whether this host profile has enough non-interactive credentials
-    /// (saved password/passphrase, passwordless key, or SSH Agent) to collect metrics.
+    /// Alias for [`Host::supports_noninteractive_auth`] kept for existing metrics call sites.
     pub fn can_collect_metrics_silently(&self) -> bool {
-        !(self.auth == Auth::Password && self.credential.is_none())
+        self.supports_noninteractive_auth()
     }
 
     /// Runs a single read-only SSH command to collect system, CPU, Memory, Disk,
@@ -343,142 +337,52 @@ impl Host {
     pub async fn collect_metrics(&self) -> std::result::Result<HostMetrics, MetricsCollectError> {
         self.validate()
             .map_err(|e| MetricsCollectError::Other(format!("{e:#}")))?;
-        if !self.can_collect_metrics_silently() {
+        if !self.supports_noninteractive_auth() {
             return Err(MetricsCollectError::MissingCredentials(
                 "未保存登录密码，请编辑主机保存密码或改用免密私钥后采集指标".into(),
             ));
         }
 
-        let invocation = self
-            .connection_options(None)
-            .map_err(|e| MetricsCollectError::Other(format!("{e:#}")))?;
-        let mut cmd = match &self.env {
-            ExecutionEnv::Local => Command::new("ssh"),
-            ExecutionEnv::Wsl { distro } => {
-                let mut cmd = Command::new("wsl.exe");
-                cmd.args(["-d", distro, "--exec", "ssh"]);
-                cmd
-            }
-        };
-        #[cfg(windows)]
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        cmd.env_remove(ASKPASS_ID)
-            .env_remove("SSH_ASKPASS")
-            .env("SSH_ASKPASS_REQUIRE", "never");
-        cmd.args(invocation.args);
-        if let Some(reference) = invocation.askpass_id {
-            let exe = std::env::current_exe()
-                .map_err(|e| MetricsCollectError::Other(format!("无法获取当前程序路径: {e}")))?;
-            cmd.env(ASKPASS_ID, reference)
-                .env("SSH_ASKPASS", exe)
-                .env("SSH_ASKPASS_REQUIRE", "force");
-        } else {
-            cmd.arg("-oBatchMode=yes");
-        }
-        cmd.args([
-            "-oConnectTimeout=8",
-            "-oStrictHostKeyChecking=yes",
-            "-T",
-            "--",
-            &self.address,
-            "sh -s",
-        ]);
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| MetricsCollectError::Other(format!("无法启动 SSH 指标采集进程: {e}")))?;
-        let stdin_pipe = child.stdin.take();
-        let stdout_pipe = child
-            .stdout
-            .take()
-            .ok_or_else(|| MetricsCollectError::Other("缺少 SSH 标准输出通道".into()))?;
-        let stderr_pipe = child
-            .stderr
-            .take()
-            .ok_or_else(|| MetricsCollectError::Other("缺少 SSH 错误输出通道".into()))?;
-
-        // Drive stdin write + stdout/stderr drain + child wait directly inside COLLECT_TIMEOUT
-        // via `tokio::join!` (no detached `tokio::spawn` tasks) so a timeout drops all four
-        // futures, closes every pipe, and terminates the child cleanly via `kill_on_drop(true)`.
-        let run = async move {
-            let write_stdin = async move {
-                if let Some(mut stdin) = stdin_pipe {
-                    let _ = stdin.write_all(COLLECT_SCRIPT.as_bytes()).await;
-                    let _ = stdin.shutdown().await;
-                    // Drop immediately to send EOF so remote `sh -s` exits after running the script.
-                    drop(stdin);
-                }
-            };
-            let read_stdout = async move {
-                let mut buf = Vec::new();
-                let _ = stdout_pipe
-                    .take(MAX_STDOUT_BYTES)
-                    .read_to_end(&mut buf)
-                    .await;
-                String::from_utf8_lossy(&buf).into_owned()
-            };
-            let read_stderr = async move {
-                let mut buf = Vec::new();
-                let _ = stderr_pipe
-                    .take(MAX_STDERR_BYTES)
-                    .read_to_end(&mut buf)
-                    .await;
-                String::from_utf8_lossy(&buf).into_owned()
-            };
-            let wait_child = async move {
-                child
-                    .wait()
-                    .await
-                    .map_err(|e| MetricsCollectError::Other(format!("等待 SSH 采集进程失败: {e}")))
-            };
-            let ((), stdout, stderr, status_res) =
-                tokio::join!(write_stdin, read_stdout, read_stderr, wait_child);
-            Ok::<_, MetricsCollectError>((status_res?, stdout, stderr))
-        };
-
-        let (status, stdout, stderr) = timeout(COLLECT_TIMEOUT, run)
+        let output = self
+            .exec_remote_with_limits(
+                COLLECT_SCRIPT,
+                COLLECT_TIMEOUT,
+                8,
+                MAX_STDOUT_BYTES as usize,
+                MAX_STDERR_BYTES as usize,
+                false,
+            )
             .await
-            .map_err(|_| MetricsCollectError::Timeout("采集主机指标超时（12s）".into()))??;
+            .map_err(|e| {
+                let msg = format!("{e:#}");
+                if msg.contains("超时") {
+                    MetricsCollectError::Timeout("采集主机指标超时（12s）".into())
+                } else {
+                    MetricsCollectError::Other(msg)
+                }
+            })?;
 
-        if !status.success() && !stdout.contains("===AIO_END===") {
-            return Err(classify_ssh_error(&stderr));
+        if !output.success() && !output.stdout.contains("===AIO_END===") {
+            return Err(classify_ssh_error(&output.stderr));
         }
 
-        parse_metrics_output(&stdout)
+        parse_metrics_output(&output.stdout)
             .map_err(|e| MetricsCollectError::UnsupportedShell(format!("{e:#}")))
     }
 }
 
 fn classify_ssh_error(stderr: &str) -> MetricsCollectError {
-    let lower = stderr.to_ascii_lowercase();
-    if lower.contains("host key verification failed") {
-        return MetricsCollectError::HostKeyUntrusted(
-            "主机指纹未信任，请先通过终端确认一次指纹".into(),
-        );
-    }
-    if lower.contains("permission denied") || lower.contains("authentication failed") {
-        return MetricsCollectError::AuthFailed(
-            "SSH 认证失败，请检查保存的密码、私钥或 Agent 状态".into(),
-        );
-    }
-    if lower.contains("connection refused") {
-        return MetricsCollectError::ConnectionRefused(
-            "目标主机拒绝连接，请检查 SSH 端口".into(),
-        );
-    }
-    if lower.contains("timed out") || lower.contains("no route to host") {
-        return MetricsCollectError::Timeout("连接主机超时或网络不可达".into());
-    }
-    let trimmed = stderr.trim();
-    if trimmed.is_empty() {
-        MetricsCollectError::Other("SSH 采集命令执行失败".into())
-    } else {
-        let first_line = trimmed.lines().next().unwrap_or(trimmed);
-        MetricsCollectError::Other(format!("采集失败 · {first_line}"))
+    let (kind, msg) = super::classify_ssh_stderr(stderr, "SSH 采集命令执行失败");
+    match kind {
+        super::SshConnectionErrorKind::HostKeyUntrusted => {
+            MetricsCollectError::HostKeyUntrusted(msg)
+        }
+        super::SshConnectionErrorKind::AuthFailed => MetricsCollectError::AuthFailed(msg),
+        super::SshConnectionErrorKind::ConnectionRefused => {
+            MetricsCollectError::ConnectionRefused(msg)
+        }
+        super::SshConnectionErrorKind::Timeout => MetricsCollectError::Timeout(msg),
+        super::SshConnectionErrorKind::Other => MetricsCollectError::Other(msg),
     }
 }
 

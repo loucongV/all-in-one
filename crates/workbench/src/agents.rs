@@ -20,8 +20,6 @@ const PROXY_ENV_KEYS: [&str; 6] = [
     "all_proxy",
 ];
 
-const MANDATORY_NO_PROXY: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
-
 /// Global network proxy mode applied across all Agent operations (chat, probe, install, login).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -184,7 +182,7 @@ impl ResolvedAgentProxy {
                 for key in PROXY_ENV_KEYS {
                     overlay.set.push((key.to_owned(), url.clone()));
                 }
-                let merged_no_proxy = build_merged_no_proxy(no_proxy);
+                let merged_no_proxy = aio_platform::normalize_no_proxy_list(no_proxy);
                 overlay
                     .set
                     .push(("NO_PROXY".to_owned(), merged_no_proxy.clone()));
@@ -237,20 +235,6 @@ pub fn redact_proxy_url(raw: &str) -> String {
         return format!("{scheme}://***@{host_part}");
     }
     trimmed.to_owned()
-}
-
-fn build_merged_no_proxy(extra: &str) -> String {
-    let mut items: Vec<String> = MANDATORY_NO_PROXY.iter().map(|s| (*s).to_owned()).collect();
-    for raw in extra.split([',', ';', '\n', ' ']) {
-        let token = raw.trim();
-        if token.is_empty() {
-            continue;
-        }
-        if !items.iter().any(|existing| existing.eq_ignore_ascii_case(token)) {
-            items.push(token.to_owned());
-        }
-    }
-    items.join(",")
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -343,8 +327,9 @@ pub struct AgentSettings {
     pub handoff_mode: crate::HandoffMode,
     #[serde(default = "default_handoff_auto_turns")]
     pub handoff_auto_turns: usize,
-    /// Automatically mounts scoped `aio_todo_*` MCP tools on regular sessions so users can
-    /// ask Agents to capture, list, or update backlog items directly in conversation.
+    /// Controls whether `aio_todo_*` tools are exposed on regular coding/wiki sessions' built-in
+    /// `aio_workbench` MCP server (zero-plaintext credential broker tools and `aio_wiki_save_raw`
+    /// remain active regardless of this toggle).
     #[serde(default = "default_todo_mcp_enabled")]
     pub todo_mcp_enabled: bool,
     /// Global network proxy configuration shared by all Agents (unless overridden per Agent).
@@ -832,6 +817,7 @@ impl WorkbenchService {
             }
         }
         self.repo.save_agent_settings(&settings)?;
+        self.proxy_cache.invalidate();
         self.agents
             .reports
             .write()

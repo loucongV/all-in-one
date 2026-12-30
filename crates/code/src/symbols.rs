@@ -742,7 +742,7 @@ pub fn navigable_identifier_on_line(
     }
 
     let start_utf16 = line_text[..start_byte].encode_utf16().count();
-    if utf16_col_in_comment_or_string(line_text, start_utf16) {
+    if utf16_col_in_comment_or_string_for_lang(line_text, start_utf16, language) {
         return None;
     }
 
@@ -754,21 +754,166 @@ pub fn navigable_identifier_on_line(
 }
 
 /// Returns true when the identifier under `(line, col_utf16)` is itself on a type/method/function
-/// declaration line (e.g. `public class Foo`, `public void bar(`, `fn bar(`, `def bar(`), so
-/// `Ctrl+Click` / `Ctrl+B` knows whether to pivot to Find Usages like JetBrains IDEA.
+/// or local-variable/parameter/field declaration site (e.g. `public class Foo`, `public void bar(`,
+/// `String name = ...`, `let x = ...`), so `Ctrl+Click` / `Ctrl+B` pivots to Find Usages like IDEA.
 pub fn is_declaration_at_pos(
     text: &str,
     line: u32,
     col_utf16: u32,
     language: &LanguageId,
 ) -> bool {
-    let Some((ident, _)) = identifier_at_pos(text, line, col_utf16) else {
+    let Some((ident, word_range)) = identifier_at_pos(text, line, col_utf16) else {
         return false;
     };
     let Some(line_str) = text.split('\n').nth(line as usize) else {
         return false;
     };
-    line_declares_symbol(line_str.trim(), &ident, language)
+    if line_declares_symbol(line_str.trim(), &ident, language) {
+        return true;
+    }
+    find_value_decl_col_on_line(line_str, &ident, language)
+        .is_some_and(|decl_col| decl_col == word_range.start.col)
+}
+
+/// Resolves an in-file local variable, method/function parameter, or class field declaration for
+/// the identifier under 0-based `(line, col_utf16)`, respecting lexical `{ ... }` block scoping
+/// (or indentation scoping in Python) so sibling blocks/methods never shadow the enclosing scope.
+///
+/// Returns `None` for member accesses on another object (`other.foo`) or direct Java/C# method
+/// calls (`foo(...)`), letting those flow to `ProjectIndex` / workspace search.
+pub fn find_in_file_value_declaration(
+    current_file: &Path,
+    language: &LanguageId,
+    text: &str,
+    line: u32,
+    col_utf16: u32,
+) -> Option<Location> {
+    let (ident, word_range) = identifier_at_pos(text, line, col_utf16)?;
+    if is_language_keyword(language, &ident) {
+        return None;
+    }
+
+    let receiver = extract_member_receiver(text, line, word_range.start.col);
+    let only_field_scope = match receiver.as_deref() {
+        Some("this" | "self") => true,
+        Some(_) => return None,
+        None => false,
+    };
+
+    let lines: Vec<&str> = text.split('\n').collect();
+    let cur_line_idx = usize::try_from(line).ok()?;
+    let cur_line = *lines.get(cur_line_idx)?;
+
+    // In Java/C#, a bare `foo(...)` invocation is a method/constructor call rather than a local
+    // variable reference; let method resolution handle it.
+    if !only_field_scope
+        && matches!(language.as_str(), "java" | "csharp")
+        && utf16_col_followed_by_open_paren(cur_line, word_range.end.col)
+    {
+        return None;
+    }
+
+    let make_loc = |decl_line: usize, decl_col: u32| -> Location {
+        let end_col = decl_col + ident.encode_utf16().count() as u32;
+        Location {
+            path: IpcPath::from(current_file.to_path_buf()),
+            uri: Some(ide_lsp::path_to_uri_string(current_file)),
+            range: Range::new(
+                Pos::new(decl_line as u32, decl_col),
+                Pos::new(decl_line as u32, end_col),
+            ),
+        }
+    };
+
+    // 1. Same-line earlier declaration (e.g. `for (int i = 0; i < n; i++)` clicking `i < n`).
+    if !only_field_scope
+        && let Some(decl_col) = find_value_decl_col_on_line(cur_line, &ident, language)
+        && decl_col < word_range.start.col
+    {
+        return Some(make_loc(cur_line_idx, decl_col));
+    }
+
+    // 2. Python indentation-aware backward scan.
+    if language.as_str() == "python" {
+        let mut min_indent = line_indent_cols(cur_line);
+        for idx in (0..cur_line_idx).rev() {
+            let raw = lines[idx];
+            let trimmed = raw.trim();
+            if is_comment_line(trimmed) {
+                continue;
+            }
+            let indent = line_indent_cols(raw);
+            if indent > min_indent {
+                continue;
+            }
+            min_indent = indent;
+            if let Some(decl_col) = find_value_decl_col_on_line(raw, &ident, language) {
+                return Some(make_loc(idx, decl_col));
+            }
+        }
+        return None;
+    }
+
+    // 3. Brace-scoped backward scan (Java/Kotlin/Rust/Go/TS/JS/C/C#/C++):
+    // Walking upward from the cursor, `}` enters a closed sibling/inner block (`brace_balance += 1`)
+    // whose declarations are out of scope; `{` exits that block (`brace_balance -= 1`), or when
+    // `brace_balance == 0` steps out into an enclosing outer scope (method/class).
+    let rust_lifetimes = language.as_str() == "rust";
+    let mut brace_balance: i32 = 0;
+    let mut enclosing_depth: usize = 0;
+    // Account for any `{` or `}` on the cursor's own line *before* the clicked identifier
+    // (e.g. `} else { deepfakeCheckReqBOBuilder.fileUrl(...);`).
+    let cursor_prefix_end = utf16_col_to_byte_offset(cur_line, word_range.start.col);
+    apply_line_braces_backward(
+        &cur_line[..cursor_prefix_end],
+        rust_lifetimes,
+        &mut brace_balance,
+        &mut enclosing_depth,
+    );
+
+    for idx in (0..cur_line_idx).rev() {
+        let raw = lines[idx];
+        let trimmed = raw.trim();
+        let in_scope_before_line = brace_balance == 0;
+
+        if in_scope_before_line && !is_comment_line(trimmed) {
+            let allow_match = if only_field_scope {
+                // For `this.x` / `self.x`, skip method-local variables/parameters and match
+                // class/struct field declarations (outside the innermost method body).
+                enclosing_depth >= 1 && is_likely_field_decl_line(trimmed, &ident, language)
+            } else {
+                true
+            };
+            if allow_match
+                && let Some(decl_col) = find_value_decl_col_on_line(raw, &ident, language)
+            {
+                return Some(make_loc(idx, decl_col));
+            }
+        }
+
+        apply_line_braces_backward(raw, rust_lifetimes, &mut brace_balance, &mut enclosing_depth);
+    }
+
+    // 4. Forward fallback for class/struct fields declared below the current method.
+    let mut depth = 0i32;
+    for (idx, raw) in lines.iter().enumerate() {
+        let trimmed = raw.trim();
+        let at_field_level = depth == 1;
+        if idx > cur_line_idx
+            && at_field_level
+            && !is_comment_line(trimmed)
+            && is_likely_field_decl_line(trimmed, &ident, language)
+            && let Some(decl_col) = find_value_decl_col_on_line(raw, &ident, language)
+        {
+            return Some(make_loc(idx, decl_col));
+        }
+        depth += line_brace_net_delta(raw, rust_lifetimes);
+        if depth < 0 {
+            depth = 0;
+        }
+    }
+
+    None
 }
 
 /// Extracts the identifier token around 0-based `(line, col_utf16)` along with its UTF-16 range.
@@ -935,7 +1080,7 @@ fn is_language_keyword(language: &LanguageId, ident: &str) -> bool {
         return true;
     }
     match language.as_str() {
-        "java" | "kotlin" => matches!(
+        "java" | "kotlin" | "csharp" => matches!(
             ident,
             "boolean"
                 | "byte"
@@ -966,6 +1111,21 @@ fn is_language_keyword(language: &LanguageId, ident: &str) -> bool {
                 | "is"
                 | "in"
                 | "as"
+                | "string"
+                | "bool"
+                | "decimal"
+                | "namespace"
+                | "using"
+                | "readonly"
+                | "virtual"
+                | "async"
+                | "await"
+                | "struct"
+                | "foreach"
+                | "base"
+                | "out"
+                | "ref"
+                | "params"
         ),
         "rust" => matches!(
             ident,
@@ -1440,7 +1600,8 @@ fn find_whole_word(haystack: &str, word: &str) -> Option<usize> {
         if before_ok && after_ok {
             return Some(start);
         }
-        offset = start + 1;
+        let step = haystack[start..].chars().next().map_or(1, char::len_utf8);
+        offset = start + step;
     }
     None
 }
@@ -1507,9 +1668,457 @@ fn is_plausible_type_name(candidate: &str) -> bool {
     )
 }
 
+fn line_indent_cols(line: &str) -> usize {
+    line.bytes()
+        .take_while(|b| matches!(b, b' ' | b'\t'))
+        .map(|b| if b == b'\t' { 4 } else { 1 })
+        .sum()
+}
+
+fn utf16_col_to_byte_offset(line: &str, target_u16: u32) -> usize {
+    let mut u16_acc = 0u32;
+    for (b_idx, ch) in line.char_indices() {
+        if u16_acc >= target_u16 {
+            return b_idx;
+        }
+        u16_acc += ch.len_utf16() as u32;
+    }
+    line.len()
+}
+
+fn utf16_col_followed_by_open_paren(line: &str, end_u16: u32) -> bool {
+    let byte_off = utf16_col_to_byte_offset(line, end_u16);
+    line.get(byte_off..)
+        .is_some_and(|rest| rest.trim_start().starts_with('('))
+}
+
+/// Scans code braces (`{`, `}`) on a single line outside string literals and comments without
+/// heap allocations, returning `(unmatched_leading_closes, unmatched_trailing_opens)`.
+fn scan_line_brace_summary(line: &str, rust_lifetimes: bool) -> (i32, i32) {
+    let mut leading_closes = 0i32;
+    let mut trailing_opens = 0i32;
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if in_single {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_double = true,
+            '\'' => {
+                // Skip Rust lifetime tokens (`'a`, `'static`, `'_`) so they don't open a char literal.
+                if !(rust_lifetimes && is_rust_lifetime_start(&chars)) {
+                    in_single = true;
+                }
+            }
+            '/' if chars.peek() == Some(&'/') => break,
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut prev_star = false;
+                for c in chars.by_ref() {
+                    if prev_star && c == '/' {
+                        break;
+                    }
+                    prev_star = c == '*';
+                }
+            }
+            '{' => trailing_opens += 1,
+            '}' => {
+                if trailing_opens > 0 {
+                    trailing_opens -= 1;
+                } else {
+                    leading_closes += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    (leading_closes, trailing_opens)
+}
+
+/// Returns `true` when `'` is followed by a Rust lifetime identifier (`'a`, `'static`, `'_`)
+/// rather than a character literal (`'a'`, `'\n'`).
+fn is_rust_lifetime_start(chars: &std::iter::Peekable<std::str::Chars<'_>>) -> bool {
+    let mut look = chars.clone();
+    let Some(first) = look.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    match look.next() {
+        Some('\'') => false, // `'a'` char literal
+        _ => true,           // `'a`, `'static`, `'_`
+    }
+}
+
+fn apply_line_braces_backward(
+    line: &str,
+    rust_lifetimes: bool,
+    brace_balance: &mut i32,
+    enclosing_depth: &mut usize,
+) {
+    let (leading_closes, trailing_opens) = scan_line_brace_summary(line, rust_lifetimes);
+    // Walking backward: first apply trailing `{`s (exiting blocks or stepping into outer scope),
+    // then apply leading `}`s (entering closed sibling blocks).
+    if trailing_opens > 0 {
+        if *brace_balance >= trailing_opens {
+            *brace_balance -= trailing_opens;
+        } else {
+            let overflow = (trailing_opens - *brace_balance) as usize;
+            *brace_balance = 0;
+            *enclosing_depth += overflow;
+        }
+    }
+    *brace_balance += leading_closes;
+}
+
+fn line_brace_net_delta(line: &str, rust_lifetimes: bool) -> i32 {
+    let (leading_closes, trailing_opens) = scan_line_brace_summary(line, rust_lifetimes);
+    trailing_opens - leading_closes
+}
+
+fn is_likely_field_decl_line(trimmed: &str, ident: &str, language: &LanguageId) -> bool {
+    // Reject method/constructor parameter lists (e.g. `public void check(String secretKey) {`):
+    // field declarations never have an unclosed `(` before the field name.
+    let has_open_paren_before_ident = find_whole_word(trimmed, ident)
+        .is_some_and(|pos| trimmed[..pos].contains('('));
+    match language.as_str() {
+        "java" | "csharp" => {
+            if has_open_paren_before_ident || trimmed.ends_with('{') {
+                return false;
+            }
+            if trimmed.starts_with("private ")
+                || trimmed.starts_with("protected ")
+                || trimmed.starts_with("public ")
+                || trimmed.starts_with("static ")
+                || trimmed.starts_with("final ")
+                || trimmed.starts_with("volatile ")
+                || trimmed.starts_with("transient ")
+            {
+                return true;
+            }
+            // Package-private field declaration ending with `;` (not a parameter list).
+            trimmed.ends_with(';') && find_whole_word(trimmed, ident).is_some()
+        }
+        "typescript" | "tsx" | "javascript" | "jsx" => {
+            if has_open_paren_before_ident {
+                return false;
+            }
+            trimmed.starts_with("private ")
+                || trimmed.starts_with("protected ")
+                || trimmed.starts_with("public ")
+                || trimmed.starts_with("readonly ")
+                || trimmed.starts_with("static ")
+                || (trimmed.ends_with(';') && trimmed.contains(':'))
+        }
+        "rust" => {
+            if has_open_paren_before_ident {
+                return false;
+            }
+            trimmed.starts_with("pub ")
+                || trimmed.starts_with("pub(")
+                || (trimmed.ends_with(',') && trimmed.contains(':'))
+        }
+        "kotlin" => trimmed.contains("val ") || trimmed.contains("var "),
+        _ => !has_open_paren_before_ident,
+    }
+}
+
+/// Checks whether `before` (the code slice immediately preceding `ident` separated by whitespace)
+/// ends with a plausible Java / C# / C / C++ type token (e.g. `String`, `List<Foo>`,
+/// `DeepfakeCheckReqBO.DeepfakeCheckReqBOBuilder`, `int[]`, `var`, `byte`, `String...`).
+fn before_ends_with_typed_var_prefix(before_raw: &str) -> bool {
+    // Must have whitespace (or pointer `*` / `&` in C/C++) separating type from identifier,
+    // never a bare member dot like `obj.ident`.
+    if !before_raw.ends_with(|c: char| c.is_whitespace() || c == '*' || c == '&') {
+        return false;
+    }
+    let mut s = before_raw.trim_end();
+    if s.is_empty() {
+        return false;
+    }
+    // Strip trailing array brackets, varargs, pointer/ref sigils, and generic `<...>`.
+    loop {
+        if let Some(rest) = s
+            .strip_suffix("[]")
+            .or_else(|| s.strip_suffix("..."))
+            .or_else(|| s.strip_suffix('*'))
+            .or_else(|| s.strip_suffix('&'))
+        {
+            s = rest.trim_end();
+        } else if s.ends_with('>') {
+            let mut depth = 0i32;
+            let mut open_idx = None;
+            for (idx, ch) in s.char_indices().rev() {
+                match ch {
+                    '>' => depth += 1,
+                    '<' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            open_idx = Some(idx);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(idx) = open_idx {
+                s = s[..idx].trim_end();
+            } else {
+                return false;
+            }
+        } else {
+            break;
+        }
+    }
+    let start = s.rfind(|c: char| !is_ident_char(c)).map_or(0, |i| i + 1);
+    let token = &s[start..];
+    if token.is_empty() {
+        return false;
+    }
+    // Reject annotations immediately before identifier (`@Nullable`) without a type after them,
+    // and reject control-flow / operator / declaration keywords.
+    if start > 0 && s.as_bytes()[start - 1] == b'@' {
+        return false;
+    }
+    if matches!(
+        token,
+        "return"
+            | "throw"
+            | "new"
+            | "case"
+            | "default"
+            | "else"
+            | "if"
+            | "for"
+            | "while"
+            | "do"
+            | "switch"
+            | "try"
+            | "catch"
+            | "finally"
+            | "instanceof"
+            | "extends"
+            | "implements"
+            | "throws"
+            | "package"
+            | "import"
+            | "class"
+            | "interface"
+            | "enum"
+            | "record"
+            | "struct"
+            | "trait"
+            | "assert"
+            | "yield"
+            | "await"
+            | "typeof"
+            | "delete"
+            | "in"
+            | "of"
+            | "as"
+            | "is"
+            | "public"
+            | "private"
+            | "protected"
+            | "static"
+            | "final"
+            | "abstract"
+            | "synchronized"
+            | "volatile"
+            | "transient"
+            | "native"
+            | "override"
+            | "void"
+    ) {
+        return false;
+    }
+    // Accept Java/C#/C/C++ primitives, `var`, `auto`, or UpperCamelCase / nested type names.
+    if matches!(
+        token,
+        "var"
+            | "auto"
+            | "int"
+            | "long"
+            | "short"
+            | "byte"
+            | "char"
+            | "boolean"
+            | "bool"
+            | "float"
+            | "double"
+            | "size_t"
+            | "usize"
+            | "isize"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "f32"
+            | "f64"
+            | "string"
+            | "object"
+            | "decimal"
+    ) {
+        return true;
+    }
+    // UpperCamelCase type (including qualified nested types like `Outer.Inner` where `token` is `Inner`).
+    is_plausible_type_name(token)
+}
+
+/// Checks if `raw_line` declares a local variable, parameter, or field named `ident`, returning
+/// the 0-based UTF-16 start column of `ident` at the declaration site.
+fn find_value_decl_col_on_line(
+    raw_line: &str,
+    ident: &str,
+    language: &LanguageId,
+) -> Option<u32> {
+    let trimmed = raw_line.trim();
+    if is_comment_line(trimmed)
+        || trimmed.starts_with("import ")
+        || trimmed.starts_with("package ")
+        || trimmed.starts_with("return ")
+    {
+        return None;
+    }
+
+    let mut search_from = 0usize;
+    while let Some(rel) = raw_line[search_from..].find(ident) {
+        let start = search_from + rel;
+        let end = start + ident.len();
+        search_from = end;
+
+        let before = &raw_line[..start];
+        let after = &raw_line[end..];
+        let before_ok = before.chars().next_back().is_none_or(|c| !is_ident_char(c));
+        let after_ok = after.chars().next().is_none_or(|c| !is_ident_char(c));
+        if !before_ok || !after_ok {
+            continue;
+        }
+        let u16_col = before.encode_utf16().count();
+        if utf16_col_in_comment_or_string(raw_line, u16_col) {
+            continue;
+        }
+
+        let after_trim = after.trim_start();
+        let before_trim = before.trim_end();
+        let matched = match language.as_str() {
+            "java" | "csharp" | "c" | "cpp" => {
+                let valid_after = (after_trim.starts_with('=')
+                    && !after_trim.starts_with("==")
+                    && !after_trim.starts_with("=>"))
+                    || after_trim.starts_with(';')
+                    || after_trim.starts_with(',')
+                    || after_trim.starts_with(')')
+                    || (after_trim.starts_with(':') && !after_trim.starts_with("::"));
+                valid_after && before_ends_with_typed_var_prefix(before)
+            }
+            "kotlin" => {
+                let kw_decl = before_trim.ends_with("val")
+                    || before_trim.ends_with("var")
+                    || (before_trim.ends_with("for") && after_trim.starts_with("in "));
+                let typed_param = (after_trim.starts_with(':') && !after_trim.starts_with("::"))
+                    && (before_trim.is_empty()
+                        || before_trim.ends_with(['(', ','])
+                        || before_trim.ends_with("val")
+                        || before_trim.ends_with("var"));
+                kw_decl || typed_param
+            }
+            "rust" => {
+                let let_decl = before_trim.ends_with("let")
+                    || before_trim.ends_with("let mut")
+                    || before_trim.ends_with("const")
+                    || before_trim.ends_with("static")
+                    || before_trim.ends_with("static mut")
+                    || (before_trim.ends_with("for") && after_trim.starts_with("in "));
+                let param_or_field = after_trim.starts_with(':')
+                    && !after_trim.starts_with("::")
+                    && (before_trim.ends_with(['(', ','])
+                        || before_trim.ends_with("mut")
+                        || before_trim.ends_with("pub")
+                        || before_trim.is_empty())
+                    && (trimmed.starts_with("fn ")
+                        || trimmed.starts_with("pub ")
+                        || trimmed.starts_with("async fn ")
+                        || trimmed.contains("fn ")
+                        || trimmed.ends_with(',')
+                        || trimmed.ends_with(')'));
+                let_decl || param_or_field
+            }
+            "typescript" | "tsx" | "javascript" | "jsx" => {
+                let kw_decl = before_trim.ends_with("const")
+                    || before_trim.ends_with("let")
+                    || before_trim.ends_with("var");
+                let typed_param_or_prop = (after_trim.starts_with(':')
+                    || after_trim.starts_with("?:"))
+                    && !after_trim.starts_with("::")
+                    && (before_trim.is_empty()
+                        || before_trim.ends_with(['(', ','])
+                        || before_trim.ends_with("readonly")
+                        || before_trim.ends_with("private")
+                        || before_trim.ends_with("protected")
+                        || before_trim.ends_with("public")
+                        || before_trim.ends_with("static"));
+                kw_decl || typed_param_or_prop
+            }
+            "go" => {
+                let short_decl = after_trim.starts_with(":=")
+                    || (after_trim.starts_with(',') && after_trim.contains(":="));
+                let kw_decl = before_trim.ends_with("var") || before_trim.ends_with("const");
+                let fn_param = trimmed.starts_with("func ")
+                    && (before_trim.ends_with(['(', ',']))
+                    && !after_trim.starts_with(['(', '=', '.']);
+                short_decl || kw_decl || fn_param
+            }
+            "python" => {
+                let simple_assign = before_trim.is_empty()
+                    && ((after_trim.starts_with('=') && !after_trim.starts_with("=="))
+                        || after_trim.starts_with(':'));
+                let loop_or_as = (before_trim.ends_with("for") && after_trim.starts_with("in "))
+                    || before_trim.ends_with("as");
+                let def_param = trimmed.starts_with("def ")
+                    && before_trim.ends_with(['(', ','])
+                    && after_trim.starts_with([',', ')', ':', '=']);
+                simple_assign || loop_or_as || def_param
+            }
+            _ => false,
+        };
+
+        if matched {
+            return Some(u16_col as u32);
+        }
+    }
+    None
+}
+
 fn language_usage_file_masks(language: &LanguageId) -> Vec<String> {
     let masks: &[&str] = match language.as_str() {
         "java" | "kotlin" => &["*.java", "*.kt"],
+        "csharp" => &["*.cs"],
         "rust" => &["*.rs"],
         "typescript" | "tsx" | "javascript" | "jsx" => {
             &["*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.vue"]
@@ -1523,8 +2132,27 @@ fn language_usage_file_masks(language: &LanguageId) -> Vec<String> {
 }
 
 /// Lightweight single-line lexer check returning true when UTF-16 column `target_col`
-/// falls inside a double/single-quoted string literal or trailing line comment (`//`).
+/// falls inside a string literal or trailing line comment (`//`, or `#` in Python/shell/YAML).
 fn utf16_col_in_comment_or_string(line: &str, target_col: usize) -> bool {
+    utf16_col_in_comment_or_string_impl(line, target_col, false, true)
+}
+
+fn utf16_col_in_comment_or_string_for_lang(
+    line: &str,
+    target_col: usize,
+    language: &LanguageId,
+) -> bool {
+    let hash_comments = matches!(language.as_str(), "python" | "bash" | "sh" | "yaml" | "toml");
+    let rust_lifetimes = language.as_str() == "rust";
+    utf16_col_in_comment_or_string_impl(line, target_col, hash_comments, rust_lifetimes)
+}
+
+fn utf16_col_in_comment_or_string_impl(
+    line: &str,
+    target_col: usize,
+    hash_comments: bool,
+    rust_lifetimes: bool,
+) -> bool {
     let mut col = 0usize;
     let mut in_double = false;
     let mut in_single = false;
@@ -1551,7 +2179,12 @@ fn utf16_col_in_comment_or_string(line: &str, target_col: usize) -> bool {
         } else {
             match ch {
                 '"' => in_double = true,
-                '\'' => in_single = true,
+                '\'' => {
+                    if !(rust_lifetimes && is_rust_lifetime_start(&chars)) {
+                        in_single = true;
+                    }
+                }
+                '#' if hash_comments => return true,
                 '/' if matches!(chars.peek(), Some('/' | '*')) => return true,
                 _ => {}
             }
@@ -1584,7 +2217,11 @@ fn usage_line_rank(trimmed_line: &str, ident: &str) -> u8 {
                 best_rank = best_rank.min(1);
             }
         }
-        search_from = start + 1;
+        let step = trimmed_line[start..]
+            .chars()
+            .next()
+            .map_or(1, char::len_utf8);
+        search_from = start + step;
     }
     best_rank
 }
@@ -1874,5 +2511,178 @@ public class AppPackageService {
             navigable_identifier_on_line("    String s = \"buildDefaultInstallSnippet\";", 20, &java),
             None
         );
+    }
+
+    #[test]
+    fn resolves_local_variable_parameter_and_field_declarations_respecting_scope() {
+        let path = PathBuf::from("/repo/DeepfakeService.java");
+        let java = LanguageId::new("java");
+        let src = "\
+public class DeepfakeService {
+    private final String secretKey;
+
+    public void otherMethod() {
+        String deepfakeCheckReqBOBuilder = \"unrelated\";
+        System.out.println(deepfakeCheckReqBOBuilder);
+    }
+
+    public void check(ReqContext reqContext, String secretKey) {
+        DeepfakeCheckReqBO.DeepfakeCheckReqBOBuilder deepfakeCheckReqBOBuilder = DeepfakeCheckReqBO.builder();
+        // comment mentioning deepfakeCheckReqBOBuilder
+        if (reqContext.isFastDetect()) {
+            String inner = \"x\";
+            deepfakeCheckReqBOBuilder.fileBase64(inner);
+        } else {
+            deepfakeCheckReqBOBuilder.fileUrl(reqContext.getDetectURL());
+            doSomething(deepfakeCheckReqBOBuilder, reqContext);
+            String s = this.secretKey + secretKey;
+        }
+        for (int i = 0; i < 10; i++) {
+            int j = i;
+        }
+    }
+}
+";
+        // 1. Clicking `deepfakeCheckReqBOBuilder` inside `else` jumps to line 9 (NOT line 4 in `otherMethod`!).
+        let else_line = 15u32;
+        let col_builder = src
+            .lines()
+            .nth(else_line as usize)
+            .unwrap()
+            .find("deepfakeCheckReqBOBuilder")
+            .unwrap() as u32;
+        let loc = find_in_file_value_declaration(&path, &java, src, else_line, col_builder + 4)
+            .expect("must resolve local builder declaration");
+        assert_eq!(loc.range.start.line, 9);
+        assert!(is_declaration_at_pos(src, 9, loc.range.start.col + 2, &java));
+        assert!(!is_declaration_at_pos(src, else_line, col_builder + 2, &java));
+
+        // 2. Clicking the TYPE `DeepfakeCheckReqBOBuilder` on line 9 is NOT treated as declaring the variable.
+        let col_type = src
+            .lines()
+            .nth(9)
+            .unwrap()
+            .find("DeepfakeCheckReqBOBuilder")
+            .unwrap() as u32;
+        assert!(!is_declaration_at_pos(src, 9, col_type + 2, &java));
+
+        // 3. Clicking `reqContext` inside `else` jumps to parameter on line 8.
+        let col_req = src
+            .lines()
+            .nth(else_line as usize)
+            .unwrap()
+            .find("reqContext")
+            .unwrap() as u32;
+        let loc_req = find_in_file_value_declaration(&path, &java, src, else_line, col_req + 2)
+            .expect("must resolve parameter declaration");
+        assert_eq!(loc_req.range.start.line, 8);
+
+        // 4. Clicking `.fileUrl` (member on receiver) must return None so method resolution handles it.
+        let col_method = src
+            .lines()
+            .nth(else_line as usize)
+            .unwrap()
+            .find("fileUrl")
+            .unwrap() as u32;
+        assert!(
+            find_in_file_value_declaration(&path, &java, src, else_line, col_method + 2).is_none()
+        );
+
+        // 5. `doSomething(deepfakeCheckReqBOBuilder, reqContext)` is a call, NOT a declaration.
+        let call_line = 16u32;
+        let col_call_arg = src
+            .lines()
+            .nth(call_line as usize)
+            .unwrap()
+            .find("deepfakeCheckReqBOBuilder")
+            .unwrap() as u32;
+        assert!(!is_declaration_at_pos(src, call_line, col_call_arg + 2, &java));
+        let loc_from_arg =
+            find_in_file_value_declaration(&path, &java, src, call_line, col_call_arg + 2)
+                .expect("must resolve from call argument");
+        assert_eq!(loc_from_arg.range.start.line, 9);
+
+        // 6. `this.secretKey` jumps to class field on line 1, while bare `secretKey` jumps to param on line 8!
+        let field_use_line = 17u32;
+        let line17 = src.lines().nth(field_use_line as usize).unwrap();
+        let col_this_sk = line17.find("this.secretKey").unwrap() as u32 + 5;
+        let col_bare_sk = line17.rfind("secretKey").unwrap() as u32;
+        assert_eq!(
+            find_in_file_value_declaration(&path, &java, src, field_use_line, col_this_sk)
+                .unwrap()
+                .range
+                .start
+                .line,
+            1
+        );
+        assert_eq!(
+            find_in_file_value_declaration(&path, &java, src, field_use_line, col_bare_sk)
+                .unwrap()
+                .range
+                .start
+                .line,
+            8
+        );
+
+        // 7. Same-line `for (int i = 0; i < 10; i++)` resolves `i < 10` back to `int i = 0`.
+        let for_line = 19u32;
+        let col_i_cond = src
+            .lines()
+            .nth(for_line as usize)
+            .unwrap()
+            .find("i < 10")
+            .unwrap() as u32;
+        let loc_i = find_in_file_value_declaration(&path, &java, src, for_line, col_i_cond)
+            .expect("must resolve for-loop variable");
+        assert_eq!(loc_i.range.start.line, 19);
+        assert!(loc_i.range.start.col < col_i_cond);
+    }
+
+    #[test]
+    fn resolves_local_vars_in_rust_ts_go_and_python() {
+        let rust = LanguageId::new("rust");
+        let rs_src = "fn run(input: &str) {\n    let mut builder = String::new();\n    builder.push_str(input);\n}\n";
+        let loc_rs =
+            find_in_file_value_declaration(Path::new("/a.rs"), &rust, rs_src, 2, 6).unwrap();
+        assert_eq!(loc_rs.range.start.line, 1);
+
+        let ts = LanguageId::new("typescript");
+        let ts_src = "function f(req: Req) {\n  const token = req.id;\n  console.log(token);\n}\n";
+        let loc_ts =
+            find_in_file_value_declaration(Path::new("/a.ts"), &ts, ts_src, 2, 16).unwrap();
+        assert_eq!(loc_ts.range.start.line, 1);
+
+        let go = LanguageId::new("go");
+        let go_src = "func handle(ctx Context) {\n\tcfg, err := load(ctx)\n\tuse(cfg, err)\n}\n";
+        let loc_go =
+            find_in_file_value_declaration(Path::new("/a.go"), &go, go_src, 2, 6).unwrap();
+        assert_eq!(loc_go.range.start.line, 1);
+
+        let py = LanguageId::new("python");
+        let py_src = "def check(req):\n    if True:\n        hidden = 1\n    builder = make(req)\n    return builder\n";
+        let loc_py =
+            find_in_file_value_declaration(Path::new("/a.py"), &py, py_src, 4, 13).unwrap();
+        assert_eq!(loc_py.range.start.line, 3);
+    }
+
+    #[test]
+    fn non_ascii_whole_word_and_rust_lifetimes_never_panic_or_misparsed() {
+        // Non-ASCII prefix matching inside a longer identifier must advance by UTF-8 char length.
+        assert_eq!(find_whole_word("中文名变量 = 中文名", "中文名"), Some("中文名变量 = ".len()));
+        assert_eq!(usage_line_rank("中文名变量.中文名()", "中文名"), 0);
+
+        // Rust lifetimes `'a` / `'static` must not swallow subsequent identifiers as char literals.
+        let rust = LanguageId::new("rust");
+        let line = "fn parse<'a>(input: &'a str, target: &'static MyType) -> usize {";
+        let col = line[..line.find("MyType").unwrap()].chars().count() as u32;
+        let span = navigable_identifier_on_line(line, col, &rust).expect("MyType must be navigable");
+        let s: String = line.chars().skip(span.0 as usize).take((span.1 - span.0) as usize).collect();
+        assert_eq!(s, "MyType");
+
+        // Python trailing `#` comments must not be navigable.
+        let py = LanguageId::new("python");
+        let py_line = "x = compute() # fakeSymbol";
+        let py_col = py_line[..py_line.find("fakeSymbol").unwrap()].chars().count() as u32;
+        assert_eq!(navigable_identifier_on_line(py_line, py_col, &py), None);
     }
 }

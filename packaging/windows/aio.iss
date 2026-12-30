@@ -4,7 +4,7 @@
 ; without creating duplicate "Installed Apps" entries or touching %LOCALAPPDATA%\all-in-one.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.2"
+  #define MyAppVersion "1.0.3"
 #endif
 
 #ifndef MySourceExe

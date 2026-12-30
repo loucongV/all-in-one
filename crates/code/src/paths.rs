@@ -9,15 +9,9 @@ use std::path::Path;
 use aio_platform::ExecutionEnv;
 use aio_platform::env::{detect_wsl_env_from_host_path, map_host_to_wsl_path};
 
-/// Strips Windows extended-length prefixes (`\\?\UNC\` -> `\\`, `\\?\` -> ``).
+/// Strips Windows extended-length prefixes (`\\?\UNC\` -> `\\`, `\\?\` -> ``, case-insensitive).
 pub fn strip_windows_extended_prefix(raw: &str) -> String {
-    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        rest.to_owned()
-    } else {
-        raw.to_owned()
-    }
+    aio_platform::env::strip_windows_verbatim_str(raw).into_owned()
 }
 
 /// Normalizes a host path into a canonical `/`-separated form for prefix/containment checks:

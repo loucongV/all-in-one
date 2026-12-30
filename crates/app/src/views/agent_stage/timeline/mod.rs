@@ -11,6 +11,7 @@ use gpui::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage as _, div, img,
     prelude::FluentBuilder as _, px,
 };
+use gpui_component::ActiveTheme as _;
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::text::{TextView, TextViewState};
 
@@ -766,7 +767,7 @@ impl AioApp {
                                             .child(
                                                 div()
                                                     .truncate()
-                                                    .font_family("JetBrains Mono")
+                                                    .font_family(cx.theme().mono_font_family.clone())
                                                     .text_size(crate::theme::text_caption())
                                                     .text_color(c(TEXT_MUTED))
                                                     .child(header_title),
@@ -810,7 +811,7 @@ impl AioApp {
                                 .bg(c(crate::theme::EDITOR_BG))
                                 .border_1()
                                 .border_color(c(BORDER_SUBTLE))
-                                .font_family("JetBrains Mono")
+                                .font_family(cx.theme().mono_font_family.clone())
                                 .text_size(crate::theme::text_caption())
                                 .line_height(crate::theme::lh_caption())
                                 .text_color(c(TEXT_SECONDARY))
@@ -1150,7 +1151,7 @@ impl AioApp {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .font_family("JetBrains Mono")
+                                    .font_family(cx.theme().mono_font_family.clone())
                                     .text_size(crate::theme::text_caption())
                                     .text_color(c(TEXT_MUTED))
                                     .child(summary),
@@ -1256,6 +1257,75 @@ pub(super) fn extract_candidate_image_paths(
             candidate.to_string()
         } else {
             format!("{}/{}", cwd.trim_end_matches('/'), candidate)
+        };
+        if !found.iter().any(|(existing, _)| existing == &full) {
+            let host_path = env.to_host_path(&full);
+            found.push((full, host_path));
+        }
+    }
+    found
+}
+
+fn looks_like_has_ppt_ext(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.windows(4).any(|w| {
+        w[0] == b'.'
+            && w[1].eq_ignore_ascii_case(&b'p')
+            && w[2].eq_ignore_ascii_case(&b'p')
+            && (w[3].eq_ignore_ascii_case(&b't') || w[3].eq_ignore_ascii_case(&b's'))
+    })
+}
+
+pub(super) fn extract_candidate_ppt_paths(
+    markdown: &str,
+    cwd: &str,
+    env: &aio_platform::ExecutionEnv,
+) -> Vec<(String, std::path::PathBuf)> {
+    if !looks_like_has_ppt_ext(markdown) {
+        return Vec::new();
+    }
+    let mut found: Vec<(String, std::path::PathBuf)> = Vec::new();
+    for raw_seg in markdown.split(|ch: char| {
+        ch.is_whitespace()
+            || matches!(
+                ch,
+                '`' | ','
+                    | ';'
+                    | '<'
+                    | '>'
+                    | '"'
+                    | '\''
+                    | '，'
+                    | '。'
+                    | '；'
+                    | '：'
+                    | '！'
+                    | '？'
+                    | '（'
+                    | '）'
+                    | '【'
+                    | '】'
+                    | '、'
+            )
+    }) {
+        let inner = raw_seg
+            .rsplit_once("](")
+            .map(|(_, url)| url)
+            .unwrap_or(raw_seg);
+        let cleaned = inner.trim_matches(|ch: char| matches!(ch, '(' | ')' | '[' | ']'));
+        let candidate = cleaned.strip_prefix("file://").unwrap_or(cleaned);
+        if !aio_code::is_ppt_path_str(candidate) {
+            continue;
+        }
+        let clean = candidate.split('#').next().unwrap_or(candidate);
+        let full = if clean.starts_with('/') || aio_platform::env::is_windows_host_path(clean) {
+            clean.to_string()
+        } else {
+            format!(
+                "{}/{}",
+                cwd.trim_end_matches('/'),
+                clean.trim_start_matches("./")
+            )
         };
         if !found.iter().any(|(existing, _)| existing == &full) {
             let host_path = env.to_host_path(&full);

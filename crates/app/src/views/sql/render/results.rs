@@ -808,7 +808,13 @@ impl SqlWorkbenchView {
                 )
             })
             .when_some(
-                self.render_data_extractor_popover("sql-result-extractor", has_rows, false, cx),
+                self.render_data_extractor_popover(
+                    "sql-result-extractor",
+                    has_rows,
+                    false,
+                    false,
+                    cx,
+                ),
                 |d, el| d.child(el),
             )
     }
@@ -821,9 +827,10 @@ impl SqlWorkbenchView {
         id_prefix: &'static str,
         has_rows: bool,
         capsule_style: bool,
+        show_when_empty: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !has_rows {
+        if !has_rows && !show_when_empty {
             return None;
         }
         let active = self.data_extractor;
@@ -922,7 +929,11 @@ impl SqlWorkbenchView {
                     )
             });
 
-        let export_tip = format!("按 {} 格式导出到文件", active.label());
+        let export_tip = if has_rows {
+            format!("按 {} 格式导出到文件", active.label())
+        } else {
+            "当前无数据可导出".to_owned()
+        };
         if capsule_style {
             Some(
                 div()
@@ -945,20 +956,27 @@ impl SqlWorkbenchView {
                             .h_full()
                             .px_2()
                             .rounded(px(RADIUS_SM))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
-                            .tooltip(move |window, cx| {
-                                gpui_component::tooltip::Tooltip::new(export_tip.clone())
-                                    .build(window, cx)
-                            })
                             .flex()
                             .items_center()
                             .gap_1()
                             .text_size(text_caption())
-                            .text_color(c(TEXT_SECONDARY))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.export_active_result_to_file(window, cx);
-                            }))
+                            .text_color(if has_rows {
+                                c(TEXT_SECONDARY)
+                            } else {
+                                c(TEXT_MUTED)
+                            })
+                            .tooltip(move |window, cx| {
+                                gpui_component::tooltip::Tooltip::new(export_tip.clone())
+                                    .build(window, cx)
+                            })
+                            .when(!has_rows, |d| d.opacity(0.45).cursor_default())
+                            .when(has_rows, |d| {
+                                d.cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY)))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.export_active_result_to_file(window, cx);
+                                    }))
+                            })
                             .child(icon(IconName::Download, 12.0).text_color(c(TEXT_MUTED)))
                             .child("导出"),
                     )
@@ -974,16 +992,27 @@ impl SqlWorkbenchView {
                     .child(popover)
                     .child(
                         icon_action_trigger(export_id, false)
-                            .w(px(24.0))
                             .h(px(24.0))
+                            .px_2()
+                            .w_auto()
+                            .gap_1()
                             .tooltip(move |window, cx| {
                                 gpui_component::tooltip::Tooltip::new(export_tip.clone())
                                     .build(window, cx)
                             })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.export_active_result_to_file(window, cx);
-                            }))
-                            .child(icon(IconName::Download, 12.5)),
+                            .when(!has_rows, |d| d.opacity(0.45).cursor_default())
+                            .when(has_rows, |d| {
+                                d.on_click(cx.listener(|this, _, window, cx| {
+                                    this.export_active_result_to_file(window, cx);
+                                }))
+                            })
+                            .child(icon(IconName::Download, 12.0))
+                            .child(
+                                div()
+                                    .text_size(text_caption())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child("导出"),
+                            ),
                     )
                     .into_any_element(),
             )

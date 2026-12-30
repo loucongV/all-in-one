@@ -177,7 +177,7 @@ dependencies = [
 
 [[package]]
 name = "aio-agent"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "aio-platform",
  "anyhow",
@@ -188,8 +188,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "aio-agent-agy"
-version = "1.0.2"
+name = "aio-agent-acp"
+version = "1.0.3"
 dependencies = [
  "aio-agent",
  "aio-platform",
@@ -198,14 +198,42 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
- "tempfile",
  "tokio",
  "tracing",
 ]
 
 [[package]]
+name = "aio-agent-agy"
+version = "1.0.3"
+dependencies = [
+ "aio-agent",
+ "aio-agent-acp",
+ "aio-platform",
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "aio-agent-claude"
+version = "1.0.3"
+dependencies = [
+ "aio-agent",
+ "aio-platform",
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "aio-agent-codex"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "aio-agent",
  "anyhow",
@@ -216,12 +244,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "aio-agent-kimi"
+version = "1.0.3"
+dependencies = [
+ "aio-agent",
+ "aio-agent-acp",
+ "aio-platform",
+ "anyhow",
+ "async-trait",
+ "serde_json",
+]
+
+[[package]]
 name = "aio-app"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "aio-agent",
  "aio-agent-agy",
+ "aio-agent-claude",
  "aio-agent-codex",
+ "aio-agent-kimi",
  "aio-code",
  "aio-db",
  "aio-platform",
@@ -249,7 +291,7 @@ dependencies = [
 
 [[package]]
 name = "aio-code"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "aio-platform",
  "anyhow",
@@ -263,6 +305,7 @@ dependencies = [
  "ide-text",
  "ide-tools",
  "ide-vfs",
+ "roxmltree",
  "serde",
  "serde_json",
  "streaming-iterator",
@@ -284,11 +327,12 @@ dependencies = [
  "tree-sitter-xml",
  "tree-sitter-yaml",
  "uuid",
+ "zip",
 ]
 
 [[package]]
 name = "aio-db"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "aio-platform",
  "anyhow",
@@ -309,12 +353,15 @@ dependencies = [
 
 [[package]]
 name = "aio-platform"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "chrono",
  "dirs",
  "keyring 3.6.3",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "rusqlite",
  "russh-sftp 4.0.0",
  "serde",
@@ -325,12 +372,13 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "windows 0.62.2",
  "zeroize",
 ]
 
 [[package]]
 name = "aio-terminal"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "aio-platform",
  "alacritty_terminal",
@@ -342,12 +390,14 @@ dependencies = [
 
 [[package]]
 name = "aio-workbench"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "aes 0.8.4",
  "aio-agent",
  "aio-agent-agy",
+ "aio-agent-claude",
  "aio-agent-codex",
+ "aio-agent-kimi",
  "aio-db",
  "aio-platform",
  "aio-terminal",

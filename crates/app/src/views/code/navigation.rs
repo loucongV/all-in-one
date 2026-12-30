@@ -12,10 +12,42 @@ use gpui::{App, Context, Focusable as _, Keystroke, Window};
 use gpui_component::input::Position;
 
 use super::git;
+use super::icons::is_previewable_markup_path;
 use super::{
-    CodeKeyOutcome, CodeOverlay, CodeWorkbenchEvent, CodeWorkbenchView, SearchEverywhereItem,
-    SearchEverywhereTab, SearchResultKind, format_clean_host_path, strip_workspace_prefix,
+    CodeKeyOutcome, CodeOverlay, CodeWorkbenchEvent, CodeWorkbenchView, EditorPane,
+    MarkdownViewMode, SearchEverywhereItem, SearchEverywhereTab, SearchResultKind,
+    format_clean_host_path, strip_workspace_prefix,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditorSearchAction {
+    /// Open or re-invoke `EditorState::open_search` (syncs editor selection & focuses search field).
+    Open,
+    /// Toggle replace visibility without clobbering a query the user typed inside `SearchPanel`.
+    SetReplaceMode(bool),
+    /// Leave the active search panel untouched so a custom typed query is never overwritten.
+    KeepCurrent,
+}
+
+fn decide_editor_search_action(
+    session_open: bool,
+    current_replace_mode: bool,
+    requested_replace_mode: bool,
+    editor_focused: bool,
+    editor_selection_differs_from_query: bool,
+) -> EditorSearchAction {
+    if !session_open || editor_focused {
+        return EditorSearchAction::Open;
+    }
+    if current_replace_mode != requested_replace_mode {
+        return EditorSearchAction::SetReplaceMode(requested_replace_mode);
+    }
+    if editor_selection_differs_from_query {
+        EditorSearchAction::KeepCurrent
+    } else {
+        EditorSearchAction::Open
+    }
+}
 
 impl CodeWorkbenchView {
     pub fn open_search_everywhere(
@@ -400,6 +432,7 @@ impl CodeWorkbenchView {
             self.overlay = None;
             return;
         };
+        self.dismiss_active_diff();
         self.push_current_to_history(cx);
         self.overlay = None;
         self.overlay_error = None;
@@ -452,6 +485,142 @@ impl CodeWorkbenchView {
         })
     }
 
+    fn has_non_editor_panel_input_focus(&self, window: &Window, cx: &App) -> bool {
+        self.git
+            .commit_msg_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+            || self
+                .git
+                .stash_msg_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
+                .git
+                .log_search_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
+                .git
+                .log_branch_filter_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+    }
+
+    /// Opens (or switches mode on) the built-in in-file Find / Replace bar for the active buffer.
+    pub fn open_active_editor_search(
+        &mut self,
+        replace_mode: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.git.active_diff.is_some() || self.has_non_editor_panel_input_focus(window, cx) {
+            return false;
+        }
+        let Some(path) = self.active_file().cloned() else {
+            return false;
+        };
+        self.open_editor_search_for_path(path, replace_mode, window, cx)
+    }
+
+    /// Opens (or switches mode on) the built-in in-file Find / Replace bar for a specific buffer.
+    ///
+    /// - Automatically switches Markdown `Preview` buffers into `Source` mode so the editor and its
+    ///   search bar mount immediately.
+    /// - Preserves any custom query already typed inside `SearchPanel` when switching between
+    ///   Find (`Ctrl+F`) and Replace (`Ctrl+R` / `Ctrl+H`).
+    /// - Gracefully degrades to Find-only on readonly buffers with a transient hint.
+    pub fn open_editor_search_for_path(
+        &mut self,
+        path: PathBuf,
+        replace_mode: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(buf) = self.buffers.get(&path) else {
+            return false;
+        };
+        let editor = buf.editor.clone();
+        let readonly = buf.readonly;
+
+        if is_previewable_markup_path(&path) && self.markdown_mode_for(&path) == MarkdownViewMode::Preview {
+            self.set_markdown_mode(path, MarkdownViewMode::Source, cx);
+        }
+
+        let effective_replace = replace_mode && !readonly;
+        if replace_mode && readonly {
+            self.set_transient_notice("当前文件为只读，已打开查找栏", 3, cx);
+        }
+
+        editor.update(cx, |st, cx| {
+            let session = st.search_session();
+            let editor_focused = st.focus_handle(cx).is_focused(window);
+            let selected = st.selected_text().to_string();
+            let selection_differs = !selected.is_empty() && selected != session.query;
+            match decide_editor_search_action(
+                session.open,
+                session.replace_mode,
+                effective_replace,
+                editor_focused,
+                selection_differs,
+            ) {
+                EditorSearchAction::Open => st.open_search(effective_replace, cx),
+                EditorSearchAction::SetReplaceMode(mode) => st.set_search_replace_mode(mode, cx),
+                EditorSearchAction::KeepCurrent => {}
+            }
+        });
+        cx.notify();
+        true
+    }
+
+    fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let other_pane = if self.active_pane == EditorPane::Primary {
+            EditorPane::Split
+        } else {
+            EditorPane::Primary
+        };
+        for pane in [self.active_pane, other_pane] {
+            if let Some(path) = self.active_file_in_pane(pane).cloned() {
+                self.close_tab(&path, pane, window, cx);
+                return;
+            }
+        }
+    }
+
+    fn step_active_editor_search(
+        &mut self,
+        forward: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.git.active_diff.is_some() || self.has_non_editor_panel_input_focus(window, cx) {
+            return false;
+        }
+        let Some(path) = self.active_file().cloned() else {
+            return false;
+        };
+        let Some(buf) = self.buffers.get(&path) else {
+            return false;
+        };
+        let is_active = buf.editor.read(cx).search_session().is_active();
+        if !is_active {
+            return false;
+        }
+        let editor = buf.editor.clone();
+        editor.update(cx, |st, cx| {
+            if forward {
+                let _ = st.next_search_match(cx);
+            } else {
+                let _ = st.previous_search_match(cx);
+            }
+        });
+        true
+    }
+
     /// IDEA-aligned keystroke dispatcher for `DomainTab::Code`.
     pub fn handle_keystroke(
         &mut self,
@@ -478,6 +647,12 @@ impl CodeWorkbenchView {
             return CodeKeyOutcome::Ignored;
         }
         self.double_shift.reset();
+
+        if self.context_menu.is_some() && key == "escape" {
+            self.context_menu = None;
+            cx.notify();
+            return CodeKeyOutcome::Handled;
+        }
 
         // Overlay navigation takes priority when a popup is open.
         if let Some(overlay) = &self.overlay {
@@ -546,9 +721,14 @@ impl CodeWorkbenchView {
             return CodeKeyOutcome::Ignored;
         }
 
-        // Active Diff view shortcuts: Escape closes, F7 / Alt+Down next diff, Shift+F7 / Alt+Up prev diff.
+        // Active Diff view shortcuts (aligned with IntelliJ IDEA):
+        // Escape / Ctrl+W / Ctrl+F4 closes; F7 / Alt+Down next diff; Shift+F7 / Alt+Up prev diff;
+        // Ctrl+C copies selection (or caret line); Ctrl+A selects active pane;
+        // Ctrl+B / Ctrl+Alt+B / Ctrl+U / Alt+F7 code navigation; F4 jump to source; Ctrl+L quote.
         if self.git.active_diff.is_some() {
-            if !ctrl && !alt && !shift && key == "escape" {
+            if (!ctrl && !alt && !shift && key == "escape")
+                || (ctrl && !alt && !shift && (key.eq_ignore_ascii_case("w") || key == "f4"))
+            {
                 self.close_diff_view(cx);
                 return CodeKeyOutcome::Handled;
             }
@@ -563,6 +743,59 @@ impl CodeWorkbenchView {
             {
                 self.diff_jump_hunk(-1, cx);
                 return CodeKeyOutcome::Handled;
+            }
+            if !self.has_non_editor_panel_input_focus(window, cx) {
+                if ctrl
+                    && !alt
+                    && !shift
+                    && key.eq_ignore_ascii_case("c")
+                    && self.diff_copy_selection(cx)
+                {
+                    return CodeKeyOutcome::Handled;
+                }
+                if ctrl
+                    && !alt
+                    && !shift
+                    && key.eq_ignore_ascii_case("a")
+                    && self.diff_select_all(cx)
+                {
+                    return CodeKeyOutcome::Handled;
+                }
+                if ctrl && !alt && !shift && key.eq_ignore_ascii_case("b") {
+                    self.diff_trigger_code_navigation(
+                        super::lsp::CodeNavMode::DeclarationOrUsages,
+                        window,
+                        cx,
+                    );
+                    return CodeKeyOutcome::Handled;
+                }
+                if ctrl && alt && !shift && key.eq_ignore_ascii_case("b") {
+                    self.diff_trigger_code_navigation(
+                        super::lsp::CodeNavMode::Implementations,
+                        window,
+                        cx,
+                    );
+                    return CodeKeyOutcome::Handled;
+                }
+                if ctrl && !alt && !shift && key.eq_ignore_ascii_case("u") {
+                    self.diff_trigger_code_navigation(super::lsp::CodeNavMode::Super, window, cx);
+                    return CodeKeyOutcome::Handled;
+                }
+                if alt && !ctrl && !shift && key == "f7" {
+                    self.diff_trigger_code_navigation(super::lsp::CodeNavMode::Usages, window, cx);
+                    return CodeKeyOutcome::Handled;
+                }
+                if !ctrl && !alt && !shift && key == "f4" && self.diff_jump_to_source(window, cx) {
+                    return CodeKeyOutcome::Handled;
+                }
+                if ctrl
+                    && !alt
+                    && !shift
+                    && key.eq_ignore_ascii_case("l")
+                    && self.diff_quote_to_agent(cx)
+                {
+                    return CodeKeyOutcome::Handled;
+                }
             }
         }
 
@@ -668,6 +901,41 @@ impl CodeWorkbenchView {
             return CodeKeyOutcome::Handled;
         }
 
+        // Ctrl+R (IDEA) / Ctrl+H (Windows & Linux) / Cmd+Option+F (macOS): Find & Replace in file.
+        let is_replace_shortcut = (ctrl && !alt && !shift && key.eq_ignore_ascii_case("r"))
+            || (!cfg!(target_os = "macos")
+                && ctrl
+                && !alt
+                && !shift
+                && key.eq_ignore_ascii_case("h"))
+            || (cfg!(target_os = "macos")
+                && keystroke.modifiers.platform
+                && alt
+                && !shift
+                && key.eq_ignore_ascii_case("f"));
+        if is_replace_shortcut && self.open_active_editor_search(true, window, cx) {
+            return CodeKeyOutcome::Handled;
+        }
+
+        // Ctrl+F: Find in current file.
+        if ctrl
+            && !alt
+            && !shift
+            && key.eq_ignore_ascii_case("f")
+            && self.open_active_editor_search(false, window, cx)
+        {
+            return CodeKeyOutcome::Handled;
+        }
+
+        // F3 / Shift+F3: Next / Previous search match in active file.
+        if !ctrl
+            && !alt
+            && key.eq_ignore_ascii_case("f3")
+            && self.step_active_editor_search(!shift, window, cx)
+        {
+            return CodeKeyOutcome::Handled;
+        }
+
         // Ctrl+E: Recent Files.
         if ctrl && !alt && !shift && key == "e" {
             self.open_recent_files_popup(window, cx);
@@ -686,34 +954,48 @@ impl CodeWorkbenchView {
             return CodeKeyOutcome::Handled;
         }
 
-        // Ctrl+W / Ctrl+Shift+W: AST smart expand / shrink selection.
-        if ctrl && !alt && !shift && key == "w" {
+        // Ctrl+W / Ctrl+F4: Close current file tab.
+        if ctrl && !alt && !shift && (key.eq_ignore_ascii_case("w") || key == "f4") {
+            self.close_active_tab(window, cx);
+            return CodeKeyOutcome::Handled;
+        }
+
+        // Alt+Shift+Right / Alt+Shift+Left: AST smart expand / shrink selection.
+        if !ctrl && alt && shift && key == "right" && self.has_editor_focus(window, cx) {
             self.expand_selection(cx);
             return CodeKeyOutcome::Handled;
         }
-        if ctrl && !alt && shift && key == "w" {
+        if !ctrl && alt && shift && key == "left" && self.has_editor_focus(window, cx) {
             self.shrink_selection(cx);
             return CodeKeyOutcome::Handled;
         }
 
-        // Ctrl+F4: Close current tab (IDEA standard).
-        if ctrl && !alt && !shift && key == "f4" {
-            if let Some(path) = self.active_file().cloned() {
-                self.close_tab(&path, self.active_pane, window, cx);
+        // Escape: close any open in-file Find/Replace bar (active pane first, then split pane)
+        // and focus the editor cleanly.
+        if !ctrl && !alt && !shift && key == "escape" {
+            let other_pane = if self.active_pane == EditorPane::Primary {
+                EditorPane::Split
+            } else {
+                EditorPane::Primary
+            };
+            for pane in [self.active_pane, other_pane] {
+                if let Some(path) = self.active_file_in_pane(pane).cloned()
+                    && let Some(buf) = self.buffers.get(&path)
+                    && buf.editor.read(cx).search_session().open
+                {
+                    buf.editor.update(cx, |st, cx| {
+                        st.close_search(cx);
+                        st.focus(window, cx);
+                    });
+                    return CodeKeyOutcome::Handled;
+                }
             }
-            return CodeKeyOutcome::Handled;
-        }
-
-        // Escape: focus active editor cleanly.
-        if !ctrl
-            && !alt
-            && !shift
-            && key == "escape"
-            && let Some(path) = self.active_file().cloned()
-            && let Some(buf) = self.buffers.get(&path)
-        {
-            buf.editor.update(cx, |st, cx| st.focus(window, cx));
-            return CodeKeyOutcome::Handled;
+            if let Some(path) = self.active_file().cloned()
+                && let Some(buf) = self.buffers.get(&path)
+            {
+                buf.editor.update(cx, |st, cx| st.focus(window, cx));
+                return CodeKeyOutcome::Handled;
+            }
         }
 
         // IDEA smart editing ergonomics (Smart Backspace, Smart Enter, Ctrl+D/Y//,
@@ -722,6 +1004,69 @@ impl CodeWorkbenchView {
             return CodeKeyOutcome::Handled;
         }
 
+        // PPT slide navigation & zoom when the active tab is a PPT preview.
+        if self.git.active_diff.is_none()
+            && !self.has_non_editor_panel_input_focus(window, cx)
+            && let Some(path) = self.active_file().cloned()
+            && let Some(viewer) = self.ppt_viewers.get(&path).cloned()
+            && viewer.update(cx, |v, cx| v.handle_keystroke(keystroke, cx))
+        {
+            return CodeKeyOutcome::Handled;
+        }
+
         CodeKeyOutcome::Ignored
+    }
+}
+
+#[cfg(test)]
+mod search_action_tests {
+    use super::{EditorSearchAction, decide_editor_search_action};
+
+    #[test]
+    fn closed_session_always_opens_search() {
+        assert_eq!(
+            decide_editor_search_action(false, false, true, false, true),
+            EditorSearchAction::Open
+        );
+        assert_eq!(
+            decide_editor_search_action(false, false, false, true, false),
+            EditorSearchAction::Open
+        );
+    }
+
+    #[test]
+    fn focused_editor_always_reopens_to_adopt_new_selection() {
+        assert_eq!(
+            decide_editor_search_action(true, false, true, true, true),
+            EditorSearchAction::Open
+        );
+        assert_eq!(
+            decide_editor_search_action(true, true, true, true, true),
+            EditorSearchAction::Open
+        );
+    }
+
+    #[test]
+    fn unfocused_editor_switches_mode_without_clobbering_typed_query() {
+        assert_eq!(
+            decide_editor_search_action(true, false, true, false, true),
+            EditorSearchAction::SetReplaceMode(true)
+        );
+        assert_eq!(
+            decide_editor_search_action(true, true, false, false, true),
+            EditorSearchAction::SetReplaceMode(false)
+        );
+    }
+
+    #[test]
+    fn unfocused_editor_same_mode_preserves_custom_query_and_refocuses_when_safe() {
+        assert_eq!(
+            decide_editor_search_action(true, true, true, false, true),
+            EditorSearchAction::KeepCurrent
+        );
+        assert_eq!(
+            decide_editor_search_action(true, true, true, false, false),
+            EditorSearchAction::Open
+        );
     }
 }

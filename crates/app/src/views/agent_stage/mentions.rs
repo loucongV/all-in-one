@@ -1,13 +1,17 @@
 //! Unified `@` context mention model & wire formatters for SSH Hosts, Databases (SQL & Redis),
 //! and workspace files inside the Agent composer.
 //!
-//! Security boundary: visible chat bubbles and persisted SQLite timelines only ever receive
-//! `PendingContextRef::masked_badge()` (no secrets). Plaintext passwords / key passphrases are
-//! hydrated strictly in-memory at dispatch time into `wire_text` via `spawn_send_prompt_masked`.
+//! Security boundary: neither visible chat bubbles nor LLM wire prompts ever contain plaintext
+//! passwords or key passphrases. `@主机` / `@数据库` / `@密钥库` only pass non-sensitive metadata
+//! plus opaque resource IDs (`host_id` / `db_id` / `vault_id`); actual authentication is performed
+//! strictly on the local machine via AIO's session-scoped MCP broker tools.
 
 use aio_platform::ExecutionEnv;
-use aio_platform::ssh::{Auth, Host};
-use aio_workbench::{SessionMentionInfo, TodoItem, VaultEntry, build_todos_session_prompt};
+use aio_platform::ssh::Host;
+use aio_workbench::{
+    CredentialBindingRef, SessionMentionInfo, TOOL_DB_QUERY, TOOL_EXEC_WITH_SECRETS, TOOL_SSH_EXEC,
+    TodoItem, VaultEntry, build_todos_session_prompt,
+};
 use uuid::Uuid;
 
 use crate::theme::{
@@ -204,8 +208,8 @@ impl PendingContextRef {
         match self {
             Self::Todo(_) => "点击预览需求详情 · 发送时自动注入完整需求上下文".to_owned(),
             Self::Session(_) => "点击预览会话记录 · 发送时自动带入历史上下文".to_owned(),
-            Self::Host(_) => "点击预览主机信息 · 发送时注入连接与凭据，记录脱敏".to_owned(),
-            Self::Database(_) => "点击预览数据库信息 · 发送时注入连接与凭据，记录脱敏".to_owned(),
+            Self::Host(_) => "点击预览主机信息 · 发送时仅传元数据，凭据由本地 MCP 托管执行".to_owned(),
+            Self::Database(_) => "点击预览数据库信息 · 发送时仅传元数据，凭据由本地 MCP 托管执行".to_owned(),
             Self::Terminal(t) => format!(
                 "点击预览终端片段 · {} ({} 行)",
                 t.environment,
@@ -238,10 +242,11 @@ impl PendingContextRef {
             }
             Self::Host(h) => format!("{prefix}{} ({})", h.name, h.endpoint()),
             Self::Database(d) => {
-                if d.endpoint.is_empty() {
+                let safe_ep = aio_db::sanitize_connection_url(&d.endpoint);
+                if safe_ep.is_empty() {
                     format!("{prefix}[{}] {}", d.engine_label, d.name)
                 } else {
-                    format!("{prefix}[{}] {} ({})", d.engine_label, d.name, d.endpoint)
+                    format!("{prefix}[{}] {} ({safe_ep})", d.engine_label, d.name)
                 }
             }
             Self::Terminal(t) => format!("{prefix}{} ({}行)", t.environment, t.line_count()),
@@ -666,10 +671,12 @@ pub fn format_todos_for_agent(todos: &[TodoItem], has_user_text: bool) -> String
     blocks.join("\n\n")
 }
 
-/// Formats an SSH Host and its in-memory decrypted secret (if saved) into an Agent wire block.
-pub fn format_host_for_agent(host: &Host, secret: Option<&str>) -> String {
+/// Formats an SSH Host into a zero-plaintext Agent wire block containing non-sensitive
+/// metadata, its `host_id`, and local MCP broker execution instructions.
+pub fn format_host_for_agent(host: &Host) -> String {
     let mut lines = vec![
         "[引用 SSH 主机上下文]".to_owned(),
+        format!("- host_id: {}", host.id),
         format!("- 名称: {}", host.name),
         format!("- 地址 (IP/Host): {}", host.address),
         format!("- 端口: {}", host.port),
@@ -696,36 +703,41 @@ pub fn format_host_for_agent(host: &Host, secret: Option<&str>) -> String {
     if !host.notes.trim().is_empty() {
         lines.push(format!("- 备注: {}", host.notes.trim()));
     }
-    if let Some(sec) = secret.filter(|s| !s.is_empty()) {
-        let label = match host.auth {
-            Auth::Key => "私钥口令",
-            Auth::Password | Auth::Agent => "密码",
-        };
-        lines.push(format!("- {label}: {sec}"));
-        lines.push(
-            "- 安全提示: 以上凭据仅用于执行当前任务，请在回复与日志中避免回显明文密码。"
-                .to_owned(),
-        );
-    }
+    let cred_state = if host.credential.is_some() {
+        "已保存安全凭据（本地托管，不传明文）"
+    } else if host.supports_noninteractive_auth() {
+        "使用免密私钥或 SSH Agent"
+    } else {
+        "未保存密码"
+    };
+    let host_ref = CredentialBindingRef::Host(host.id).to_wire_ref();
+    lines.push(format!("- 凭据状态: {cred_state}"));
+    lines.push(format!(
+        "- 安全执行说明: 远端执行命令请调用 MCP 工具 `{TOOL_SSH_EXEC}(host_id=\"{}\", command=\"...\")`；如需在本地脚本中使用主机密码，请调用 `{TOOL_EXEC_WITH_SECRETS}(command=\"...\", env_bindings={{\"SSH_PASS\": \"{host_ref}\"}})`（由 AIO 通过内存环境变量注入，严禁要求用户粘贴明文密码）。",
+        host.id
+    ));
     lines.join("\n")
 }
 
-/// Formats a SQL / Redis database connection (plus optional password and linked SSH tunnel)
-/// into an Agent wire block.
+/// Formats a SQL / Redis database connection (plus optional linked SSH tunnel metadata)
+/// into a zero-plaintext Agent wire block with `db_id` and local MCP broker instructions.
 pub fn format_database_for_agent(
     db: &DbMentionTarget,
-    password: Option<&str>,
-    linked_ssh: Option<(&Host, Option<&str>)>,
+    linked_ssh: Option<&Host>,
 ) -> String {
     let mut lines = vec![
         "[引用数据库上下文]".to_owned(),
+        format!("- db_id: {}", db.id),
         format!("- 名称: {}", db.name),
         format!("- 引擎类型: {}", db.engine_label),
     ];
     if !db.file_path.trim().is_empty() {
         lines.push(format!("- 数据库文件: {}", db.file_path.trim()));
     } else if !db.url.trim().is_empty() {
-        lines.push(format!("- 连接 URL: {}", db.url.trim()));
+        lines.push(format!(
+            "- 连接 URL: {}",
+            aio_db::sanitize_connection_url(&db.url)
+        ));
     } else if !db.socket_path.trim().is_empty() {
         lines.push(format!("- Unix Socket: {}", db.socket_path.trim()));
     } else if db.redis_cluster && !db.cluster_nodes.trim().is_empty() {
@@ -745,9 +757,6 @@ pub fn format_database_for_agent(
     if !db.username.trim().is_empty() {
         lines.push(format!("- 用户名: {}", db.username.trim()));
     }
-    if let Some(pw) = password.filter(|s| !s.is_empty()) {
-        lines.push(format!("- 密码: {pw}"));
-    }
     if db.tls {
         lines.push("- TLS: 已启用".to_owned());
     }
@@ -757,33 +766,29 @@ pub fn format_database_for_agent(
     if !db.tags.is_empty() {
         lines.push(format!("- 标签: {}", db.tags.join(", ")));
     }
-    if let Some((ssh_host, ssh_secret)) = linked_ssh {
+    if let Some(ssh_host) = linked_ssh {
         lines.push("- 关联 SSH 跳板机:".to_owned());
+        lines.push(format!("  - host_id: {}", ssh_host.id));
         lines.push(format!("  - 主机: {} ({})", ssh_host.name, ssh_host.endpoint()));
         lines.push(format!("  - 认证方式: {}", ssh_host.auth.label()));
         if !ssh_host.identity.trim().is_empty() {
             lines.push(format!("  - 私钥路径: {}", ssh_host.identity.trim()));
         }
-        if let Some(sec) = ssh_secret.filter(|s| !s.is_empty()) {
-            lines.push(format!("  - SSH 凭据: {sec}"));
-        }
     } else if let Some(custom) = db.custom_ssh_endpoint.as_deref() {
         lines.push(format!("- SSH 隧道: {custom}"));
     }
-    if password.is_some_and(|s| !s.is_empty())
-        || linked_ssh.is_some_and(|(_, s)| s.is_some_and(|v| !v.is_empty()))
-    {
-        lines.push(
-            "- 安全提示: 以上凭据仅用于执行当前任务，请在回复与日志中避免回显明文密码。"
-                .to_owned(),
-        );
-    }
+    let db_ref = CredentialBindingRef::Database(db.id.clone()).to_wire_ref();
+    lines.push(format!(
+        "- 安全执行说明: 数据库与跳板机凭据由 AIO 本地托管且不向模型暴露明文；执行 SQL/Redis 查询请优先调用 MCP 工具 `{TOOL_DB_QUERY}(db_id=\"{}\", query=\"...\")`；如需在本地 Python/Shell 脚本中直连，请调用 `{TOOL_EXEC_WITH_SECRETS}(command=\"...\", env_bindings={{\"DB_PASS\": \"{db_ref}\"}})`（由 AIO 通过内存环境变量注入）。",
+        db.id
+    ));
     lines.join("\n")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aio_platform::ssh::Auth;
     use aio_workbench::VaultEntryKind;
 
     fn sample_host() -> Host {
@@ -1081,7 +1086,7 @@ mod tests {
     }
 
     #[test]
-    fn formats_host_and_database_wire_payload_while_masked_badge_omits_secrets() {
+    fn formats_host_and_database_wire_payload_without_plaintext_secrets() {
         let host = sample_host();
         let db = sample_db();
 
@@ -1089,22 +1094,39 @@ mod tests {
         assert!(host_badge.contains("prod-gateway"));
         assert!(!host_badge.contains("SuperSecret#1"));
 
-        let host_wire = format_host_for_agent(&host, Some("SuperSecret#1"));
+        let host_wire = format_host_for_agent(&host);
+        assert!(host_wire.contains(&host.id.to_string()));
         assert!(host_wire.contains("10.0.1.8"));
         assert!(host_wire.contains("ops"));
-        assert!(host_wire.contains("SuperSecret#1"));
+        assert!(host_wire.contains("aio_ssh_exec"));
+        assert!(host_wire.contains("aio_exec_with_secrets"));
 
         let db_badge = PendingContextRef::Database(db.clone()).masked_badge();
         assert!(db_badge.contains("MySQL"));
         assert!(!db_badge.contains("DbPass#2"));
 
-        let db_wire =
-            format_database_for_agent(&db, Some("DbPass#2"), Some((&host, Some("JumpPass#3"))));
+        let db_wire = format_database_for_agent(&db, Some(&host));
+        assert!(db_wire.contains(&db.id));
+        assert!(db_wire.contains(&host.id.to_string()));
         assert!(db_wire.contains("10.0.2.9"));
         assert!(db_wire.contains("orders"));
-        assert!(db_wire.contains("DbPass#2"));
-        assert!(db_wire.contains("JumpPass#3"));
         assert!(db_wire.contains("只读"));
+        assert!(db_wire.contains("aio_db_query"));
+        assert!(db_wire.contains("aio_exec_with_secrets"));
+
+        // UrlOnly DB with embedded credentials MUST strip password & query from badge and wire text.
+        let mut url_db = db.clone();
+        url_db.url = "postgres://admin:S3cr3tPass!@prod-db.internal:5432/orders?password=leak".into();
+        url_db.endpoint = url_db.url.clone();
+        let url_badge = PendingContextRef::Database(url_db.clone()).masked_badge();
+        assert!(!url_badge.contains("S3cr3tPass!"));
+        assert!(!url_badge.contains("password=leak"));
+        assert!(url_badge.contains("postgres://prod-db.internal:5432/orders"));
+
+        let url_wire = format_database_for_agent(&url_db, None);
+        assert!(!url_wire.contains("S3cr3tPass!"));
+        assert!(!url_wire.contains("password=leak"));
+        assert!(url_wire.contains("postgres://prod-db.internal:5432/orders"));
 
         let term_ref = PendingContextRef::Terminal(
             crate::views::terminal::TerminalSelectionPayload {

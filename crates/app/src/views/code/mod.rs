@@ -20,6 +20,8 @@ pub mod snippet;
 pub(crate) mod workspace_browser;
 
 use copy_path::CopyPathOption;
+#[cfg(target_os = "windows")]
+pub(crate) use editor_chrome::DraggedCodePath;
 pub use snippet::{
     CodeAgentSplitProps, CodeSnippetRef, compose_prompt_with_code_refs,
 };
@@ -315,6 +317,7 @@ pub struct CodeWorkbenchView {
     tree_rebuild_seq: u64,
 
     pub(super) buffers: HashMap<PathBuf, OpenBuffer>,
+    pub(super) ppt_viewers: HashMap<PathBuf, Entity<crate::views::ppt_viewer::PptViewerView>>,
     pub(super) soft_wrap: bool,
     pub(super) markdown_modes: HashMap<PathBuf, MarkdownViewMode>,
     pub(super) markdown_cache: crate::views::markdown::MarkdownTextViewCache,
@@ -329,6 +332,7 @@ pub struct CodeWorkbenchView {
     pub(super) failed_install_tool: Option<(String, String)>,
 
     pub(super) overlay: Option<CodeOverlay>,
+    context_menu: Option<editor_chrome::CodeContextMenu>,
     pub(super) workspace_browser: Entity<crate::views::dir_browser_view::DirBrowserView>,
     pub(super) wsl_distros: Vec<String>,
     pub(super) search_input: Entity<InputState>,
@@ -574,6 +578,7 @@ impl CodeWorkbenchView {
             tree_scroll: UniformListScrollHandle::new(),
             tree_rebuild_seq: 0,
             buffers: HashMap::new(),
+            ppt_viewers: HashMap::new(),
             soft_wrap: true,
             markdown_modes: HashMap::new(),
             markdown_cache: crate::views::markdown::MarkdownTextViewCache::default(),
@@ -587,6 +592,7 @@ impl CodeWorkbenchView {
             auto_install_attempted: HashSet::new(),
             failed_install_tool: None,
             overlay: None,
+            context_menu: None,
             workspace_browser,
             wsl_distros: Vec::new(),
             search_input,
@@ -1118,6 +1124,17 @@ impl CodeWorkbenchView {
             ws.split_files = split_files;
             ws.active_split_file = active_split_file;
             ws.cursors.extend(cursors);
+            const MAX_SAVED_CURSORS: usize = 256;
+            if ws.cursors.len() > MAX_SAVED_CURSORS {
+                let keep: HashSet<&str> = ws
+                    .open_files
+                    .iter()
+                    .chain(ws.split_files.iter())
+                    .chain(ws.recent_files.iter())
+                    .map(String::as_str)
+                    .collect();
+                ws.cursors.retain(|k, _| keep.contains(k.as_str()));
+            }
         }
 
         if let Err(err) = self.store.save(&self.db) {
@@ -1131,7 +1148,22 @@ impl CodeWorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.buffers.clear();
+        let closing_docs: Vec<_> = self
+            .buffers
+            .drain()
+            .filter_map(|(_, buf)| buf.lsp_doc.lock().ok().and_then(|g| g.clone()))
+            .collect();
+        if !closing_docs.is_empty() {
+            let kernel = Arc::clone(&self.kernel);
+            self.runtime.spawn(async move {
+                for doc in closing_docs {
+                    kernel.lsp_pool().did_close(&doc).await;
+                }
+            });
+        }
+        self.ppt_viewers.clear();
+        self.markdown_modes.clear();
+        self.markdown_cache = crate::views::markdown::MarkdownTextViewCache::default();
         self.primary_pane.clear();
         self.split_pane.clear();
         self.active_pane = EditorPane::Primary;
@@ -1193,9 +1225,16 @@ impl CodeWorkbenchView {
         for raw in files {
             let path = PathBuf::from(raw);
             if path.is_file() {
-                let _ = self.ensure_buffer(&path, cursors.get(raw).cloned(), window, cx);
-                if self.buffers.contains_key(&path) && !self.pane(pane).contains(&path) {
-                    self.pane_mut(pane).tabs.push(path);
+                if aio_code::is_ppt_path(&path) {
+                    self.ensure_ppt_viewer(&path, cx);
+                    if self.ppt_viewers.contains_key(&path) && !self.pane(pane).contains(&path) {
+                        self.pane_mut(pane).tabs.push(path);
+                    }
+                } else {
+                    let _ = self.ensure_buffer(&path, cursors.get(raw).cloned(), window, cx);
+                    if self.buffers.contains_key(&path) && !self.pane(pane).contains(&path) {
+                        self.pane_mut(pane).tabs.push(path);
+                    }
                 }
             }
         }

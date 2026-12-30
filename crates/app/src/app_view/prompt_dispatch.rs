@@ -2,9 +2,10 @@ use std::collections::HashSet;
 
 use aio_agent::{ConfigKey, RpcId, SlashCommandInfo};
 use aio_workbench::{
-    PromptDelivery, PromptDispatchOutcome, TodoItem, TodoPatch, TodoStatus, WikiAiTaskKind,
-    build_wiki_ai_prompt, format_vault_entry_for_agent, format_vault_ref_badge,
-    is_internal_project_id, list_workspace_files,
+    AuthorizedCredentialRef, PromptDelivery, PromptDispatchOutcome, PromptRequest, TodoItem,
+    TodoPatch, TodoStatus, VaultEntry, VaultEntryKind, WikiAiTaskKind, build_wiki_ai_prompt,
+    format_vault_entry_for_agent, format_vault_ref_badge, is_internal_project_id,
+    list_workspace_files,
 };
 use gpui::{Context, Window};
 
@@ -13,11 +14,19 @@ use super::{
     default_meta_commands, is_ui_meta_command,
 };
 use crate::views::agent_stage::{
-    AtMentionSuggestion, PendingContextRef, TimelineSlot, build_at_mention_suggestions,
-    format_database_for_agent, format_host_for_agent, format_todos_for_agent,
+    AtMentionSuggestion, ContextBadgeKind, PendingContextRef, TimelineSlot,
+    build_at_mention_suggestions, format_database_for_agent, format_host_for_agent,
+    format_todos_for_agent, parse_context_badge,
 };
 use crate::views::code::compose_prompt_with_code_refs;
 use crate::views::commands::CommandDialog;
+
+struct ComposedPromptPayload {
+    wire_text: String,
+    context_badges: Vec<String>,
+    referenced_session_ids: Vec<String>,
+    authorized_creds: Vec<AuthorizedCredentialRef>,
+}
 
 impl AioApp {
     /// Clamps persisted `busy_submit_delivery` to `QueueIfBusy` whenever the active Agent in
@@ -155,20 +164,75 @@ impl AioApp {
         } else {
             compose_prompt_with_code_refs(&code_refs, &text, has_extra_refs)
         };
-        let mut vault_badges = Vec::with_capacity(vault_refs.len() + context_refs.len());
+        let composed = self.build_prompt_wire_payload(
+            &sid,
+            is_wiki_domain,
+            wiki_mode,
+            &text,
+            &display_text,
+            &vault_refs,
+            &context_refs,
+            cx,
+        );
+        self.composer_history_for_mut(slot).reset();
+        self.composer_input_for(slot).clone().update(cx, |st, cx| {
+            st.set_value("", window, cx);
+        });
+        if slot == TimelineSlot::Main {
+            self.banner_message = None;
+        }
+        let outcome = self.service.dispatch_prompt(
+            PromptRequest::text(sid, display_text)
+                .with_masked_wire(composed.wire_text, composed.context_badges)
+                .with_referenced_sessions(composed.referenced_session_ids)
+                .with_authorized_credentials(composed.authorized_creds)
+                .with_images(images)
+                .with_delivery(delivery),
+        );
+        if slot == TimelineSlot::Bot {
+            self.sync_bot_dock_seen();
+        }
+        self.notify_prompt_dispatch_outcome(outcome, cx);
+        self.scroll_timeline_to_bottom_for(slot, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_prompt_wire_payload(
+        &self,
+        sid: &str,
+        is_wiki_domain: bool,
+        wiki_mode: Option<WikiAiTaskKind>,
+        raw_text: &str,
+        display_text: &str,
+        vault_refs: &[VaultEntry],
+        context_refs: &[PendingContextRef],
+        cx: &Context<Self>,
+    ) -> ComposedPromptPayload {
+        let mut context_badges = Vec::with_capacity(vault_refs.len() + context_refs.len());
         let mut wire_blocks = Vec::with_capacity(vault_refs.len() + context_refs.len() + 1);
         let mut referenced_session_ids = Vec::new();
         let mut attached_todos: Vec<TodoItem> = Vec::new();
-        for entry in &vault_refs {
-            let secret = self.service.load_vault_secret(&entry.id).ok().flatten();
-            wire_blocks.push(format_vault_entry_for_agent(entry, secret.as_ref()));
-            vault_badges.push(format_vault_ref_badge(entry));
+        let mut authorized_creds: Vec<AuthorizedCredentialRef> = Vec::new();
+
+        for entry in vault_refs {
+            if entry.kind == VaultEntryKind::Secret {
+                authorized_creds.push(AuthorizedCredentialRef::Vault(entry.id.clone()));
+            }
+            wire_blocks.push(format_vault_entry_for_agent(entry));
+            context_badges.push(format_vault_ref_badge(entry));
             self.service.record_vault_use(&entry.id);
         }
+
         if !context_refs.is_empty() {
-            let all_hosts = self.service.load_hosts().unwrap_or_default();
-            for ctx_ref in &context_refs {
-                vault_badges.push(ctx_ref.masked_badge());
+            let all_hosts = match self.service.load_hosts() {
+                Ok(hosts) => hosts,
+                Err(err) => {
+                    tracing::warn!(%err, "failed to load hosts from storage; falling back to UI snapshot");
+                    self.hosts.read(cx).list_hosts().to_vec()
+                }
+            };
+            for ctx_ref in context_refs {
+                context_badges.push(ctx_ref.masked_badge());
                 match ctx_ref {
                     PendingContextRef::Todo(todo) => {
                         let fresh = self
@@ -183,27 +247,17 @@ impl AioApp {
                         }
                     }
                     PendingContextRef::Host(host) => {
-                        let secret = aio_platform::ssh::read_secret(host).ok().flatten();
-                        wire_blocks.push(format_host_for_agent(
-                            host,
-                            secret.as_ref().map(|s| s.as_str()),
-                        ));
+                        authorized_creds.push(AuthorizedCredentialRef::Host(host.id));
+                        wire_blocks.push(format_host_for_agent(host));
                     }
                     PendingContextRef::Database(db) => {
-                        let password = self.sql.read(cx).load_source_password(&db.id);
+                        // Only authorize the database itself (`aio_db_query` handles linked SSH
+                        // tunnels internally without escalating to remote shell `aio_ssh_exec`).
+                        authorized_creds.push(AuthorizedCredentialRef::Database(db.id.clone()));
                         let linked_host = db
                             .ssh_host_id
                             .and_then(|hid| all_hosts.iter().find(|h| h.id == hid));
-                        let linked_secret = linked_host
-                            .and_then(|h| aio_platform::ssh::read_secret(h).ok().flatten());
-                        let linked = linked_host.map(|h| {
-                            (h, linked_secret.as_ref().map(|s| s.as_str()))
-                        });
-                        wire_blocks.push(format_database_for_agent(
-                            db,
-                            password.as_deref(),
-                            linked,
-                        ));
+                        wire_blocks.push(format_database_for_agent(db, linked_host));
                     }
                     PendingContextRef::Terminal(payload) => {
                         wire_blocks.push(
@@ -213,6 +267,7 @@ impl AioApp {
                 }
             }
         }
+
         if !attached_todos.is_empty() {
             let has_user_text = !display_text.trim().is_empty();
             let todo_block = format_todos_for_agent(&attached_todos, has_user_text);
@@ -221,7 +276,7 @@ impl AioApp {
             }
             let is_coding_session = self
                 .service
-                .session_record(&sid)
+                .session_record(sid)
                 .is_some_and(|r| !is_internal_project_id(&r.project_id));
             if is_coding_session {
                 for todo in &attached_todos {
@@ -230,7 +285,7 @@ impl AioApp {
                     let next_link = todo
                         .linked_session_id
                         .is_none()
-                        .then(|| Some(sid.clone()));
+                        .then(|| Some(sid.to_owned()));
                     if next_status.is_some() || next_link.is_some() {
                         let _ = self.service.update_todo(
                             &todo.id,
@@ -244,46 +299,33 @@ impl AioApp {
                 }
             }
         }
+
         let main_wire_body = if is_wiki_domain {
             let secret_titles = self.vault_secret_titles();
             build_wiki_ai_prompt(
                 wiki_mode.unwrap_or(WikiAiTaskKind::Custom),
-                &text,
+                raw_text,
                 &[],
                 &secret_titles,
             )
         } else {
-            display_text.clone()
+            display_text.to_owned()
         };
         if !main_wire_body.is_empty() {
             wire_blocks.push(main_wire_body);
         }
         let wire_text = if wire_blocks.is_empty() {
-            display_text.clone()
+            display_text.to_owned()
         } else {
             wire_blocks.join("\n\n")
         };
-        self.composer_history_for_mut(slot).reset();
-        self.composer_input_for(slot).clone().update(cx, |st, cx| {
-            st.set_value("", window, cx);
-        });
-        if slot == TimelineSlot::Main {
-            self.banner_message = None;
-        }
-        let outcome = self.service.spawn_send_prompt_with_sessions(
-            sid,
-            display_text,
+
+        ComposedPromptPayload {
             wire_text,
-            vault_badges,
+            context_badges,
             referenced_session_ids,
-            images,
-            delivery,
-        );
-        if slot == TimelineSlot::Bot {
-            self.sync_bot_dock_seen();
+            authorized_creds,
         }
-        self.notify_prompt_dispatch_outcome(outcome, cx);
-        self.scroll_timeline_to_bottom_for(slot, cx);
     }
 
     /// Atomically recalls a queued prompt back into the slot's composer (preserving its text,
@@ -335,15 +377,29 @@ impl AioApp {
             }
         }
 
-        let has_non_session_vault_refs = item.vault_refs.len() > item.referenced_session_ids.len();
-        self.show_toast(
-            if has_non_session_vault_refs {
-                "已撤回至输入框编辑（主机/数据库/凭据请重新 @ 挂载）"
-            } else {
-                "已撤回至输入框编辑"
-            },
-            cx,
-        );
+        let mut dropped_labels: Vec<&'static str> = Vec::new();
+        for badge in &item.vault_refs {
+            let label = match parse_context_badge(badge).0 {
+                ContextBadgeKind::Session => continue,
+                ContextBadgeKind::Todo => "需求",
+                ContextBadgeKind::Host => "主机",
+                ContextBadgeKind::Database => "数据库",
+                ContextBadgeKind::Terminal => "终端片段",
+                ContextBadgeKind::Vault => "凭据/片段",
+            };
+            if !dropped_labels.contains(&label) {
+                dropped_labels.push(label);
+            }
+        }
+        let toast = if dropped_labels.is_empty() {
+            "已撤回至输入框编辑".to_owned()
+        } else {
+            format!(
+                "已撤回至输入框编辑（{}请重新 @ 挂载）",
+                dropped_labels.join("/")
+            )
+        };
+        self.show_toast(toast, cx);
         cx.notify();
     }
 
@@ -1049,7 +1105,7 @@ impl AioApp {
                     st.focus(window, cx);
                 });
                 self.show_toast(
-                    format!("已挂载主机「{}」（发送时提供连接信息与凭据，记录脱敏）", host.name),
+                    format!("已挂载主机「{}」（仅传元数据，凭据由本地 MCP 托管执行）", host.name),
                     cx,
                 );
             }
@@ -1070,7 +1126,7 @@ impl AioApp {
                     st.focus(window, cx);
                 });
                 self.show_toast(
-                    format!("已挂载数据库「{}」（发送时提供连接信息与凭据，记录脱敏）", db.name),
+                    format!("已挂载数据库「{}」（仅传元数据，凭据由本地 MCP 托管执行）", db.name),
                     cx,
                 );
             }

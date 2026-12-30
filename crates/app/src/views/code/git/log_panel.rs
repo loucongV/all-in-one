@@ -6,8 +6,8 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor, AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px, uniform_list,
+    Anchor, AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, div, px, uniform_list,
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -20,7 +20,7 @@ use crate::theme::{
     BG_HOVER, BG_INPUT, BG_SIDEBAR, BORDER_STRONG, BORDER_SUBTLE, IconName, RADIUS_LG, RADIUS_MD,
     RADIUS_SM, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c, icon, tip,
 };
-use crate::views::code::{CodePanelResizeTarget, CodeWorkbenchView};
+use crate::views::code::{CodePanelResizeTarget, CodeWorkbenchView, EditorPane};
 
 impl CodeWorkbenchView {
     pub(crate) fn render_git_log_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1077,10 +1077,18 @@ impl CodeWorkbenchView {
                                     let rel_tip = f.rel_path.clone();
                                     let hash = commit.hash.clone();
                                     let short = commit.short_hash.clone();
+                                    let open_path = self
+                                        .git
+                                        .repo_by_root(&repo_root)
+                                        .map(|r| r.host_file_path(&f.rel_path))
+                                        .unwrap_or_else(|| repo_root.join(&f.rel_path));
+                                    let can_open_source =
+                                        f.status != aio_code::GitFileKind::Deleted;
                                     div()
                                         .id(SharedString::from(format!(
                                             "code-git-commit-file-{ix}"
                                         )))
+                                        .group("git-log-file-row")
                                         .h(px(28.0))
                                         .px_2()
                                         .rounded(px(RADIUS_SM))
@@ -1128,6 +1136,48 @@ impl CodeWorkbenchView {
                                                     .text_size(crate::theme::text_micro())
                                                     .text_color(c(TEXT_MUTED))
                                                     .child(d),
+                                            )
+                                        })
+                                        .when(can_open_source, |row| {
+                                            row.child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "code-git-commit-file-open-{ix}"
+                                                    )))
+                                                    .w(px(20.0))
+                                                    .h(px(20.0))
+                                                    .flex_shrink_0()
+                                                    .rounded_sm()
+                                                    .invisible()
+                                                    .group_hover("git-log-file-row", |s| {
+                                                        s.visible()
+                                                    })
+                                                    .hover(|s| s.bg(c(BG_CARD)))
+                                                    .tooltip(tip("打开源文件"))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        |_, _, cx| cx.stop_propagation(),
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            cx.stop_propagation();
+                                                            this.open_file(
+                                                                open_path.clone(),
+                                                                EditorPane::Primary,
+                                                                None,
+                                                                true,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .child(
+                                                        icon(IconName::FileCode, 11.5)
+                                                            .text_color(c(TEXT_SECONDARY)),
+                                                    ),
                                             )
                                         })
                                 },

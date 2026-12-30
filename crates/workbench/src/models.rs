@@ -15,7 +15,7 @@ pub struct ProjectRecord {
     pub root_path: String,
     pub env: ExecutionEnv,
     #[serde(default)]
-    pub pinned: bool,
+    pub sort_order: i64,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -273,6 +273,8 @@ pub struct QueuedPrompt {
     pub vault_refs: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub referenced_session_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authorized_creds: Vec<crate::remote::AuthorizedCredentialRef>,
     pub image_paths: Vec<String>,
 }
 
@@ -461,6 +463,13 @@ pub enum WorkbenchEvent {
     },
     TodosChanged,
     RemoteStatusChanged,
+    /// Emitted when `open_session` discovers enabled project-scoped MCP server definitions
+    /// inside an untrusted repository so the UI can ask the user for explicit per-project trust.
+    ProjectMcpTrustRequired {
+        project_id: String,
+        project_name: String,
+        server_names: Vec<String>,
+    },
 }
 
 /// Applies an incoming `AgentEvent` onto the in-memory `SessionViewSnapshot`.
@@ -678,6 +687,48 @@ pub fn apply_agent_event(snapshot: &mut SessionViewSnapshot, event: &AgentEvent)
                 message: message.clone(),
             });
         }
+        AgentEvent::Notice { message } => {
+            let trimmed = message.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let duplicate = snapshot.timeline.iter().rev().take(6).any(|item| {
+                matches!(
+                    item.as_ref(),
+                    TimelineItem::SystemNotice {
+                        level: NoticeLevel::Warning,
+                        message: existing,
+                    } if existing == trimmed
+                )
+            });
+            if duplicate {
+                return;
+            }
+            let item = TimelineItem::SystemNotice {
+                level: NoticeLevel::Warning,
+                message: trimmed.to_owned(),
+            };
+            // Background notices (such as Codex MCP health warnings) can arrive mid-stream;
+            // insert them before the trailing active Thought/AssistantMessage burst so subsequent
+            // streaming deltas keep appending to the same reply bubble.
+            if matches!(
+                snapshot.record.status,
+                SessionStatus::Running | SessionStatus::WaitingPermission
+            ) {
+                let mut insert_idx = snapshot.timeline.len();
+                while insert_idx > 0
+                    && matches!(
+                        snapshot.timeline[insert_idx - 1].as_ref(),
+                        TimelineItem::AssistantMessage { .. } | TimelineItem::Thought { .. }
+                    )
+                {
+                    insert_idx -= 1;
+                }
+                snapshot.timeline_mut().insert(insert_idx, Arc::new(item));
+            } else {
+                snapshot.push_timeline(item);
+            }
+        }
     }
 }
 
@@ -829,5 +880,82 @@ mod speed_tests {
             serde_json::from_str::<UiPrefs>(r#"{"busy_submit_delivery":"drop"}"#).is_err(),
             "unexpected busy_submit_delivery value must be rejected"
         );
+    }
+
+    #[test]
+    fn mid_stream_notice_preserves_streaming_bubble_and_deduplicates() {
+        let mut snap = SessionViewSnapshot {
+            record: SessionRecord {
+                id: "s1".into(),
+                project_id: "p1".into(),
+                agent_kind: AgentKind::Codex,
+                native_session_id: None,
+                title: "t".into(),
+                cwd: ".".into(),
+                worktree_branch: None,
+                status: SessionStatus::Running,
+                model_id: None,
+                thought_level: None,
+                mode_id: None,
+                context_used: 0,
+                context_size: 0,
+                total_input_tokens: 0,
+                total_output_tokens: 0,
+                total_thought_tokens: 0,
+                total_cached_tokens: 0,
+                last_error: None,
+                pinned: false,
+                archived: false,
+                title_locked: false,
+                created_at: String::new(),
+                updated_at: String::new(),
+            },
+            config: SessionConfigState::default(),
+            commands: Vec::new(),
+            timeline: Arc::new(Vec::new()),
+            timeline_revision: 0,
+            pending_permissions: Vec::new(),
+            queued_prompts: Vec::new(),
+            connected: true,
+            generation_speed: GenerationSpeed::default(),
+        };
+
+        apply_agent_event(
+            &mut snap,
+            &AgentEvent::MessageDelta {
+                text: "Hello ".into(),
+                message_id: Some("m1".into()),
+            },
+        );
+        apply_agent_event(
+            &mut snap,
+            &AgentEvent::Notice {
+                message: "MCP warning".into(),
+            },
+        );
+        // Duplicate notice must be ignored.
+        apply_agent_event(
+            &mut snap,
+            &AgentEvent::Notice {
+                message: "MCP warning".into(),
+            },
+        );
+        apply_agent_event(
+            &mut snap,
+            &AgentEvent::MessageDelta {
+                text: "world".into(),
+                message_id: Some("m1".into()),
+            },
+        );
+
+        assert_eq!(snap.timeline.len(), 2);
+        assert!(matches!(
+            snap.timeline[0].as_ref(),
+            TimelineItem::SystemNotice { message, .. } if message == "MCP warning"
+        ));
+        assert!(matches!(
+            snap.timeline[1].as_ref(),
+            TimelineItem::AssistantMessage { text, .. } if text == "Hello world"
+        ));
     }
 }

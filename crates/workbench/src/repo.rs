@@ -50,8 +50,8 @@ impl WorkbenchRepo {
     pub fn list_projects(&self) -> Result<Vec<ProjectRecord>> {
         self.db.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, name, root_path, env_json, pinned, created_at, updated_at
-                 FROM projects ORDER BY pinned DESC, updated_at DESC",
+                "SELECT id, name, root_path, env_json, sort_order, created_at, updated_at
+                 FROM projects ORDER BY sort_order ASC, updated_at DESC, id ASC",
             )?;
             let rows = stmt.query_map([], |row| {
                 let env_json: String = row.get(3)?;
@@ -67,7 +67,7 @@ impl WorkbenchRepo {
                     name: row.get(1)?,
                     root_path: row.get(2)?,
                     env,
-                    pinned: row.get::<_, i64>(4)? != 0,
+                    sort_order: row.get(4)?,
                     created_at: row.get(5)?,
                     updated_at: row.get(6)?,
                 })
@@ -84,24 +84,43 @@ impl WorkbenchRepo {
         let env_json = serde_json::to_string(&project.env)?;
         self.db.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO projects (id, name, root_path, env_json, pinned, created_at, updated_at)
+                "INSERT INTO projects (id, name, root_path, env_json, sort_order, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(id) DO UPDATE SET
                    name = excluded.name,
                    root_path = excluded.root_path,
                    env_json = excluded.env_json,
-                   pinned = excluded.pinned,
+                   sort_order = excluded.sort_order,
                    updated_at = excluded.updated_at",
                 params![
                     project.id,
                     project.name,
                     project.root_path,
                     env_json,
-                    i64::from(project.pinned),
+                    project.sort_order,
                     project.created_at,
                     project.updated_at
                 ],
             )?;
+            Ok(())
+        })
+    }
+
+    /// Atomically persists custom display order for the given `(project_id, sort_order)` pairs
+    /// without altering each project's `updated_at` timestamp.
+    pub fn update_project_orders(&self, orders: &[(String, i64)]) -> Result<()> {
+        if orders.is_empty() {
+            return Ok(());
+        }
+        self.db.with_conn_mut(|conn| {
+            let tx = conn.transaction()?;
+            {
+                let mut stmt = tx.prepare("UPDATE projects SET sort_order = ?1 WHERE id = ?2")?;
+                for (project_id, sort_order) in orders {
+                    stmt.execute(params![sort_order, project_id])?;
+                }
+            }
+            tx.commit()?;
             Ok(())
         })
     }

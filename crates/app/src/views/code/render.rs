@@ -5,22 +5,23 @@ use std::path::Path;
 use aio_code::TreeDirRole;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    point, px, uniform_list,
+    AppContext as _, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, point, px, uniform_list,
 };
 use gpui_base::input::{GutterColumn, InputHitArea};
 use gpui_component::button::ButtonVariants as _;
 use gpui_component::input::Editor;
-use gpui_component::menu::ContextMenuExt as _;
 
 use super::editor_chrome::{
-    build_code_area_context_menu, build_tab_context_menu, build_tree_row_context_menu,
-    byte_offset_to_utf16_line_col, selection_chip_label_fast, selection_toolbar_position,
+    CodeContextMenuTarget, DraggedCodePath, byte_offset_to_utf16_line_col,
+    external_drag_payload_for_path, normalize_host_fs_path, selection_chip_label_fast,
+    selection_toolbar_position,
 };
 use super::git::{CodeSideTool, GitLogDockSide};
 use super::icons::{
-    disambiguate_tab_names, file_name_of, is_markdown_path, project_badge_style, render_dir_icon,
+    disambiguate_tab_names, file_name_of, is_previewable_markup_path, is_svg_path,
+    project_badge_style, render_dir_icon,
     render_file_icon,
 };
 use super::{
@@ -76,8 +77,14 @@ impl CodeWorkbenchView {
                 0.0
             };
         let stage_w = (f32::from(window.viewport_size().width) - sidebar_w - right_pane_w).max(0.0);
-        self.git.diff_mode =
+        let next_diff_mode =
             crate::views::code::git::effective_diff_mode(stage_w, self.git.diff_mode_override);
+        if self.git.diff_mode != next_diff_mode {
+            self.git.diff_mode = next_diff_mode;
+            if let Some(ref mut active) = self.git.active_diff {
+                active.reset_mode_interaction_state();
+            }
+        }
         let has_split = !self.split_pane.tabs.is_empty();
         let workbench_origin_slot = self.workbench_origin_x.clone();
         div()
@@ -98,6 +105,14 @@ impl CodeWorkbenchView {
                 .absolute()
                 .inset_0(),
             )
+            .when(self.is_diff_selection_dragging(), |d| {
+                d.on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                        this.diff_end_selection(cx);
+                    }),
+                )
+            })
             .when(self.panel_resize.is_some(), |d| {
                 d.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                     if ev.pressed_button != Some(MouseButton::Left) {
@@ -292,6 +307,9 @@ impl CodeWorkbenchView {
             )
             .when_some(self.overlay.clone(), |d, overlay| {
                 d.child(self.render_overlay(overlay, window, cx))
+            })
+            .when_some(self.context_menu.clone(), |d, menu| {
+                d.child(self.render_code_context_menu(menu, window, cx))
             })
     }
 
@@ -972,13 +990,14 @@ impl CodeWorkbenchView {
                     self.tree_rows.len(),
                     cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
                         let active_file = this.active_file().cloned();
-                        let tree_view = cx.entity().downgrade();
                         range
                             .filter_map(|ix| this.tree_rows.get(ix).map(|row| (ix, row.clone())))
                             .map(|(ix, row)| {
                                 let row_path = row.path.clone();
+                                let drag_path = row.path.clone();
+                                let drag_label = row.display_name.clone();
+                                let can_drag_host = normalize_host_fs_path(&drag_path).is_some();
                                 let menu_path = row.path.clone();
-                                let menu_view = tree_view.clone();
                                 let is_dir = row.is_dir;
                                 let is_expanded = row.expanded;
                                 let is_selected =
@@ -1060,6 +1079,20 @@ impl CodeWorkbenchView {
                                             );
                                         }
                                     }))
+                                    .when(can_drag_host, |d| {
+                                        d.on_drag(
+                                            DraggedCodePath::new(drag_path, is_dir, drag_label),
+                                            |drag, _, _, cx| cx.new(|_| drag.clone()),
+                                        )
+                                        .external_drag_payload(
+                                            |drag: &DraggedCodePath, _, _| {
+                                                external_drag_payload_for_path(
+                                                    &drag.path,
+                                                    drag.is_dir,
+                                                )
+                                            },
+                                        )
+                                    })
                                     .child(if row.is_dir {
                                         icon(
                                             if row.expanded {
@@ -1082,17 +1115,21 @@ impl CodeWorkbenchView {
                                             .truncate()
                                             .child(row.display_name.clone()),
                                     )
-                                    .context_menu(move |menu, window, cx| {
-                                        build_tree_row_context_menu(
-                                            menu,
-                                            menu_path.clone(),
-                                            is_dir,
-                                            is_expanded,
-                                            menu_view.clone(),
-                                            window,
-                                            cx,
-                                        )
-                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.open_context_menu(
+                                                ev.position,
+                                                CodeContextMenuTarget::TreeRow {
+                                                    path: menu_path.clone(),
+                                                    is_dir,
+                                                    expanded: is_expanded,
+                                                },
+                                                cx,
+                                            );
+                                        }),
+                                    )
                             })
                             .collect()
                     }),
@@ -1206,10 +1243,13 @@ impl CodeWorkbenchView {
                                 .or_else(|| tab_labels.get(path).cloned())
                                 .unwrap_or_else(|| file_name_of(path));
                             let open_path = path.clone();
+                            let drag_path = path.clone();
                             let close_path = path.clone();
                             let middle_close_path = path.clone();
                             let menu_path = path.clone();
-                            let tab_view = cx.entity().downgrade();
+                            let is_virtual = buf.is_some_and(|b| b.virtual_uri.is_some());
+                            let can_drag_host =
+                                !is_virtual && normalize_host_fs_path(&drag_path).is_some();
                             let has_left = ix > 0;
                             let has_right = ix + 1 < tab_count;
                             let has_others = tab_count > 1;
@@ -1278,6 +1318,15 @@ impl CodeWorkbenchView {
                                         cx,
                                     );
                                 }))
+                                .when(can_drag_host, |d| {
+                                    d.on_drag(
+                                        DraggedCodePath::new(drag_path, false, raw_name.clone()),
+                                        |drag, _, _, cx| cx.new(|_| drag.clone()),
+                                    )
+                                    .external_drag_payload(|drag: &DraggedCodePath, _, _| {
+                                        external_drag_payload_for_path(&drag.path, drag.is_dir)
+                                    })
+                                })
                                 .when(readonly, |d| {
                                     d.child(icon(IconName::Lock, 11.0).text_color(c(TEXT_MUTED)))
                                 })
@@ -1319,25 +1368,29 @@ impl CodeWorkbenchView {
                                         }))
                                         .child(icon(IconName::X, 10.0).text_color(c(TEXT_MUTED))),
                                 )
-                                .context_menu(move |menu, window, cx| {
-                                    build_tab_context_menu(
-                                        menu,
-                                        menu_path.clone(),
-                                        pane,
-                                        has_others,
-                                        has_left,
-                                        has_right,
-                                        tab_view.clone(),
-                                        window,
-                                        cx,
-                                    )
-                                })
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.open_context_menu(
+                                            ev.position,
+                                            CodeContextMenuTarget::Tab {
+                                                path: menu_path.clone(),
+                                                pane,
+                                                has_others,
+                                                has_left,
+                                                has_right,
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                )
                         })),
                 )
                 .when_some(
                     active_path
                         .as_ref()
-                        .filter(|p| is_markdown_path(p))
+                        .filter(|p| is_previewable_markup_path(p))
                         .cloned(),
                     |d, md_path| {
                         let cur_mode = self.markdown_mode_for(&md_path);
@@ -1441,8 +1494,10 @@ impl CodeWorkbenchView {
                         .items_center()
                         .justify_between()
                         .gap_2()
-                        .child(
+                        .child({
+                            let full_notice = SharedString::from(msg.clone());
                             div()
+                                .id("code-notice-text")
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
@@ -1452,8 +1507,12 @@ impl CodeWorkbenchView {
                                 } else {
                                     c(TEXT_SECONDARY)
                                 })
-                                .child(msg.clone()),
-                        )
+                                .tooltip(move |window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(full_notice.clone())
+                                        .build(window, cx)
+                                })
+                                .child(msg.clone())
+                        })
                         .child(
                             div()
                                 .flex_shrink_0()
@@ -1497,13 +1556,25 @@ impl CodeWorkbenchView {
             })
         })
         .when_some(active_path, |d, path| {
+            if let Some(viewer) = self.ppt_viewers.get(&path) {
+                return d.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .w_full()
+                        .overflow_hidden()
+                        .child(viewer.clone()),
+                );
+            }
             let content_el = self.buffers.get(&path).map(|buf| {
-                let is_md = is_markdown_path(&path);
-                        let md_mode = if is_md {
-                            self.markdown_mode_for(&path)
-                        } else {
-                            MarkdownViewMode::Source
-                        };
+                let is_svg = is_svg_path(&path);
+                let is_previewable = is_previewable_markup_path(&path);
+                let md_mode = if is_previewable {
+                    self.markdown_mode_for(&path)
+                } else {
+                    MarkdownViewMode::Source
+                };
 
                         let editor_path = path.clone();
                         let hovering_gutter_icon = self
@@ -1511,11 +1582,13 @@ impl CodeWorkbenchView {
                             .as_ref()
                             .is_some_and(|(p, _)| p == &path);
                         let editor_state = buf.editor.read(cx);
-                        let selection_pill_pos = if !self.editor_dragging_selection {
-                            selection_toolbar_position(editor_state)
-                        } else {
-                            None
-                        };
+                        let selection_pill_pos =
+                            if !self.editor_dragging_selection && !editor_state.search_session().open
+                            {
+                                selection_toolbar_position(editor_state)
+                            } else {
+                                None
+                            };
                         let sel_chip_label = selection_pill_pos
                             .and_then(|_| selection_chip_label_fast(editor_state, &path));
                         let make_editor = |cx: &mut Context<Self>| {
@@ -1525,7 +1598,6 @@ impl CodeWorkbenchView {
                             let menu_path = editor_path.clone();
                             let menu_editor = buf.editor.clone();
                             let menu_readonly = buf.readonly;
-                            let menu_view = cx.entity().downgrade();
                             div()
                                 .id(SharedString::from(format!("code-editor-area-{pane:?}")))
                                 .relative()
@@ -1710,33 +1782,60 @@ impl CodeWorkbenchView {
                                         ),
                                     )
                                 })
-                                .context_menu(move |menu, window, cx| {
-                                    build_code_area_context_menu(
-                                        menu,
-                                        menu_path.clone(),
-                                        Some(menu_editor.clone()),
-                                        menu_readonly,
-                                        menu_view.clone(),
-                                        window,
-                                        cx,
-                                    )
-                                })
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.open_context_menu(
+                                            ev.position,
+                                            CodeContextMenuTarget::CodeArea {
+                                                path: menu_path.clone(),
+                                                editor: Some(menu_editor.clone()),
+                                                readonly: menu_readonly,
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                )
                         };
 
                         match md_mode {
                             MarkdownViewMode::Source => make_editor(cx).w_full().into_any_element(),
                             MarkdownViewMode::Preview => {
-                                let md_text = buf.editor.read(cx).value();
-                                self.render_markdown_preview(
-                                    &path,
-                                    pane,
-                                    md_text.as_ref(),
-                                    agent_sessions,
-                                    cx,
-                                )
+                                let text = buf.editor.read(cx).value();
+                                if is_svg {
+                                    crate::views::mermaid::render_svg_preview_pane(
+                                        format!("code-svg-preview-{pane:?}-{}", path.display()),
+                                        text.as_ref(),
+                                        cx,
+                                    )
+                                } else {
+                                    self.render_markdown_preview(
+                                        &path,
+                                        pane,
+                                        text.as_ref(),
+                                        agent_sessions,
+                                        cx,
+                                    )
+                                }
                             }
                             MarkdownViewMode::Split => {
-                                let md_text = buf.editor.read(cx).value();
+                                let text = buf.editor.read(cx).value();
+                                let preview_el = if is_svg {
+                                    crate::views::mermaid::render_svg_preview_pane(
+                                        format!("code-svg-split-{pane:?}-{}", path.display()),
+                                        text.as_ref(),
+                                        cx,
+                                    )
+                                } else {
+                                    self.render_markdown_preview(
+                                        &path,
+                                        pane,
+                                        text.as_ref(),
+                                        agent_sessions,
+                                        cx,
+                                    )
+                                };
                                 div()
                                     .flex_1()
                                     .min_h_0()
@@ -1746,13 +1845,7 @@ impl CodeWorkbenchView {
                                     .overflow_hidden()
                                     .child(make_editor(cx))
                                     .child(div().w(px(1.0)).h_full().flex_shrink_0().bg(c(BORDER_SUBTLE)))
-                                    .child(self.render_markdown_preview(
-                                        &path,
-                                        pane,
-                                        md_text.as_ref(),
-                                        agent_sessions,
-                                        cx,
-                                    ))
+                                    .child(preview_el)
                                     .into_any_element()
                             }
                         }
@@ -1771,7 +1864,6 @@ impl CodeWorkbenchView {
     ) -> gpui::AnyElement {
         let base_dir = path.parent().map(Path::to_path_buf);
         let view = cx.entity().downgrade();
-        let menu_view = view.clone();
         let menu_path = path.to_path_buf();
         let sel_path = path.to_path_buf();
         let scroll_id = SharedString::from(format!("code-md-scroll-{pane:?}-{}", path.display()));
@@ -1867,17 +1959,21 @@ impl CodeWorkbenchView {
                     .overflow_y_scroll()
                     .px_6()
                     .py_5()
-                    .context_menu(move |menu, window, cx| {
-                        build_code_area_context_menu(
-                            menu,
-                            menu_path.clone(),
-                            None,
-                            true,
-                            menu_view.clone(),
-                            window,
-                            cx,
-                        )
-                    })
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.open_context_menu(
+                                ev.position,
+                                CodeContextMenuTarget::CodeArea {
+                                    path: menu_path.clone(),
+                                    editor: None,
+                                    readonly: true,
+                                },
+                                cx,
+                            );
+                        }),
+                    )
                     .child(
                         div()
                             .w_full()

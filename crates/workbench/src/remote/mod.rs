@@ -4,9 +4,11 @@
 //! - Bot runs as a first-class persistent AIO session inside the hidden internal project
 //!   [`BOT_PROJECT_ID`] backed by `<app_data_dir>/bot-workspace` (`AGENTS.md`, `MEMORY.md`,
 //!   `NOTES.md`, `scratch/`).
-//! - Cross-project orchestration, Knowledge Base (Wiki) search, and non-production Vault/Host/DB
-//!   lookups are exposed exclusively to `BOT_PROJECT_ID` via the in-process authenticated MCP
-//!   server ([`mcp_server::BotMcpHub`]). Regular coding & Wiki sessions never receive it.
+//! - Cross-project orchestration, Knowledge Base (Wiki) search, and zero-plaintext credential
+//!   broker tools are exposed to `BOT_PROJECT_ID` via the in-process authenticated MCP server
+//!   ([`mcp_server::WorkbenchMcpHub`]). Regular coding & Wiki sessions mount a strictly scoped
+//!   per-session `aio_workbench` MCP server (wiki capture, `@`-authorized credential broker, and
+//!   optional `aio_todo_*`).
 //! - Personal WeChat (ClawBot / iLink) acts purely as a mobile voice/text I/O transport adapter
 //!   connected to the active Bot session (plus forwarding child-session replies & approvals).
 
@@ -36,6 +38,10 @@ use crate::wiki::WIKI_PROJECT_ID;
 pub use ilink::{
     DEFAULT_ILINK_BASE_URL, IlinkClient, IlinkError, QrCodeTicket, QrMatrix, QrPollStatus,
     WeixinBindingCredentials, encode_qr_matrix,
+};
+pub use mcp_server::{
+    AuthorizedCredentialRef, CredentialBindingRef, TOOL_DB_QUERY, TOOL_EXEC_WITH_SECRETS,
+    TOOL_SSH_EXEC,
 };
 pub use orchestrator::{
     InspectDetailLevel, WECHAT_DIRECT_REPLY_THRESHOLD, build_l0_workspace_index, compact_excerpt,
@@ -102,9 +108,8 @@ const LEGACY_DEFAULT_BOT_AGENTS_MDS: &[&str] = &[
 - **严禁泄露密钥**：通过 `aio_get_secret` 获取的任何明文密码、Token 或私钥，严禁写入 `MEMORY.md`、`NOTES.md`、知识库或源码文件，也严禁在回复中明文回发到微信。
 - 回复保持精炼清晰、重点前置，同时兼顾桌面阅读与手机微信扫读体验。
 "#,
-];
-
-const DEFAULT_BOT_AGENTS_MD: &str = r#"# AIO 全局总助 Bot 运行规范
+    // v3 (with session-reuse-first scheduling rule, prior to retiring plaintext aio_get_secret)
+    r#"# AIO 全局总助 Bot 运行规范
 
 你是 **All-in-One (AIO)** 的全局总助 Bot，同时服务桌面端右侧 Bot 面板与绑定的个人微信（语音/文字）。
 
@@ -127,6 +132,38 @@ const DEFAULT_BOT_AGENTS_MD: &str = r#"# AIO 全局总助 Bot 运行规范
 
 ## 3. 安全红线
 - **严禁泄露密钥**：通过 `aio_get_secret` 获取的任何明文密码、Token 或私钥，严禁写入 `MEMORY.md`、`NOTES.md`、知识库或源码文件，也严禁在回复中明文回发到微信。
+- 回复保持精炼清晰、重点前置，同时兼顾桌面阅读与手机微信扫读体验。
+"#,
+];
+
+const DEFAULT_BOT_AGENTS_MD: &str = r#"# AIO 全局总助 Bot 运行规范
+
+你是 **All-in-One (AIO)** 的全局总助 Bot，同时服务桌面端右侧 Bot 面板与绑定的个人微信（语音/文字）。
+
+## 1. 你的专属默认空间（当前工作目录）
+- `MEMORY.md`：记录用户的长期偏好、常用约定与跨项目背景信息。
+- `NOTES.md`：记录日常随手记、会议纪要、待办清单与整理内容。
+- `scratch/`：存放临时草稿、整理报告与对比文档。
+- 当用户让你「记一下 / 写备忘 / 建待办 / 写文档 / 查之前记了什么」时，可直接读写当前目录下的 Markdown 文件，完成后简洁告知写入或读取的文件位置。
+
+## 2. 跨项目调度、知识库与零明文托管执行（专属 `aio_orchestrator` MCP 工具）
+你独占接入了 AIO 内置 MCP 服务，优先调用以下工具协作，**切勿直接修改其他代码项目的源码**：
+- **项目与会话**：`aio_list_workspaces`、`aio_inspect_session`、`aio_dispatch_task`、`aio_create_session`、`aio_check_diff`、`aio_resolve_permission`、`aio_stop_session`、`aio_switch_agent`。
+- **会话复用优先原则（重要）**：
+  1. 跨项目派发任务前，**必须先调用 `aio_list_workspaces`** 查看目标项目下现有的活跃会话（标题、状态与最近问答）。
+  2. **默认优先复用现存会话（调用 `aio_dispatch_task`）**：只要目标项目存在主题相关、最近活跃或唯一的活跃会话，就直接向该会话派发/追问，保留既有上下文，不要随手拉起新会话。
+  3. **仅在以下情况才调用 `aio_create_session` 新建会话**：目标项目目前没有任何活跃会话；用户明确要求「新开/新建会话」或指定新 CLI 且不想切换原会话；或新任务与现有会话主题完全无关、需要隔离上下文。
+- **微信发图**：`aio_send_weixin_image`（将本机截图、图表或生成的图片直接发送到已绑定的微信；回复中以 Markdown `![](路径)` 或本地图片路径引用存在的文件时也会自动附带发图）。
+- **知识库（LLM Wiki）**：`aio_wiki_list`、`aio_wiki_search`、`aio_wiki_read`、`aio_wiki_save_raw`。
+- **常用片段 / 主机 / 数据库（零明文托管）**：
+  - 元数据检索：`aio_vault_search`、`aio_list_hosts_and_databases`（不返回明文密码）。
+  - 远端命令：`aio_ssh_exec(host_id, command)`（使用 AIO 本地托管凭据直连执行）。
+  - 查库/Redis：`aio_db_query(db_id, query)`（原生执行并遵守只读保护）。
+  - 本地脚本注入：`aio_exec_with_secrets(command, env_bindings)`（按 `host:<id>` / `db:<id>` / `vault:<id>` / `vault:<id>:<字段>` 在子进程内存环境变量中注入）。
+  - 生产/未标注环境的凭据需用户在桌面端 Bot 输入框通过 `@` 挂载确认后才可托管执行。
+
+## 3. 安全红线
+- **严禁索要或输出明文密码**：所有主机、数据库与密钥库凭据均由 AIO 本地零明文托管执行，严禁要求用户粘贴明文密码，严禁将敏感信息写入 `MEMORY.md`、`NOTES.md`、知识库或回发微信。
 - 回复保持精炼清晰、重点前置，同时兼顾桌面阅读与手机微信扫读体验。
 "#;
 
@@ -278,7 +315,7 @@ pub(crate) struct RemoteBridge {
     approvals: Mutex<approvals::ApprovalRegistry>,
     last_full_reply: Mutex<Option<(String, String)>>,
     http_client: std::sync::OnceLock<IlinkClient>,
-    pub(crate) mcp_hub: mcp_server::BotMcpHub,
+    pub(crate) mcp_hub: mcp_server::WorkbenchMcpHub,
     qr_task: Mutex<Option<JoinHandle<()>>>,
     worker_task: Mutex<Option<JoinHandle<()>>>,
     event_watcher_task: Mutex<Option<JoinHandle<()>>>,
@@ -303,7 +340,7 @@ impl RemoteBridge {
             approvals: Mutex::new(approvals::ApprovalRegistry::new()),
             last_full_reply: Mutex::new(None),
             http_client: std::sync::OnceLock::new(),
-            mcp_hub: mcp_server::BotMcpHub::new(),
+            mcp_hub: mcp_server::WorkbenchMcpHub::new(),
             qr_task: Mutex::new(None),
             worker_task: Mutex::new(None),
             event_watcher_task: Mutex::new(None),
@@ -479,6 +516,11 @@ impl WorkbenchService {
             let _ = self.disconnect_session(&sess.id);
             let _ = self.set_session_archived(&sess.id, true);
         }
+        // Revoke any PROD credential grants that were explicitly `@`-authorized in the previous
+        // Bot conversation so resetting Bot (e.g. `/new`) starts with a clean security boundary.
+        self.remote
+            .mcp_hub
+            .clear_credentials(&mcp_server::CredentialGrantOwner::BotWorkspace);
 
         let target_kind = agent_kind.or_else(|| carry_prefs.as_ref().map(|(k, ..)| *k));
         let mut created = self.create_bot_session_inner(&project, target_kind)?;
@@ -1946,8 +1988,8 @@ pub(crate) fn extract_reply_image_paths(
 /// Maps a Bot session's permission mode onto a child session's Agent CLI.
 ///
 /// - Same CLI (`from_kind == to_kind`): inherits `from_mode` verbatim.
-/// - Cross-CLI (`Agy <-> Codex`): maps full-access to full-access, and maps supervised
-///   approval modes to the target CLI's supervised approval mode (`on-request` / `default`).
+/// - Cross-CLI: maps full-access to full-access, and maps supervised approval modes to the
+///   target CLI's supervised approval mode (`on-request` for Codex, `default` for the rest).
 pub(crate) fn map_permission_mode_for_agent(
     from_kind: AgentKind,
     from_mode: &str,
@@ -1967,7 +2009,7 @@ pub(crate) fn map_permission_mode_for_agent(
     }
     match to_kind {
         AgentKind::Codex => Some("on-request".to_owned()),
-        AgentKind::Agy => Some("default".to_owned()),
+        AgentKind::Agy | AgentKind::Claude | AgentKind::Kimi => Some("default".to_owned()),
     }
 }
 
@@ -2054,6 +2096,8 @@ mod bot_workspace_tests {
         let registry = crate::AgentRegistry::new([
             Arc::new(aio_agent_agy::Agy) as Arc<dyn aio_agent::AgentProvider>,
             Arc::new(aio_agent_codex::Codex),
+            Arc::new(aio_agent_claude::Claude),
+            Arc::new(aio_agent_kimi::Kimi),
         ])
         .unwrap();
         let svc =
@@ -2091,7 +2135,7 @@ mod bot_workspace_tests {
             name: "Bot 空间".to_owned(),
             root_path: bot_dir.to_string_lossy().into_owned(),
             env: ExecutionEnv::Local,
-            pinned: false,
+            sort_order: 0,
             created_at: now.clone(),
             updated_at: now,
         };

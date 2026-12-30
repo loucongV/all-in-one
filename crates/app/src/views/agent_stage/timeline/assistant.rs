@@ -10,7 +10,7 @@ use gpui::{
 use gpui_component::text::TextView;
 
 use super::choices::{InteractiveChoicePrompt, parse_interactive_choices};
-use super::{TimelineBlockContext, extract_candidate_image_paths};
+use super::{TimelineBlockContext, extract_candidate_image_paths, extract_candidate_ppt_paths};
 use crate::app_view::{AioApp, CachedReplyMeta, ReplyCacheKey};
 use crate::theme::{
     ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_GREEN_BG, BG_CARD, BG_HOVER, BG_PANEL,
@@ -29,22 +29,24 @@ fn reply_cache_matches(entry: &CachedReplyMeta, text_len: usize, text_hash: u64)
 }
 
 impl AioApp {
-    fn resolve_inline_images_async(
+    fn resolve_inline_media_async(
         &self,
         markdown: &str,
         rctx: TimelineBlockContext<'_>,
         is_streaming: bool,
         reply_key: &ReplyCacheKey,
         cx: &mut Context<Self>,
-    ) -> (Vec<String>, bool) {
+    ) -> (Vec<String>, Vec<String>, bool) {
         if is_streaming {
-            return (Vec::new(), false);
+            return (Vec::new(), Vec::new(), false);
         }
-        let candidates = extract_candidate_image_paths(markdown, rctx.cwd, rctx.env);
-        if candidates.is_empty() {
-            return (Vec::new(), true);
+        let image_candidates = extract_candidate_image_paths(markdown, rctx.cwd, rctx.env);
+        let ppt_candidates = extract_candidate_ppt_paths(markdown, rctx.cwd, rctx.env);
+        if image_candidates.is_empty() && ppt_candidates.is_empty() {
+            return (Vec::new(), Vec::new(), true);
         }
-        let mut confirmed = Vec::new();
+        let mut confirmed_images = Vec::new();
+        let mut confirmed_ppts = Vec::new();
         let mut to_probe: Vec<(String, std::path::PathBuf)> = Vec::new();
         let mut any_in_flight = false;
         {
@@ -52,10 +54,20 @@ impl AioApp {
             if cache.len() >= 512 {
                 cache.clear();
             }
-            for (display_path, host_path) in candidates {
+            for (is_ppt, display_path, host_path) in image_candidates
+                .into_iter()
+                .map(|(d, h)| (false, d, h))
+                .chain(ppt_candidates.into_iter().map(|(d, h)| (true, d, h)))
+            {
                 let cache_key = host_path.to_string_lossy().into_owned();
                 match cache.get(&cache_key).copied() {
-                    Some(Some(true)) => confirmed.push(display_path),
+                    Some(Some(true)) => {
+                        if is_ppt {
+                            confirmed_ppts.push(display_path);
+                        } else {
+                            confirmed_images.push(display_path);
+                        }
+                    }
                     Some(Some(false)) => {}
                     Some(None) => {
                         any_in_flight = true;
@@ -119,7 +131,7 @@ impl AioApp {
             })
             .detach();
         }
-        (confirmed, !any_in_flight)
+        (confirmed_images, confirmed_ppts, !any_in_flight)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -144,7 +156,7 @@ impl AioApp {
         let text_ptr = text.as_ptr() as usize;
         let rev = rctx.timeline_revision;
 
-        {
+        let text_hash = {
             let cache = self.assistant_reply_cache.borrow();
             // O(1) fast path: unchanged immutable snapshot buffer skips hashing long replies on hover/scroll.
             if let Some(hit) = cache.get(&key).and_then(|entry| {
@@ -152,17 +164,17 @@ impl AioApp {
                     && entry.text_ptr.get() == text_ptr
                     && entry.timeline_revision.get() == rev
                     && (!allow_interactive_choices || entry.interactive_checked)
-                    && (is_streaming || entry.inline_images_checked))
+                    && (is_streaming || (entry.inline_images_checked && entry.shell_blocks_checked)))
                     .then(|| Rc::clone(entry))
             }) {
                 return hit;
             }
 
-            let text_hash = hash_reply_text(text);
+            let hash = hash_reply_text(text);
             if let Some(hit) = cache.get(&key).and_then(|entry| {
-                (reply_cache_matches(entry, text_len, text_hash)
+                (reply_cache_matches(entry, text_len, hash)
                     && (!allow_interactive_choices || entry.interactive_checked)
-                    && (is_streaming || entry.inline_images_checked))
+                    && (is_streaming || (entry.inline_images_checked && entry.shell_blocks_checked)))
                     .then(|| Rc::clone(entry))
             }) {
                 // Refresh pointer/revision in-place via Cell so historical messages never
@@ -171,9 +183,9 @@ impl AioApp {
                 hit.timeline_revision.set(rev);
                 return hit;
             }
-        }
+            hash
+        };
 
-        let text_hash = hash_reply_text(text);
         let prev_same_content = {
             let mut cache = self.assistant_reply_cache.borrow_mut();
             if cache.len() >= 512 {
@@ -184,24 +196,48 @@ impl AioApp {
                 .filter(|entry| reply_cache_matches(entry, text_len, text_hash))
                 .cloned()
         };
-        let ((inline_images, inline_images_checked), shell_blocks, normalized_markdown) =
-            if let Some(prev) = prev_same_content {
-                (
-                    if !is_streaming && !prev.inline_images_checked {
-                        self.resolve_inline_images_async(text, rctx, is_streaming, &key, cx)
-                    } else {
-                        (prev.inline_images.clone(), prev.inline_images_checked)
-                    },
-                    prev.shell_blocks.clone(),
-                    prev.normalized_markdown.clone(),
-                )
+        let (
+            (inline_images, inline_ppts, inline_images_checked),
+            (shell_blocks, shell_blocks_checked),
+            normalized_markdown,
+            has_mermaid_fence,
+        ) = if let Some(prev) = prev_same_content {
+            let media = if !is_streaming && !prev.inline_images_checked {
+                self.resolve_inline_media_async(text, rctx, is_streaming, &key, cx)
             } else {
                 (
-                    self.resolve_inline_images_async(text, rctx, is_streaming, &key, cx),
-                    crate::views::terminal::shell_blocks(text),
-                    crate::views::markdown::normalize_cjk_markdown_emphasis(text),
+                    prev.inline_images.clone(),
+                    prev.inline_ppts.clone(),
+                    prev.inline_images_checked,
                 )
             };
+            let shells = if !is_streaming && !prev.shell_blocks_checked {
+                (crate::views::terminal::shell_blocks(text), true)
+            } else {
+                (prev.shell_blocks.clone(), prev.shell_blocks_checked)
+            };
+            (
+                media,
+                shells,
+                prev.normalized_markdown.clone(),
+                prev.has_mermaid_fence,
+            )
+        } else {
+            let norm = crate::views::markdown::normalize_cjk_markdown_emphasis(text);
+            let has_mermaid = crate::views::markdown::contains_mermaid_or_svg_fence(&norm);
+            // Defer shell-block scanning while streaming so partial chunks skip fence scans.
+            let shells = if is_streaming {
+                (Vec::new(), false)
+            } else {
+                (crate::views::terminal::shell_blocks(text), true)
+            };
+            (
+                self.resolve_inline_media_async(text, rctx, is_streaming, &key, cx),
+                shells,
+                norm,
+                has_mermaid,
+            )
+        };
         // Skip interactive-choice parsing while streaming or on historical turns.
         let (interactive_prompt, interactive_markdown) = if allow_interactive_choices {
             let parsed_prompt = parse_interactive_choices(text);
@@ -227,9 +263,12 @@ impl AioApp {
             timeline_revision: std::cell::Cell::new(rev),
             text_hash,
             inline_images,
+            inline_ppts,
             inline_images_checked,
             shell_blocks,
+            shell_blocks_checked,
             normalized_markdown,
+            has_mermaid_fence,
             interactive_checked: allow_interactive_choices,
             interactive_prompt,
             interactive_markdown,
@@ -317,8 +356,13 @@ impl AioApp {
                 col.child(super::render_agent_speaker_header(kind).px_0())
             })
             .when(!markdown_body.trim().is_empty(), |d| {
-                let segments =
-                    crate::views::markdown::split_markdown_mermaid_segments(markdown_body);
+                let segments = if meta.has_mermaid_fence {
+                    crate::views::markdown::split_markdown_mermaid_segments(markdown_body)
+                } else {
+                    vec![crate::views::markdown::MarkdownSegment::Prose(
+                        markdown_body,
+                    )]
+                };
                 if segments.len() == 1
                     && let crate::views::markdown::MarkdownSegment::Prose(prose) = segments[0]
                 {
@@ -402,6 +446,13 @@ impl AioApp {
                                     cx,
                                 ));
                             }
+                            crate::views::markdown::MarkdownSegment::Svg(code) => {
+                                md_col = md_col.child(crate::views::mermaid::render_svg_card(
+                                    format!("md-{session_id}-{idx}-s{seg_idx}"),
+                                    code,
+                                    cx,
+                                ));
+                            }
                         }
                     }
                     d.child(md_col)
@@ -451,6 +502,92 @@ impl AioApp {
                                         .max_w(px(360.0))
                                         .object_fit(ObjectFit::Contain)
                                         .rounded_md(),
+                                )
+                        })),
+                )
+            })
+            .when(!meta.inline_ppts.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .pt_1()
+                        .children(meta.inline_ppts.iter().enumerate().map(|(i, p)| {
+                            let click_p = p.clone();
+                            let ppt_slot = rctx.slot;
+                            let file_name = std::path::Path::new(p)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or(p)
+                                .to_owned();
+                            let ppt_tip = SharedString::from(format!("点击预览 PPT：{p}"));
+                            div()
+                                .id(SharedString::from(format!(
+                                    "{}-inline-ppt-{idx}-{i}",
+                                    ppt_slot.id_prefix()
+                                )))
+                                .max_w(px(360.0))
+                                .h(px(46.0))
+                                .px_3()
+                                .cursor_pointer()
+                                .rounded_lg()
+                                .bg(c(BG_PANEL))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .hover(|s| s.border_color(c(BORDER_STRONG)).bg(c(BG_HOVER)))
+                                .tooltip(move |window, cx| {
+                                    gpui_component::tooltip::Tooltip::new(ppt_tip.clone())
+                                        .build(window, cx)
+                                })
+                                .flex()
+                                .items_center()
+                                .gap_2p5()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_ppt_preview_for(
+                                        ppt_slot,
+                                        click_p.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }))
+                                .child(
+                                    div()
+                                        .w(px(28.0))
+                                        .h(px(28.0))
+                                        .flex_shrink_0()
+                                        .rounded_md()
+                                        .bg(c(crate::theme::ACCENT_AMBER_BG))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            icon(IconName::Presentation, 15.0)
+                                                .text_color(c(crate::theme::ACCENT_AMBER)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(crate::theme::text_caption())
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(c(TEXT_PRIMARY))
+                                                .child(file_name),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(crate::theme::text_micro())
+                                                .text_color(c(TEXT_MUTED))
+                                                .child("点击预览幻灯片"),
+                                        ),
                                 )
                         })),
                 )
@@ -1159,9 +1296,12 @@ mod tests {
             timeline_revision: std::cell::Cell::new(1),
             text_hash: hash_reply_text(a),
             inline_images: Vec::new(),
+            inline_ppts: Vec::new(),
             inline_images_checked: true,
             shell_blocks: Vec::new(),
+            shell_blocks_checked: true,
             normalized_markdown: a.to_owned(),
+            has_mermaid_fence: false,
             interactive_checked: false,
             interactive_prompt: None,
             interactive_markdown: None,
@@ -1202,5 +1342,21 @@ mod tests {
         assert_ne!(k1, k2);
         assert_ne!(k1, k3);
         assert_ne!(k1, k4);
+    }
+
+    #[test]
+    fn extracts_inline_ppt_paths_from_markdown_links_and_plain_tokens() {
+        let env = aio_platform::ExecutionEnv::Local;
+        let md = "已生成演示文稿 [汇报.pptx](file:///tmp/demo/汇报.pptx) 以及 `slides/q4.ppt`，路径：C:\\docs\\deck.pptx（共12页），详见 docs/readme.md。";
+        let found = super::super::extract_candidate_ppt_paths(md, "/work/repo", &env);
+        let paths: Vec<&str> = found.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "/tmp/demo/汇报.pptx",
+                "/work/repo/slides/q4.ppt",
+                r"C:\docs\deck.pptx",
+            ]
+        );
     }
 }

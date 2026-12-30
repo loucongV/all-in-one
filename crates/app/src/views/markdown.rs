@@ -78,26 +78,39 @@ fn hash_str(s: &str) -> u64 {
     hasher.finish()
 }
 
-/// A contiguous slice of a Markdown document split around closed fenced `mermaid` blocks.
+/// A contiguous slice of a Markdown document split around closed fenced `mermaid` and `svg` blocks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarkdownSegment<'a> {
     Prose(&'a str),
     Mermaid(&'a str),
+    Svg(&'a str),
 }
 
-/// Splits Markdown into alternating prose slices and closed ```` ```mermaid ```` (or `~~~mermaid`)
-/// diagram blocks. Unclosed mermaid fences (e.g. while an AI reply is still streaming) remain in
-/// `Prose` so they render cleanly as streaming code until the closing fence arrives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FencedDiagramKind {
+    Mermaid,
+    Svg,
+}
+
+/// Fast-path precheck indicating whether a Markdown string may contain a fenced `mermaid` or `svg` block.
+pub fn contains_mermaid_or_svg_fence(input: &str) -> bool {
+    contains_ascii_case_insensitive(input, "mermaid")
+        || contains_ascii_case_insensitive(input, "svg")
+}
+
+/// Splits Markdown into alternating prose slices and closed ```` ```mermaid ```` / ```` ```svg ````
+/// (or `~~~mermaid` / `~~~svg`) diagram blocks. Unclosed fences (e.g. while an AI reply is still
+/// streaming) remain in `Prose` so they render cleanly as streaming code until the closing fence arrives.
 pub fn split_markdown_mermaid_segments(input: &str) -> Vec<MarkdownSegment<'_>> {
-    if !contains_ascii_case_insensitive(input, "mermaid") {
+    if !contains_mermaid_or_svg_fence(input) {
         return vec![MarkdownSegment::Prose(input)];
     }
 
     let mut segments: Vec<MarkdownSegment<'_>> = Vec::new();
     let mut prose_start: usize = 0;
     let mut offset: usize = 0;
-    let mut active_fence: Option<(u8, usize, bool, usize, usize)> = None;
-    // (fence_ch, fence_len, is_mermaid, fence_open_start, body_start)
+    let mut active_fence: Option<(u8, usize, Option<FencedDiagramKind>, usize, usize)> = None;
+    // (fence_ch, fence_len, diagram_kind, fence_open_start, body_start)
 
     for chunk in input.split_inclusive('\n') {
         let line = chunk.strip_suffix('\n').unwrap_or(chunk);
@@ -105,16 +118,20 @@ pub fn split_markdown_mermaid_segments(input: &str) -> Vec<MarkdownSegment<'_>> 
         let line_start = offset;
         offset += chunk.len();
 
-        if let Some((fence_ch, fence_len, is_mermaid, fence_open_start, body_start)) = active_fence
+        if let Some((fence_ch, fence_len, diagram_kind, fence_open_start, body_start)) =
+            active_fence
         {
             if is_closing_fence(line, fence_ch, fence_len) {
-                if is_mermaid {
+                if let Some(kind) = diagram_kind {
                     let preceding = &input[prose_start..fence_open_start];
                     if !preceding.trim().is_empty() {
                         segments.push(MarkdownSegment::Prose(preceding));
                     }
                     let body = &input[body_start..line_start];
-                    segments.push(MarkdownSegment::Mermaid(body));
+                    segments.push(match kind {
+                        FencedDiagramKind::Mermaid => MarkdownSegment::Mermaid(body),
+                        FencedDiagramKind::Svg => MarkdownSegment::Svg(body),
+                    });
                     prose_start = offset;
                 }
                 active_fence = None;
@@ -126,8 +143,16 @@ pub fn split_markdown_mermaid_segments(input: &str) -> Vec<MarkdownSegment<'_>> 
             let trimmed = trim_up_to_three_spaces(line);
             let info = trimmed[fence_len..].trim();
             let lang = info.split_whitespace().next().unwrap_or("");
-            let is_mermaid = lang.eq_ignore_ascii_case("mermaid");
-            active_fence = Some((fence_ch, fence_len, is_mermaid, line_start, offset));
+            let diagram_kind = if lang.eq_ignore_ascii_case("mermaid") {
+                Some(FencedDiagramKind::Mermaid)
+            } else if lang.eq_ignore_ascii_case("svg")
+                || lang.eq_ignore_ascii_case("image/svg+xml")
+            {
+                Some(FencedDiagramKind::Svg)
+            } else {
+                None
+            };
+            active_fence = Some((fence_ch, fence_len, diagram_kind, line_start, offset));
         }
     }
 
@@ -187,6 +212,13 @@ pub fn render_markdown_with_mermaid<V: 'static>(
                     cx,
                 ));
             }
+            MarkdownSegment::Svg(code) => {
+                container = container.child(crate::views::mermaid::render_svg_card(
+                    format!("{key}-s{seg_idx}"),
+                    code,
+                    cx,
+                ));
+            }
         }
     }
     container.into_any_element()
@@ -235,6 +267,13 @@ where
             MarkdownSegment::Mermaid(code) => {
                 container = container.child(crate::views::mermaid::render_mermaid_card(
                     format!("{key}-m{seg_idx}"),
+                    code,
+                    cx,
+                ));
+            }
+            MarkdownSegment::Svg(code) => {
+                container = container.child(crate::views::mermaid::render_svg_card(
+                    format!("{key}-s{seg_idx}"),
                     code,
                     cx,
                 ));
@@ -499,6 +538,16 @@ mod tests {
         assert_eq!(
             split_markdown_mermaid_segments(other_code),
             vec![MarkdownSegment::Prose(other_code)]
+        );
+
+        let with_svg = "图表：\n```svg\n<svg viewBox=\"0 0 100 50\"><rect width=\"100\" height=\"50\"/></svg>\n```\n结束";
+        assert_eq!(
+            split_markdown_mermaid_segments(with_svg),
+            vec![
+                MarkdownSegment::Prose("图表：\n"),
+                MarkdownSegment::Svg("<svg viewBox=\"0 0 100 50\"><rect width=\"100\" height=\"50\"/></svg>\n"),
+                MarkdownSegment::Prose("结束"),
+            ]
         );
     }
 

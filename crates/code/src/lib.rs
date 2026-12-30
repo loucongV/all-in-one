@@ -12,6 +12,7 @@ pub mod history;
 pub mod implementations;
 pub mod kernel;
 pub mod paths;
+pub mod ppt;
 pub mod state;
 pub mod subproject;
 pub mod symbols;
@@ -43,12 +44,18 @@ pub use kernel::{
     ActiveLspEntry, CodeKernel, DEFAULT_INDEX_EXCLUDES, LspPool, LspPoolConfig, OpenedDoc,
 };
 pub use symbols::{
-    UsageMatch, identifier_at_pos, is_declaration_at_pos, navigable_identifier_on_line,
-    read_location_line_preview, read_location_line_preview_cached,
+    UsageMatch, find_in_file_value_declaration, identifier_at_pos, is_declaration_at_pos,
+    navigable_identifier_on_line, read_location_line_preview, read_location_line_preview_cached,
 };
 pub use paths::{
     compact_posix_path, format_clean_host_path, format_workspace_display_path,
     normalize_comparable_path, strip_windows_extended_prefix, strip_workspace_prefix,
+};
+pub use ppt::{
+    PptAlign, PptArrowDirection, PptBackground, PptColor, PptDeck, PptElement, PptFormat,
+    PptParagraph, PptRect, PptRun, PptShapeKind, PptSlide, PptTableCell, PptTableRow,
+    PptTextInsets, PptVerticalAlign, is_ppt_path, is_ppt_path_str, parse_pptx_file, ppt_format_of,
+    render_ppt_high_fidelity,
 };
 pub use state::{
     CodeWorkbenchStoreState, CodeWorkspaceState, LoadedFile, SavedCursor, is_external_readonly,

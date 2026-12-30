@@ -1,5 +1,7 @@
+use aio_agent::ConfigKey;
+use aio_agent_acp::AcpSpawn;
 use aio_agent_agy::{AgyAcpClient, AgentEvent, PromptInput, probe_cli_health};
-use aio_platform::ExecutionEnv;
+use aio_platform::{EnvOverlay, ExecutionEnv};
 
 #[tokio::test]
 #[ignore = "requires local agy CLI installed and authenticated"]
@@ -13,9 +15,21 @@ async fn live_agy_acp_roundtrip_and_config_switch() {
         .to_string_lossy()
         .into_owned();
 
-    let (client, init, mut rx) = AgyAcpClient::connect(&env, &bin, &cwd)
-        .await
-        .expect("connect agy acp");
+    let (client, init, mut rx) = AgyAcpClient::connect_with_options(
+        &env,
+        AcpSpawn {
+            binary: &bin,
+            args: &["acp", "--stdio"],
+            label: "agy acp",
+            compact_command: None,
+            compact_grace: false,
+        },
+        &cwd,
+        &[],
+        &EnvOverlay::default(),
+    )
+    .await
+    .expect("connect agy acp");
     assert!(init.supports_load);
     assert!(init.supports_list);
 
@@ -25,7 +39,7 @@ async fn live_agy_acp_roundtrip_and_config_switch() {
     assert!(!started.config.available_modes.is_empty());
 
     client
-        .set_config_option(&started.session_id, "thought_level", "low")
+        .set_config_option(&started.session_id, ConfigKey::ThoughtLevel, "low")
         .await
         .expect("switch thought_level");
 
