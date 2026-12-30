@@ -1345,19 +1345,21 @@ impl AioApp {
                             .when_some(mode_switcher, |row, sw| row.child(sw))
                             .when_some(dir_path, |row, path| {
                                 row.child(
-                                    icon_action_trigger("role-studio-open-dir", false)
-                                        .tooltip(tip(
+                                    compact_button("role-studio-open-dir")
+                                        .px_2p5()
+                                        .icon(IconName::FolderOpen)
+                                        .label("打开目录")
+                                        .tooltip(
                                             "在系统文件管理器中打开角色目录（可配合外部编辑器直接改文件）",
-                                        ))
+                                        )
                                         .on_click(cx.listener(move |_, _, _, cx| {
                                             cx.reveal_path(&path);
-                                        }))
-                                        .child(icon(IconName::FolderOpen, 13.5)),
+                                        })),
                                 )
                             })
                             .child(
                                 compact_primary_button("role-studio-save")
-                                    .px_3()
+                                    .px_2p5()
                                     .icon(IconName::Save)
                                     .label(if is_edit { "保存角色" } else { "创建角色" })
                                     .on_click(cx.listener(|this, _, _, cx| {

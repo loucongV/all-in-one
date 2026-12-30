@@ -1596,7 +1596,7 @@ impl AioApp {
                             .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap_2()
                             .child(
                                 compact_button("wf-studio-add-stage-top")
                                     .px_2p5()
@@ -1608,17 +1608,19 @@ impl AioApp {
                             )
                             .when_some(file_path, |row, p| {
                                 row.child(
-                                    icon_action_trigger("wf-studio-reveal", false)
-                                        .tooltip(tip("在系统文件管理器中定位流程 JSON 文件"))
+                                    compact_button("wf-studio-reveal")
+                                        .px_2p5()
+                                        .icon(IconName::FolderOpen)
+                                        .label("打开文件")
+                                        .tooltip("在系统文件管理器中定位流程 JSON 文件")
                                         .on_click(cx.listener(move |_, _, _, cx| {
                                             cx.reveal_path(&p);
-                                        }))
-                                        .child(icon(IconName::FolderOpen, 13.5)),
+                                        })),
                                 )
                             })
                             .child(
                                 compact_primary_button("wf-studio-save")
-                                    .px_3()
+                                    .px_2p5()
                                     .icon(IconName::Save)
                                     .label(if is_edit { "保存流程" } else { "创建流程" })
                                     .on_click(cx.listener(|this, _, _, cx| {
