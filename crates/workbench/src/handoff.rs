@@ -195,7 +195,8 @@ fn collect_turns<T: AsRef<TimelineItem>>(
             TimelineItem::Thought { .. }
             | TimelineItem::Permission { .. }
             | TimelineItem::SystemNotice { .. }
-            | TimelineItem::AgentSwitched { .. } => {}
+            | TimelineItem::AgentSwitched { .. }
+            | TimelineItem::RoleSwitched { .. } => {}
         }
     }
     if let Some(last) = current {
@@ -235,7 +236,8 @@ pub fn count_handoff_turns<T: AsRef<TimelineItem>>(
             | TimelineItem::Thought { .. }
             | TimelineItem::Permission { .. }
             | TimelineItem::SystemNotice { .. }
-            | TimelineItem::AgentSwitched { .. } => {}
+            | TimelineItem::AgentSwitched { .. }
+            | TimelineItem::RoleSwitched { .. } => {}
         }
     }
     if current_non_empty == Some(true) {

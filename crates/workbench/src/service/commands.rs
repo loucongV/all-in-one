@@ -144,6 +144,8 @@ impl WorkbenchService {
                     self.mutate_session(sid, |s| s.record.status = record.status);
                     return Err(err);
                 }
+                // Re-inject bound role SOUL/MEMORY after context compaction.
+                self.invalidate_role_injection_for_session(sid);
                 Ok(CommandOutcome::Message("已请求压缩上下文"))
             }
             SessionCommand::Feedback(reason) => {

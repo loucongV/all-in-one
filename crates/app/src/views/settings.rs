@@ -2,6 +2,7 @@ mod agent;
 mod appearance;
 mod cli_picker;
 mod extensions;
+pub(crate) mod roles;
 
 pub use extensions::ExtensionsEditorState;
 
@@ -232,7 +233,7 @@ impl AioApp {
                     .child(nav_item(
                         "settings-nav-extensions",
                         IconName::Sparkles,
-                        "MCP 与 Skills",
+                        "MCP、Skills 与角色",
                         SettingsSection::Extensions,
                     ))
                     .child(nav_item(

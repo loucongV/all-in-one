@@ -19,6 +19,132 @@ use crate::theme::{
 use crate::ui::{menu_divider, menu_panel, menu_section_header, select_trigger_button};
 
 impl AioApp {
+    fn session_role_and_iter_picker(
+        &self,
+        project_id: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let roles = self.service.list_roles_for_project(Some(project_id));
+        let cur_role = self.new_session_role_id.clone();
+        let cur_tpl = self.new_session_iter_template.clone();
+
+        let chip = |id: SharedString, active: bool, dot: Option<u32>, label: String| {
+            div()
+                .id(id)
+                .h(px(26.0))
+                .px_2p5()
+                .rounded(px(RADIUS_MD))
+                .cursor_pointer()
+                .border_1()
+                .bg(c(if active { ACCENT_BLUE_BG } else { BG_INPUT }))
+                .border_color(c(if active {
+                    ACCENT_BLUE_BORDER
+                } else {
+                    BORDER_SUBTLE
+                }))
+                .hover(|s| s.border_color(c(BORDER_STRONG)))
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .text_size(text_caption())
+                .text_color(c(if active { ACCENT_BLUE } else { TEXT_SECONDARY }))
+                .when_some(dot, |d, col| {
+                    d.child(div().size(px(6.5)).rounded_full().bg(c(col)))
+                })
+                .child(label)
+        };
+
+        let mut role_row = div().flex().flex_wrap().items_center().gap_1p5().child(
+            chip(
+                SharedString::from("new-sess-role-none"),
+                cur_role.is_none(),
+                None,
+                "无角色".to_owned(),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.new_session_role_id = None;
+                cx.notify();
+            })),
+        );
+        for role in roles {
+            let rid = role.meta.id.clone();
+            let active = cur_role.as_deref() == Some(rid.as_str());
+            let dot = Some(crate::views::settings::roles::role_color_token(role.meta.color));
+            let pref_agent = role.meta.agent;
+            role_row = role_row.child(
+                chip(
+                    SharedString::from(format!("new-sess-role-{rid}")),
+                    active,
+                    dot,
+                    role.meta.name.clone(),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.new_session_role_id = Some(rid.clone());
+                    if let Some(a) = pref_agent
+                        && this.service.is_agent_enabled(a)
+                    {
+                        this.session_agent = a;
+                    }
+                    cx.notify();
+                })),
+            );
+        }
+
+        let mut iter_row = div().flex().flex_wrap().items_center().gap_1p5().child(
+            chip(
+                SharedString::from("new-sess-iter-none"),
+                cur_tpl.is_none(),
+                None,
+                "轻量会话".to_owned(),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.new_session_iter_template = None;
+                cx.notify();
+            })),
+        );
+        for tpl in aio_workbench::builtin_iteration_templates() {
+            let tid = tpl.id;
+            let active = cur_tpl.as_deref() == Some(tid);
+            iter_row = iter_row.child(
+                chip(
+                    SharedString::from(format!("new-sess-iter-{tid}")),
+                    active,
+                    None,
+                    tpl.name.to_owned(),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.new_session_iter_template = Some(tid.to_owned());
+                    if this.new_session_role_id.is_none() {
+                        this.new_session_role_id =
+                            Some(aio_workbench::BUILTIN_ROLE_COORDINATOR.to_owned());
+                    }
+                    cx.notify();
+                })),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(field_label("角色", Some("可选 · 自动联动智能体与权限"), false))
+                    .child(role_row),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(field_label("协作模式", Some("可随时在会话内开启或退出"), false))
+                    .child(iter_row),
+            )
+    }
+
     pub(super) fn render_new_session_modal(
         &self,
         project_id: &str,
@@ -82,7 +208,8 @@ impl AioApp {
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .child(self.session_agent_picker(project_id,cx))
+                    .child(self.session_agent_picker(project_id, cx))
+                    .child(self.session_role_and_iter_picker(project_id, cx))
                     .child(
                         div()
                             .flex()

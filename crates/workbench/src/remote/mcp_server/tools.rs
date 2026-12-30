@@ -119,6 +119,120 @@ fn wiki_capture_tool_definition() -> Value {
     })
 }
 
+fn role_memory_tool_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "aio_role_memory_read",
+            "description": "读取当前会话所绑定角色的长期记忆 MEMORY.md（或 memory/<topic>.md 主题详情）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "topic": { "type": "string", "description": "可选，不传则读 MEMORY.md 索引；传入主题名则读 memory/<topic>.md" },
+                    "scope": { "type": "string", "enum": ["auto", "project", "global"], "default": "auto" }
+                }
+            }
+        }),
+        json!({
+            "name": "aio_role_memory_save",
+            "description": "将当前角色沉淀的长期经验、架构约定或避坑点写入角色 MEMORY.md（自动带日期戳与去重，严禁写入明文密码/Token），可选同时写入 memory/<topic>.md 详情笔记。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "fact": { "type": "string", "description": "一行精炼的事实/经验摘要" },
+                    "topic": { "type": "string", "description": "可选，小写字母/数字/短横线主题名（写入 memory/<topic>.md 并自动链接）" },
+                    "topic_body": { "type": "string", "description": "可选，配套 topic 的完整 Markdown 详情" },
+                    "scope": { "type": "string", "enum": ["project", "global"], "default": "project" }
+                },
+                "required": ["fact"]
+            }
+        }),
+        json!({
+            "name": "aio_role_memory_forget",
+            "description": "从当前角色的 MEMORY.md 移除匹配关键词的过时条目，可选同步删除对应 memory/<topic>.md 主题文件。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "要删除条目的关键词（不区分大小写）" },
+                    "topic": { "type": "string", "description": "可选，同步删除 memory/<topic>.md" },
+                    "scope": { "type": "string", "enum": ["auto", "project", "global"], "default": "auto" }
+                }
+            }
+        }),
+    ]
+}
+
+fn iteration_tool_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "aio_iter_status",
+            "description": "查询当前会话级迭代编排的完整状态（阶段流水线、角色、闸门模式、返工计数、常驻子会话 ID 与产物文件列表）。",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "aio_iter_dispatch_stage",
+            "description": "向指定阶段的常驻角色子会话派发任务（自动复用上下文并附带前置阶段产物与返工意见）。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "stage": { "type": "string", "description": "可选，阶段索引（0-based）、阶段 ID（如 analysis/implement/test/review）或角色 ID；不传则默认当前活跃阶段" },
+                    "prompt": { "type": "string", "description": "派发给该角色子会话的具体任务说明" }
+                },
+                "required": ["prompt"]
+            }
+        }),
+        json!({
+            "name": "aio_iter_inspect_stage",
+            "description": "查看指定阶段常驻角色子会话的运行状态与最新回复内容，用于协调者验收与汇总。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "stage": { "type": "string", "description": "可选，阶段索引、阶段 ID 或角色 ID；不传默认当前活跃阶段" },
+                    "detail_level": { "type": "string", "enum": ["summary", "raw_recent", "full_last_reply"], "default": "full_last_reply" }
+                }
+            }
+        }),
+        json!({
+            "name": "aio_iter_advance",
+            "description": "提交阶段验收结论（pass 或 request_changes），由编排引擎执行自动推进、人工闸门挂起或有限返工路由。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "stage": { "type": "string", "description": "可选，阶段索引、阶段 ID 或角色 ID；不传默认当前活跃阶段" },
+                    "verdict": { "type": "string", "enum": ["pass", "request_changes"], "description": "阶段结论" },
+                    "summary": { "type": "string", "description": "阶段交付摘要" },
+                    "artifacts": { "type": "array", "items": { "type": "string" }, "description": "本阶段产出的产物文件名列表（如 01-spec.md）" },
+                    "feedback": { "type": "string", "description": "当 verdict=request_changes 时的具体修改/返工意见" }
+                },
+                "required": ["verdict"]
+            }
+        }),
+        json!({
+            "name": "aio_iter_read_artifact",
+            "description": "读取当前迭代产物目录中的 Markdown 交付物文件内容。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "产物文件名（如 01-spec.md）" }
+                },
+                "required": ["name"]
+            }
+        }),
+        json!({
+            "name": "aio_iter_write_artifact",
+            "description": "向当前迭代的零侵入产物目录写入结构化 Markdown 交付物文件，并自动登记到当前阶段产物列表。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "产物文件名（如 01-spec.md / 04-review.md）" },
+                    "content": { "type": "string", "description": "完整 Markdown 正文" },
+                    "stage": { "type": "string", "description": "可选，登记归属的阶段 ID/索引；不传默认当前活跃阶段" }
+                },
+                "required": ["name", "content"]
+            }
+        }),
+    ]
+}
+
 pub(crate) fn tool_definitions(scope: &McpTokenScope, todo_mcp_enabled: bool) -> Value {
     let mut tools = Vec::new();
     if scope.allows(McpToolGroup::BotOrchestration, todo_mcp_enabled) {
@@ -132,6 +246,12 @@ pub(crate) fn tool_definitions(scope: &McpTokenScope, todo_mcp_enabled: bool) ->
     }
     if scope.allows(McpToolGroup::CredentialBroker, todo_mcp_enabled) {
         tools.extend(broker_tool_definitions());
+    }
+    if scope.allows(McpToolGroup::RoleMemory, todo_mcp_enabled) {
+        tools.extend(role_memory_tool_definitions());
+    }
+    if scope.allows(McpToolGroup::IterationOrchestration, todo_mcp_enabled) {
+        tools.extend(iteration_tool_definitions());
     }
     Value::Array(tools)
 }
@@ -337,6 +457,28 @@ pub(super) async fn execute_mcp_tool(
     if is_broker_tool(tool_name) {
         return execute_broker_tool(service, registry, scope, tool_name, args).await;
     }
+    if tool_name.starts_with("aio_role_memory_") {
+        let svc = Arc::clone(service);
+        let scope = scope.clone();
+        let name = tool_name.to_owned();
+        let args = args.clone();
+        return tokio::task::spawn_blocking(move || {
+            execute_role_memory_tool(&svc, &scope, &name, &args)
+        })
+        .await
+        .context("执行角色记忆 MCP 工具任务失败")?;
+    }
+    if tool_name.starts_with("aio_iter_") {
+        let svc = Arc::clone(service);
+        let scope = scope.clone();
+        let name = tool_name.to_owned();
+        let args = args.clone();
+        return tokio::task::spawn_blocking(move || {
+            execute_iteration_tool(&svc, &scope, &name, &args)
+        })
+        .await
+        .context("执行迭代编排 MCP 工具任务失败")?;
+    }
     if !scope.allows(McpToolGroup::BotOrchestration, todo_enabled) {
         bail!("当前会话 MCP 仅开放需求池、知识归档与凭据托管工具，无权调用：{tool_name}");
     }
@@ -367,6 +509,245 @@ pub(super) async fn execute_mcp_tool(
         .context("执行阻塞型 MCP 工具任务失败")?;
     }
     bail!("未知的 MCP 工具：{tool_name}")
+}
+
+fn execute_role_memory_tool(
+    service: &Arc<WorkbenchService>,
+    scope: &McpTokenScope,
+    tool_name: &str,
+    args: &Value,
+) -> Result<String> {
+    let session_id = match scope {
+        McpTokenScope::Session { session_id, .. } => session_id.as_str(),
+        McpTokenScope::BotOrchestrator => {
+            bail!("全局 Bot 总助请直接读写 bot-workspace/MEMORY.md，无需调用角色记忆工具");
+        }
+    };
+    let mem_scope = optional_str_arg(args, "scope")?;
+    let topic = optional_str_arg(args, "topic")?;
+    match tool_name {
+        "aio_role_memory_read" => {
+            let (role_id, content) =
+                service.read_role_memory_for_session(session_id, mem_scope, topic)?;
+            if content.trim().is_empty() {
+                Ok(format!("角色 `{role_id}` 当前暂无已记录记忆。"))
+            } else {
+                Ok(content)
+            }
+        }
+        "aio_role_memory_save" => {
+            let fact = required_str(args, "fact")?;
+            let topic_body = optional_str_arg(args, "topic_body")?;
+            let (role_id, bullet) = service.save_role_memory_for_session(
+                session_id, mem_scope, fact, topic, topic_body,
+            )?;
+            Ok(format!("已保存至角色 `{role_id}` 长期记忆：\n{bullet}"))
+        }
+        "aio_role_memory_forget" => {
+            let query = optional_str_arg(args, "query")?.unwrap_or_default();
+            let (role_id, removed_lines, removed_topic) =
+                service.forget_role_memory_for_session(session_id, mem_scope, query, topic)?;
+            Ok(format!(
+                "已清理角色 `{role_id}` 记忆：移除索引行 {removed_lines} 条，删除主题文件：{}。",
+                if removed_topic { "是" } else { "否" }
+            ))
+        }
+        _ => bail!("未知的角色记忆 MCP 工具：{tool_name}"),
+    }
+}
+
+fn execute_iteration_tool(
+    service: &Arc<WorkbenchService>,
+    scope: &McpTokenScope,
+    tool_name: &str,
+    args: &Value,
+) -> Result<String> {
+    let session_id = match scope {
+        McpTokenScope::Session { session_id, .. } => session_id.as_str(),
+        McpTokenScope::BotOrchestrator => {
+            bail!("aio_iter_* 工具仅对开启了迭代编排的主会话可用");
+        }
+    };
+    match tool_name {
+        "aio_iter_status" => {
+            let iter = service
+                .get_iteration(session_id)
+                .ok_or_else(|| anyhow::anyhow!("当前会话尚未开启迭代编排"))?;
+            let disk_artifacts =
+                crate::iteration::list_iteration_artifacts(std::path::Path::new(&iter.artifacts_dir));
+            let stages: Vec<Value> = iter
+                .stages
+                .iter()
+                .enumerate()
+                .map(|(idx, s)| {
+                    let sub_status = s
+                        .sub_session_id
+                        .as_deref()
+                        .and_then(|id| service.session_status(id))
+                        .map(|st| st.as_str());
+                    json!({
+                        "index": idx,
+                        "id": s.id,
+                        "title": s.title,
+                        "role_id": s.role_id,
+                        "status": s.status,
+                        "gate_mode": s.gate_mode,
+                        "rework_count": s.rework_count,
+                        "max_reworks": s.max_reworks,
+                        "sub_session_id": s.sub_session_id,
+                        "sub_session_status": sub_status,
+                        "default_artifact": s.default_artifact,
+                        "artifacts": s.artifact_files,
+                        "summary": s.summary,
+                        "last_feedback": s.last_feedback,
+                    })
+                })
+                .collect();
+            Ok(serde_json::to_string_pretty(&json!({
+                "session_id": iter.session_id,
+                "template_id": iter.template_id,
+                "goal": iter.goal,
+                "status": iter.status,
+                "active_stage_index": iter.active_stage_index,
+                "artifacts_dir": iter.artifacts_dir,
+                "disk_artifacts": disk_artifacts,
+                "stages": stages,
+            }))?)
+        }
+        "aio_iter_dispatch_stage" => {
+            let stage_ref = optional_str_arg(args, "stage")?;
+            let prompt = required_str(args, "prompt")?.to_owned();
+            let (iter, sub) = service.dispatch_iteration_stage(session_id, stage_ref, prompt)?;
+            Ok(serde_json::to_string_pretty(&json!({
+                "dispatched": true,
+                "active_stage_index": iter.active_stage_index,
+                "sub_session_id": sub.id,
+                "sub_session_title": sub.title,
+                "role_id": sub.role_id,
+                "agent": sub.agent_kind.id(),
+            }))?)
+        }
+        "aio_iter_inspect_stage" => {
+            let iter = service
+                .get_iteration(session_id)
+                .ok_or_else(|| anyhow::anyhow!("当前会话尚未开启迭代编排"))?;
+            let stage_idx = iter.resolve_stage_index(optional_str_arg(args, "stage")?)?;
+            let stage = &iter.stages[stage_idx];
+            let Some(sub_id) = stage.sub_session_id.as_deref() else {
+                return Ok(format!(
+                    "阶段 [{}]「{}」尚未派发过角色子会话。",
+                    stage_idx, stage.title
+                ));
+            };
+            let snap = service
+                .session_snapshot(sub_id)
+                .ok_or_else(|| anyhow::anyhow!("子会话不存在: {sub_id}"))?;
+            let level = match optional_str_arg(args, "detail_level")?.unwrap_or("full_last_reply") {
+                "summary" => InspectDetailLevel::Summary,
+                "raw_recent" => InspectDetailLevel::RawRecent,
+                "full_last_reply" => InspectDetailLevel::FullLastReply,
+                other => bail!("无效的 detail_level: {other}"),
+            };
+            let project_name = service
+                .get_project(&snap.record.project_id)
+                .map(|p| p.name)
+                .unwrap_or_default();
+            let content = extract_session_content_for_bot(&snap, &project_name, level, None);
+            Ok(format!(
+                "阶段 [{}]「{}」子会话 `{}`（状态：{}）：\n\n{content}",
+                stage_idx,
+                stage.title,
+                sub_id,
+                snap.record.status.as_str()
+            ))
+        }
+        "aio_iter_advance" => {
+            let stage_ref = optional_str_arg(args, "stage")?;
+            let verdict = match required_str(args, "verdict")? {
+                "pass" => crate::iteration::StageVerdict::Pass,
+                "request_changes" => crate::iteration::StageVerdict::RequestChanges,
+                other => bail!("无效的 verdict `{other}`，仅支持 pass / request_changes"),
+            };
+            let summary = optional_str_arg(args, "summary")?.map(ToOwned::to_owned);
+            let feedback = optional_str_arg(args, "feedback")?.map(ToOwned::to_owned);
+            let artifacts = string_array_arg(args, "artifacts");
+            let (iter, outcome) = service.advance_iteration_stage(
+                session_id,
+                stage_ref,
+                verdict,
+                summary,
+                artifacts,
+                feedback,
+            )?;
+            let outcome_desc = match outcome {
+                crate::iteration::StageAdvanceOutcome::AdvancedTo { next_stage_index } => {
+                    format!(
+                        "阶段通过并自动推进至第 {} 阶段「{}」",
+                        next_stage_index + 1,
+                        iter.stages
+                            .get(next_stage_index)
+                            .map(|s| s.title.as_str())
+                            .unwrap_or("")
+                    )
+                }
+                crate::iteration::StageAdvanceOutcome::WaitingManualGate { stage_index } => {
+                    format!(
+                        "阶段 [{}] 已完成并挂起在人工确认闸门，请向用户汇报交付物并等待右侧「迭代」面板点击通过或打回",
+                        stage_index + 1
+                    )
+                }
+                crate::iteration::StageAdvanceOutcome::ReworkRouted {
+                    target_stage_index,
+                    rework_count,
+                    max_reworks,
+                    ..
+                } => {
+                    format!(
+                        "已路由返工至第 {} 阶段「{}」（返工 {rework_count}/{max_reworks}）",
+                        target_stage_index + 1,
+                        iter.stages
+                            .get(target_stage_index)
+                            .map(|s| s.title.as_str())
+                            .unwrap_or("")
+                    )
+                }
+                crate::iteration::StageAdvanceOutcome::ReworkLimitPaused {
+                    rework_count,
+                    max_reworks,
+                    ..
+                } => {
+                    format!(
+                        "返工次数（{rework_count}/{max_reworks}）已超上限，强制挂起在人工闸门等待用户裁决"
+                    )
+                }
+                crate::iteration::StageAdvanceOutcome::IterationCompleted => {
+                    "全部阶段已完成，迭代顺利收官！".to_owned()
+                }
+            };
+            Ok(serde_json::to_string_pretty(&json!({
+                "status": iter.status,
+                "active_stage_index": iter.active_stage_index,
+                "message": outcome_desc,
+            }))?)
+        }
+        "aio_iter_read_artifact" => {
+            let name = required_str(args, "name")?;
+            service.read_iteration_artifact_for_session(session_id, name)
+        }
+        "aio_iter_write_artifact" => {
+            let name = required_str(args, "name")?;
+            let content = required_str(args, "content")?;
+            let stage_ref = optional_str_arg(args, "stage")?;
+            let path = service.write_iteration_artifact_for_session(
+                session_id,
+                name,
+                content,
+                stage_ref,
+            )?;
+            Ok(format!("已保存迭代产物：`{}`（{}）", name, path.display()))
+        }
+        _ => bail!("未知的迭代编排 MCP 工具：{tool_name}"),
+    }
 }
 
 fn try_execute_todo_tool(

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 
-const SCHEMA_VERSION: i32 = 10;
+const SCHEMA_VERSION: i32 = 11;
 
 /// Single-writer SQLite wrapper (WAL mode) shared across workspace crates.
 /// Each domain owns its tables; cross-domain access flows through public APIs.
@@ -238,11 +238,71 @@ fn configure_and_migrate(conn: &mut Connection) -> Result<()> {
         migrate_v9_to_v10(conn)?;
     }
 
+    if current < 11 {
+        migrate_v10_to_v11(conn)?;
+    }
+
     let final_version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     anyhow::ensure!(
         final_version == SCHEMA_VERSION,
         "unexpected SQLite schema version {final_version}, expected {SCHEMA_VERSION}"
     );
+    Ok(())
+}
+
+/// v11 migration:
+/// Adds `role_id` and `parent_iteration_session_id` to `sessions`, and creates the `iterations`
+/// table for session-level multi-role orchestration (resumable across app restarts).
+fn migrate_v10_to_v11(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let ver: i32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if ver >= 11 {
+        return Ok(());
+    }
+    let existing_cols: Vec<String> = {
+        let mut stmt = tx.prepare("PRAGMA table_info(sessions)")?;
+        let cols: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .flatten()
+            .collect();
+        cols
+    };
+    if !existing_cols.is_empty() {
+        if !existing_cols.iter().any(|c| c == "role_id") {
+            tx.execute("ALTER TABLE sessions ADD COLUMN role_id TEXT", [])?;
+        }
+        if !existing_cols
+            .iter()
+            .any(|c| c == "parent_iteration_session_id")
+        {
+            tx.execute(
+                "ALTER TABLE sessions ADD COLUMN parent_iteration_session_id TEXT",
+                [],
+            )?;
+        }
+        tx.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_parent_iter
+             ON sessions(parent_iteration_session_id)",
+            [],
+        )?;
+    }
+    tx.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS iterations (
+            session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+            template_id TEXT NOT NULL,
+            goal TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'active',
+            active_stage_index INTEGER NOT NULL DEFAULT 0,
+            stages_json TEXT NOT NULL,
+            artifacts_dir TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        ",
+    )?;
+    tx.pragma_update(None, "user_version", 11)?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -1081,6 +1141,64 @@ mod tests {
                 ("p_old".to_string(), 99),
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn v11_roles_and_iterations_migration_is_idempotent() -> Result<()> {
+        let mut conn = Connection::open_in_memory()?;
+        // Build a minimal v10 schema with projects + sessions lacking role/iteration columns.
+        conn.execute_batch(
+            "CREATE TABLE projects (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                root_path TEXT NOT NULL,
+                env_json TEXT NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                agent_kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                cwd TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            PRAGMA user_version = 10;
+            INSERT INTO projects (id, name, root_path, env_json, created_at, updated_at)
+                VALUES ('p1', 'demo', '/tmp/demo', '{\"kind\":\"local\"}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO sessions (id, project_id, agent_kind, title, cwd, status, created_at, updated_at)
+                VALUES ('s1', 'p1', 'codex', 'chat', '/tmp/demo', 'idle', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');",
+        )?;
+
+        configure_and_migrate(&mut conn)?;
+        // Second migration pass must be a safe no-op.
+        configure_and_migrate(&mut conn)?;
+
+        let ver: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        assert_eq!(ver, SCHEMA_VERSION);
+
+        conn.execute(
+            "UPDATE sessions SET role_id = 'implementer', parent_iteration_session_id = NULL WHERE id = 's1'",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO iterations (
+                session_id, template_id, goal, status, active_stage_index, stages_json, artifacts_dir, created_at, updated_at
+             ) VALUES ('s1', 'standard_dev', 'ship feature', 'active', 0, '[]', '/tmp/iter', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        )?;
+        let (role_id, iter_status): (Option<String>, String) = conn.query_row(
+            "SELECT s.role_id, i.status FROM sessions s JOIN iterations i ON i.session_id = s.id WHERE s.id = 's1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(role_id.as_deref(), Some("implementer"));
+        assert_eq!(iter_status, "active");
         Ok(())
     }
 }

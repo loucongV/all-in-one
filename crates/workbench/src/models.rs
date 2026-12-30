@@ -79,6 +79,10 @@ pub struct SessionRecord {
     pub model_id: Option<String>,
     pub thought_level: Option<String>,
     pub mode_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_iteration_session_id: Option<String>,
     pub context_used: u64,
     pub context_size: u64,
     pub total_input_tokens: u64,
@@ -260,6 +264,16 @@ pub enum TimelineItem {
         from: AgentKind,
         to: AgentKind,
         inherited_turns: usize,
+    },
+    RoleSwitched {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_role_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_role_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_role_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_role_name: Option<String>,
     },
 }
 
@@ -901,6 +915,8 @@ mod speed_tests {
                 model_id: None,
                 thought_level: None,
                 mode_id: None,
+                role_id: None,
+                parent_iteration_session_id: None,
                 context_used: 0,
                 context_size: 0,
                 total_input_tokens: 0,

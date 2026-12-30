@@ -53,17 +53,18 @@ pub enum ExtensionsSubTab {
     #[default]
     Mcp,
     Skills,
+    Roles,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum McpTransportKind {
+pub(super) enum McpTransportKind {
     #[default]
     Stdio,
     Http,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum ActiveExtensionEditor {
+pub(super) enum ActiveExtensionEditor {
     McpForm {
         original_name: Option<String>,
         transport: McpTransportKind,
@@ -78,12 +79,17 @@ enum ActiveExtensionEditor {
         targets: Vec<AgentKind>,
         preview_mode: bool,
     },
+    RoleForm(super::roles::RoleFormState),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum PendingDelete {
+pub(super) enum PendingDelete {
     Mcp(String),
     Skill(String),
+    Role {
+        role_id: String,
+        scope: aio_workbench::RoleScope,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,17 +115,17 @@ struct InFlightOAuth {
 }
 
 pub struct ExtensionsEditorState {
-    env: ExecutionEnv,
-    scope: ExtensionScope,
-    tab: ExtensionsSubTab,
+    pub(super) env: ExecutionEnv,
+    pub(super) scope: ExtensionScope,
+    pub(super) tab: ExtensionsSubTab,
     snapshot: ExtensionsSnapshot,
     loading: bool,
     load_seq: u64,
     saving: bool,
     save_seq: u64,
-    error: Option<String>,
-    editor: Option<ActiveExtensionEditor>,
-    pending_delete: Option<PendingDelete>,
+    pub(super) error: Option<String>,
+    pub(super) editor: Option<ActiveExtensionEditor>,
+    pub(super) pending_delete: Option<PendingDelete>,
     mcp_probes: HashMap<String, McpProbeUiState>,
     mcp_probe_seq: u64,
     mcp_entry_seq_counter: u64,
@@ -142,6 +148,9 @@ pub struct ExtensionsEditorState {
     skill_desc_input: Entity<InputState>,
     skill_body_input: Entity<TextareaState>,
     skill_preview_cache: MarkdownTextViewCache,
+
+    // Role form inputs
+    pub(super) role_inputs: super::roles::RoleEditorInputs,
 }
 
 impl ExtensionsEditorState {
@@ -203,6 +212,7 @@ impl ExtensionsEditorState {
                     .placeholder("# 技能说明\n\n写明执行步骤、约束与验收方式…")
             }),
             skill_preview_cache: MarkdownTextViewCache::default(),
+            role_inputs: super::roles::RoleEditorInputs::new(window, cx),
         }
     }
 
@@ -217,7 +227,10 @@ impl ExtensionsEditorState {
             Some(ActiveExtensionEditor::SkillForm {
                 preview_mode: true,
                 ..
-            })
+            }) | Some(ActiveExtensionEditor::RoleForm(super::roles::RoleFormState {
+                preview_mode: true,
+                ..
+            }))
         )
     }
 }
@@ -265,6 +278,7 @@ impl AioApp {
         }
         self.extensions.error = None;
         self.extensions.pending_delete = None;
+        self.service.invalidate_roles_cache();
         self.refresh_extensions_snapshot(true, cx);
     }
 
@@ -1437,7 +1451,7 @@ impl AioApp {
                             | Some(ActiveExtensionEditor::SkillForm { targets, .. }) => {
                                 toggle_target(targets, kind);
                             }
-                            None => {}
+                            Some(ActiveExtensionEditor::RoleForm(_)) | None => {}
                         }
                         cx.notify();
                     }))
@@ -1542,7 +1556,7 @@ impl AioApp {
             })
     }
 
-    fn render_extension_modal_footer(
+    pub(super) fn render_extension_modal_footer(
         &self,
         cancel_id: &'static str,
         submit_id: &'static str,
@@ -2124,6 +2138,9 @@ impl AioApp {
                         cx,
                     ))
                     .into_any_element()
+            }
+            ActiveExtensionEditor::RoleForm(form) => {
+                self.render_role_editor_modal(form, error_banner, cx)
             }
         }
     }
@@ -2760,6 +2777,7 @@ impl AioApp {
         let tab = self.extensions.tab;
         let mcp_count = self.extensions.snapshot.mcp_servers.len();
         let skill_count = self.extensions.snapshot.skills.len();
+        let role_count = self.visible_roles_in_extensions().len();
 
         let mut env_options: Vec<(ExecutionEnv, String)> =
             vec![(ExecutionEnv::Local, ExecutionEnv::current_local_label())];
@@ -2797,6 +2815,17 @@ impl AioApp {
                         cx.notify();
                     }))
                     .child(format!("Skills ({skill_count})")),
+            )
+            .child(
+                segmented_item("ext-tab-roles", tab == ExtensionsSubTab::Roles)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.extensions.tab = ExtensionsSubTab::Roles;
+                        this.extensions.editor = None;
+                        this.extensions.pending_delete = None;
+                        this.extensions.error = None;
+                        cx.notify();
+                    }))
+                    .child(format!("角色 ({role_count})")),
             );
 
         let error_msg = self
@@ -2829,7 +2858,7 @@ impl AioApp {
                             .line_height(crate::theme::lh_title())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
-                            .child("MCP 与 Skills"),
+                            .child("MCP、Skills 与角色"),
                     )
                     .when(env_options.len() > 1, |d| {
                         d.child(segmented_track().children(env_options.into_iter().map(
@@ -2884,6 +2913,9 @@ impl AioApp {
                                             this.open_new_skill_form(window, cx);
                                         })),
                                 )
+                            })
+                            .when(tab == ExtensionsSubTab::Roles, |bar| {
+                                bar.child(self.render_roles_toolbar_actions(cx))
                             }),
                     ),
             )
@@ -2924,6 +2956,7 @@ impl AioApp {
             .child(match tab {
                 ExtensionsSubTab::Mcp => self.render_mcp_list_card(cx).into_any_element(),
                 ExtensionsSubTab::Skills => self.render_skills_list_card(cx).into_any_element(),
+                ExtensionsSubTab::Roles => self.render_roles_list_card(cx).into_any_element(),
             })
             .into_any_element()
     }

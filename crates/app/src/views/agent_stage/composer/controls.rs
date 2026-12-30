@@ -64,6 +64,239 @@ pub(crate) struct OptionPickerSpec {
 
 /// Shared upward option-picker Popover used by Mode, Model, and ThoughtLevel controls across
 /// both standard Agent sessions and the global Bot panel.
+pub(crate) fn render_role_switcher_popover(
+    slot: TimelineSlot,
+    active_role: Option<&aio_workbench::RoleDefinition>,
+    roles: Vec<aio_workbench::RoleDefinition>,
+    compact: bool,
+    weak_app: WeakEntity<AioApp>,
+) -> impl IntoElement {
+    let prefix = slot.id_prefix();
+    let active_id = active_role.map(|r| r.meta.id.clone());
+    let trigger_label = active_role
+        .map(|r| r.meta.name.clone())
+        .unwrap_or_else(|| "角色".to_owned());
+    let trigger_dot = active_role.map(|r| crate::views::settings::roles::role_color_token(r.meta.color));
+
+    Popover::new(SharedString::from(format!("{prefix}-composer-role-popover")))
+        .anchor(Anchor::BottomLeft)
+        .appearance(false)
+        .trigger(
+            Button::new(SharedString::from(format!("{prefix}-composer-role-trigger")))
+                .ghost()
+                .xsmall()
+                .compact()
+                .h(px(if compact { 26.0 } else { 28.0 }))
+                .rounded(px(crate::theme::RADIUS_MD))
+                .tooltip("切换会话角色（自动联动智能体 / 模型 / 权限模式）")
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .max_w(px(if compact { 88.0 } else { 128.0 }))
+                        .when(compact, |d| d.px_0p5())
+                        .when(!compact, |d| d.px_1p5())
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_size(if compact {
+                            crate::theme::text_caption()
+                        } else {
+                            crate::theme::text_ui()
+                        })
+                        .text_color(c(if active_role.is_some() {
+                            TEXT_PRIMARY
+                        } else {
+                            TEXT_SECONDARY
+                        }))
+                        .when_some(trigger_dot, |d, col| {
+                            d.child(
+                                div()
+                                    .size(px(6.5))
+                                    .rounded_full()
+                                    .flex_shrink_0()
+                                    .bg(c(col)),
+                            )
+                        })
+                        .when(trigger_dot.is_none(), |d| {
+                            d.child(
+                                icon(IconName::Sparkles, 12.0)
+                                    .flex_shrink_0()
+                                    .text_color(c(TEXT_MUTED)),
+                            )
+                        })
+                        .child(div().min_w_0().truncate().child(trigger_label))
+                        .child(
+                            icon(IconName::ChevronDown, 12.0)
+                                .flex_shrink_0()
+                                .text_color(c(TEXT_MUTED)),
+                        ),
+                ),
+        )
+        .content(move |_, _, cx| {
+            let pop = cx.entity();
+            let pop_none = pop.clone();
+            let app_none = weak_app.clone();
+            let pop_manage = pop.clone();
+            let app_manage = weak_app.clone();
+            let is_none = active_id.is_none();
+
+            let mut list = div()
+                .id(SharedString::from(format!("{prefix}-role-popover-scroll")))
+                .max_h(px(300.0))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{prefix}-role-opt-none")))
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded_lg()
+                        .cursor_pointer()
+                        .when(is_none, |d| d.bg(c(BG_ACTIVE)))
+                        .hover(|s| s.bg(c(BG_HOVER)))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .on_click(move |_, window, cx| {
+                            pop_none.update(cx, |p, cx| p.dismiss(window, cx));
+                            let _ = app_none.update(cx, |app, cx| {
+                                app.set_session_role_for_current(None, window, cx);
+                            });
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.0))
+                                .child(
+                                    div()
+                                        .text_size(crate::theme::text_caption())
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(c(TEXT_PRIMARY))
+                                        .child("无角色（通用）"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(crate::theme::text_micro())
+                                        .text_color(c(TEXT_MUTED))
+                                        .child("不注入 SOUL/MEMORY，按普通会话对话"),
+                                ),
+                        )
+                        .when(is_none, |d| {
+                            d.child(icon(IconName::Check, 12.5).text_color(c(ACCENT_BLUE)))
+                        }),
+                );
+
+            for role in &roles {
+                let rid = role.meta.id.clone();
+                let selected = active_id.as_deref() == Some(rid.as_str());
+                let dot = crate::views::settings::roles::role_color_token(role.meta.color);
+                let pop_c = pop.clone();
+                let app_c = weak_app.clone();
+                let mut hints: Vec<String> = vec![role.meta.kind.label_zh().to_owned()];
+                if let Some(a) = role.meta.agent {
+                    hints.push(a.name().to_owned());
+                }
+                if let Some(m) = role.meta.mode.as_deref() {
+                    hints.push(crate::views::settings::roles::role_mode_label(m).to_owned());
+                }
+                let subtitle = if role.meta.description.trim().is_empty() {
+                    hints.join(" · ")
+                } else {
+                    format!("{} · {}", hints.join(" · "), role.meta.description)
+                };
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("{prefix}-role-opt-{rid}")))
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded_lg()
+                        .cursor_pointer()
+                        .when(selected, |d| d.bg(c(BG_ACTIVE)))
+                        .hover(|s| s.bg(c(BG_HOVER)))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .on_click(move |_, window, cx| {
+                            pop_c.update(cx, |p, cx| p.dismiss(window, cx));
+                            let _ = app_c.update(cx, |app, cx| {
+                                app.set_session_role_for_current(Some(rid.clone()), window, cx);
+                            });
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_start()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .mt(px(5.0))
+                                        .size(px(7.0))
+                                        .rounded_full()
+                                        .flex_shrink_0()
+                                        .bg(c(dot)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(1.0))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(crate::theme::text_caption())
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(c(TEXT_PRIMARY))
+                                                .child(role.meta.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(crate::theme::text_micro())
+                                                .text_color(c(TEXT_MUTED))
+                                                .child(subtitle),
+                                        ),
+                                ),
+                        )
+                        .when(selected, |d| {
+                            d.child(icon(IconName::Check, 12.5).text_color(c(ACCENT_BLUE)))
+                        }),
+                );
+            }
+
+            menu_panel()
+                .w(px(296.0))
+                .child(menu_section_header("会话角色（自动联动配置）", None))
+                .child(list)
+                .child(menu_divider())
+                .child(
+                    menu_item_row(SharedString::from(format!("{prefix}-role-manage-btn")), false)
+                        .on_click(move |_, window, cx| {
+                            pop_manage.update(cx, |p, cx| p.dismiss(window, cx));
+                            let _ = app_manage.update(cx, |app, cx| {
+                                app.open_roles_settings(cx);
+                            });
+                        })
+                        .child(menu_label(
+                            IconName::Settings,
+                            TEXT_SECONDARY,
+                            "管理角色与记忆…",
+                        )),
+                )
+        })
+}
+
+/// Shared upward option-picker Popover used by Mode, Model, and ThoughtLevel controls across
+/// both standard Agent sessions and the global Bot panel.
 pub(crate) fn render_option_picker_popover(
     spec: OptionPickerSpec,
     weak_app: WeakEntity<AioApp>,

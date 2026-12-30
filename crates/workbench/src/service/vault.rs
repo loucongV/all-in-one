@@ -254,6 +254,8 @@ impl WorkbenchService {
             model_id: defaults.model,
             thought_level: defaults.effort,
             mode_id: defaults.mode,
+            role_id: None,
+            parent_iteration_session_id: None,
             context_used: 0,
             context_size: 0,
             total_input_tokens: 0,

@@ -2,11 +2,13 @@ mod commands;
 mod handoff_flow;
 mod media;
 mod persistence;
+mod roles_iter;
 mod vault;
 mod workspace;
 
 pub use commands::{CommandOutcome, SessionCommand};
 pub use media::{is_image_path, normalize_image_payload};
+pub use roles_iter::SetSessionRoleOutcome;
 pub use workspace::list_workspace_files;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -249,8 +251,12 @@ pub struct WorkbenchService {
     vault_entries: RwLock<Vec<VaultEntry>>,
     vault_persist_lock: std::sync::Mutex<()>,
     vault_secrets: OsSecretStore,
+    pub(crate) app_data_root: PathBuf,
     wiki_root_cache: RwLock<Option<PathBuf>>,
     todos: RwLock<Vec<crate::todo::TodoItem>>,
+    pub(crate) iterations: RwLock<HashMap<String, crate::iteration::IterationState>>,
+    pub(crate) role_injected_sig: RwLock<HashMap<String, String>>,
+    pub(crate) roles_cache: RwLock<HashMap<Option<String>, Vec<crate::roles::RoleDefinition>>>,
     daily_token_usage:
         RwLock<std::collections::BTreeMap<(String, &'static str), DailyTokenUsageRecord>>,
     pub(crate) remote: crate::remote::RemoteBridge,
@@ -276,8 +282,11 @@ impl WorkbenchService {
         registry: AgentRegistry,
     ) -> Result<Arc<Self>> {
         let is_in_memory = db.path() == Path::new(":memory:");
-        let (vault_secrets, remote_secrets, mcp_oauth_secrets) = if is_in_memory {
+        let (app_data_root, vault_secrets, remote_secrets, mcp_oauth_secrets) = if is_in_memory {
+            let isolated_root = std::env::temp_dir()
+                .join(format!("aio-test-data-{}", uuid::Uuid::new_v4().simple()));
             (
+                isolated_root,
                 OsSecretStore::in_memory(),
                 OsSecretStore::in_memory(),
                 Arc::new(OsSecretStore::in_memory()),
@@ -290,6 +299,7 @@ impl WorkbenchService {
                 .map(Path::to_path_buf)
                 .unwrap_or_else(aio_platform::profile::app_data_dir);
             (
+                dir.clone(),
                 OsSecretStore::new("vault", &dir),
                 OsSecretStore::new("remote-weixin", &dir),
                 Arc::new(OsSecretStore::new("mcp_oauth", &dir)),
@@ -315,6 +325,12 @@ impl WorkbenchService {
         let projects = repo.list_projects()?;
         let vault_entries = repo.load_vault_entries().unwrap_or_default();
         let todos = repo.list_todos().unwrap_or_default();
+        let iterations: HashMap<String, crate::iteration::IterationState> = repo
+            .list_iterations()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|it| (it.session_id.clone(), it))
+            .collect();
         let daily_token_usage: std::collections::BTreeMap<
             (String, &'static str),
             DailyTokenUsageRecord,
@@ -393,8 +409,12 @@ impl WorkbenchService {
             vault_entries: RwLock::new(vault_entries),
             vault_persist_lock: std::sync::Mutex::new(()),
             vault_secrets,
+            app_data_root,
             wiki_root_cache: RwLock::new(Some(initial_wiki_root)),
             todos: RwLock::new(todos),
+            iterations: RwLock::new(iterations),
+            role_injected_sig: RwLock::new(HashMap::new()),
+            roles_cache: RwLock::new(HashMap::new()),
             daily_token_usage: RwLock::new(daily_token_usage),
             remote,
             db_kernel,
@@ -1145,6 +1165,17 @@ impl WorkbenchService {
                         to.name()
                     ));
                 }
+                TimelineItem::RoleSwitched {
+                    from_role_name,
+                    to_role_name,
+                    ..
+                } => {
+                    let from_lbl = from_role_name.as_deref().unwrap_or("通用");
+                    let to_lbl = to_role_name.as_deref().unwrap_or("通用");
+                    md.push_str(&format!(
+                        "---\n> 角色已从 {from_lbl} 切换至 {to_lbl}\n---\n\n"
+                    ));
+                }
             }
         }
 
@@ -1475,6 +1506,8 @@ impl WorkbenchService {
             model_id: defaults.model,
             thought_level: defaults.effort,
             mode_id: defaults.mode,
+            role_id: None,
+            parent_iteration_session_id: None,
             context_used: 0,
             context_size: 0,
             total_input_tokens: 0,
@@ -1701,6 +1734,8 @@ impl WorkbenchService {
             model_id: None,
             thought_level: None,
             mode_id: None,
+            role_id: None,
+            parent_iteration_session_id: None,
             context_used: 0,
             context_size: 0,
             total_input_tokens: 0,
@@ -2557,7 +2592,7 @@ impl WorkbenchService {
         });
         self.persist_session_async(session_id).await;
 
-        let mut prefix_blocks: Vec<String> = Vec::new();
+        let mut prefix_blocks: Vec<String> = self.build_role_and_iteration_prefixes(session_id);
         for ref_sid in &referenced_session_ids {
             if let Some(block) = self
                 .resolve_referenced_session_context(session_id, ref_sid)
@@ -5073,5 +5108,192 @@ mod tests {
         assert_eq!(disc_global, 0);
         assert_eq!(active_global, 1);
         assert!(svc.live.read().unwrap().contains_key(&s_wsl.id));
+    }
+
+    #[tokio::test]
+    async fn role_binding_memory_injection_and_iteration_lifecycle_roundtrip() {
+        let tmp_proj =
+            std::env::temp_dir().join(format!("aio-role-iter-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp_proj).unwrap();
+
+        let db = Database::open_in_memory().expect("db");
+        let svc = WorkbenchService::new(
+            db.clone(),
+            tokio::runtime::Handle::current(),
+            registry(),
+        )
+        .expect("svc");
+        let mut settings = svc.agent_settings();
+        settings.agents.get_mut(&AgentKind::Codex).unwrap().enabled = true;
+        settings.agents.get_mut(&AgentKind::Claude).unwrap().enabled = true;
+        svc.save_agent_settings(settings).unwrap();
+
+        let project = svc
+            .add_project(
+                "role-demo".into(),
+                tmp_proj.to_string_lossy().into_owned(),
+                ExecutionEnv::Local,
+            )
+            .expect("project");
+
+        // Built-in roles are auto-seeded; save a project override with auto-switch config.
+        let built_ins = svc.list_roles_for_project(Some(&project.id));
+        assert!(built_ins.iter().any(|r| r.meta.id == "implementer"));
+        assert!(built_ins.iter().any(|r| r.meta.id == "reviewer"));
+
+        let custom_meta = crate::roles::RoleMeta {
+            id: "reviewer".into(),
+            name: "项目严格审阅".into(),
+            description: "只读审阅".into(),
+            kind: crate::roles::RoleKind::Reviewer,
+            color: crate::roles::RoleColor::Purple,
+            agent: Some(AgentKind::Claude),
+            model: Some("claude-sonnet".into()),
+            thought_level: Some("high".into()),
+            mode: Some("read-only".into()),
+            skills: Vec::new(),
+            tags: Vec::new(),
+            builtin: true,
+        };
+        let saved = svc
+            .save_role_definition(
+                Some(&project.id),
+                crate::roles::RoleScope::Project,
+                custom_meta,
+                "# Strict Reviewer\nAlways verify edge cases.",
+                Some("# Role Memory\n"),
+            )
+            .expect("save override");
+        assert!(saved.overrides_global);
+
+        let session = svc
+            .create_session(&project.id, AgentKind::Codex, Some("iter-demo".into()), false, None, Vec::new())
+            .await
+            .expect("session");
+        // Seed one history item so RoleSwitched divider is emitted on role switch.
+        svc.mutate_session(&session.id, |s| {
+            s.push_timeline(TimelineItem::UserMessage {
+                id: "u1".into(),
+                text: "hello".into(),
+                image_paths: Vec::new(),
+                vault_refs: Vec::new(),
+            });
+        });
+
+        let outcome = svc
+            .set_session_role(&session.id, Some("reviewer".into()))
+            .expect("set role");
+        assert_eq!(outcome.switched_agent, Some(AgentKind::Claude));
+        assert_eq!(outcome.applied_model.as_deref(), Some("claude-sonnet"));
+        assert_eq!(outcome.applied_thought.as_deref(), Some("high"));
+        assert!(outcome.applied_mode.is_some());
+
+        let snap = svc.session_snapshot(&session.id).unwrap();
+        assert_eq!(snap.record.role_id.as_deref(), Some("reviewer"));
+        assert!(snap
+            .timeline
+            .iter()
+            .any(|i| matches!(i.as_ref(), TimelineItem::RoleSwitched { to_role_id: Some(id), .. } if id == "reviewer")));
+
+        // Role memory write/read/forget + prefix invalidation.
+        let (rid, _) = svc
+            .save_role_memory_for_session(
+                &session.id,
+                Some("project"),
+                "Prefer Result over unwrap in core modules",
+                None,
+                None,
+            )
+            .expect("save mem");
+        assert_eq!(rid, "reviewer");
+        let prefixes_1 = svc.build_role_and_iteration_prefixes(&session.id);
+        assert_eq!(prefixes_1.len(), 1);
+        assert!(prefixes_1[0].contains("Strict Reviewer"));
+        assert!(prefixes_1[0].contains("Prefer Result over unwrap"));
+        // Deduplicated on immediate second call without change.
+        assert!(svc.build_role_and_iteration_prefixes(&session.id).is_empty());
+
+        let (_, removed, _) = svc
+            .forget_role_memory_for_session(&session.id, Some("project"), "unwrap", None)
+            .expect("forget mem");
+        assert_eq!(removed, 1);
+
+        // Enable iteration orchestration on the session ("会话 = 迭代").
+        let iter = svc
+            .enable_iteration(
+                &session.id,
+                crate::iteration::TEMPLATE_QUICK_DEV_REVIEW,
+                "Implement role system".into(),
+            )
+            .expect("enable iter");
+        assert_eq!(iter.stages.len(), 2);
+
+        // Resident sub-session inherits parent cwd & role.
+        let sub = svc
+            .ensure_iteration_stage_sub_session(&session.id, 0)
+            .expect("sub session");
+        assert_eq!(sub.parent_iteration_session_id.as_deref(), Some(session.id.as_str()));
+        assert_eq!(sub.cwd, snap.record.cwd);
+        assert_eq!(sub.role_id.as_deref(), Some("implementer"));
+        // Re-ensuring reuses the same resident sub-session.
+        let sub_again = svc
+            .ensure_iteration_stage_sub_session(&session.id, 0)
+            .expect("sub session reuse");
+        assert_eq!(sub_again.id, sub.id);
+
+        // Write artifact + advance stage 0 (AutoAdvance) -> stage 1 (ManualGate) -> WaitingManualGate -> Approve -> Completed.
+        svc.write_iteration_artifact_for_session(&session.id, "01-dev-summary.md", "done", Some("0"))
+            .expect("write art");
+        let (_, adv0) = svc
+            .advance_iteration_stage(
+                &session.id,
+                Some("0"),
+                crate::iteration::StageVerdict::Pass,
+                Some("implemented".into()),
+                vec!["01-dev-summary.md".into()],
+                None,
+            )
+            .expect("adv 0");
+        assert_eq!(
+            adv0,
+            crate::iteration::StageAdvanceOutcome::AdvancedTo {
+                next_stage_index: 1
+            }
+        );
+
+        let (_, adv1) = svc
+            .advance_iteration_stage(
+                &session.id,
+                Some("1"),
+                crate::iteration::StageVerdict::Pass,
+                Some("LGTM".into()),
+                vec!["02-review.md".into()],
+                None,
+            )
+            .expect("adv 1");
+        assert_eq!(
+            adv1,
+            crate::iteration::StageAdvanceOutcome::WaitingManualGate { stage_index: 1 }
+        );
+
+        let (final_iter, final_out) = svc
+            .approve_iteration_gate(&session.id, Some("ship it".into()), false)
+            .expect("approve");
+        assert_eq!(final_out, crate::iteration::StageAdvanceOutcome::IterationCompleted);
+        assert_eq!(final_iter.status, crate::iteration::IterationStatus::Completed);
+
+        // Reloading WorkbenchService from the same DB restores iterations & sub-session links.
+        let reloaded = WorkbenchService::new(db, tokio::runtime::Handle::current(), registry())
+            .expect("reloaded");
+        assert_eq!(
+            reloaded.get_iteration(&session.id).unwrap().status,
+            crate::iteration::IterationStatus::Completed
+        );
+        assert_eq!(reloaded.list_iteration_sub_sessions(&session.id).len(), 1);
+
+        reloaded.disable_iteration(&session.id).expect("disable");
+        assert!(reloaded.get_iteration(&session.id).is_none());
+
+        let _ = std::fs::remove_dir_all(&tmp_proj);
     }
 }

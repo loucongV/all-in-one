@@ -19,6 +19,7 @@ pub use extensions::{
 };
 pub mod handoff;
 pub mod installer;
+pub mod iteration;
 pub mod mcp_oauth;
 pub use mcp_oauth::{
     EnvProxyCache, McpHttpProbeResult, McpHttpProbeStatus, McpOAuthMeta, ResolveTokenError,
@@ -27,6 +28,7 @@ pub use mcp_oauth::{
 pub mod models;
 pub mod remote;
 pub mod repo;
+pub mod roles;
 pub mod service;
 pub mod terminal;
 pub mod todo;
@@ -48,7 +50,23 @@ pub use handoff::{
     build_referenced_session_context, build_session_distill_prompt, clamp_handoff_threshold,
     count_handoff_turns,
 };
+pub use iteration::{
+    GateMode, IterationStageSpec, IterationStageState, IterationState, IterationStatus,
+    IterationTemplate, StageAdvanceOutcome, StageStatus, StageVerdict, TEMPLATE_FOCUSED_REVIEW,
+    TEMPLATE_QUICK_DEV_REVIEW, TEMPLATE_STANDARD_DEV, build_iteration_orchestrator_context,
+    builtin_iteration_templates, iteration_template_by_id, list_iteration_artifacts,
+    read_iteration_artifact, sanitize_artifact_name, write_iteration_artifact,
+};
 pub use models::*;
+pub use roles::{
+    BUILTIN_ROLE_ANALYST, BUILTIN_ROLE_COORDINATOR, BUILTIN_ROLE_IDS, BUILTIN_ROLE_IMPLEMENTER,
+    BUILTIN_ROLE_REVIEWER, BUILTIN_ROLE_TESTER, RoleColor, RoleDefinition, RoleImportReport,
+    RoleKind, RoleMeta, RoleScope, build_role_prompt_block, builtin_role_seed, delete_role,
+    ensure_builtin_roles_seeded, forget_role_memory, import_claude_agents, import_orca_bots,
+    is_builtin_role_id, list_roles, list_roles_in_scope, load_role, read_role_memory,
+    reset_builtin_role, resolve_role_mode_for_agent, role_injection_fingerprint,
+    sanitize_role_id, sanitize_topic_slug, save_role, save_role_memory,
+};
 pub use remote::{
     AuthorizedCredentialRef, BOT_PROJECT_ID, CredentialBindingRef, DEFAULT_ILINK_BASE_URL,
     QrMatrix, RemoteActivityEntry, RemoteConnectionState, RemoteDirection, TOOL_DB_QUERY,
@@ -57,8 +75,9 @@ pub use remote::{
 };
 pub use service::{
     CommandOutcome, ExistingWorktreeInfo, PromptDelivery, PromptDispatchOutcome, PromptRequest,
-    RemoveSessionReport, SessionCommand, SessionWorkdirSpec, SwitchAgentOutcome, WorkbenchService,
-    is_image_path, list_workspace_files, normalize_image_payload,
+    RemoveSessionReport, SessionCommand, SessionWorkdirSpec, SetSessionRoleOutcome,
+    SwitchAgentOutcome, WorkbenchService, is_image_path, list_workspace_files,
+    normalize_image_payload,
 };
 pub use todo::{
     NewTodoInput, TodoItem, TodoPatch, TodoPriority, TodoStatus, build_todo_session_prompt,

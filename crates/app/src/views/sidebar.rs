@@ -263,18 +263,60 @@ impl AioApp {
                         let proj_name_matches =
                             is_filtering && proj.name.to_lowercase().contains(&filter_query);
                         let raw_sessions = sessions_by_project.remove(&proj.id).unwrap_or_default();
+                        let project_roles: std::collections::HashMap<String, aio_workbench::RoleDefinition> =
+                            self.service
+                                .list_roles_for_project(Some(&proj.id))
+                                .into_iter()
+                                .map(|r| (r.meta.id.clone(), r))
+                                .collect();
+                        let mut sub_sessions_by_parent: std::collections::HashMap<
+                            String,
+                            Vec<aio_workbench::SessionRecord>,
+                        > = std::collections::HashMap::new();
+                        let mut top_sessions: Vec<aio_workbench::SessionRecord> = Vec::new();
+                        for s in raw_sessions {
+                            if let Some(parent_id) = s.parent_iteration_session_id.clone() {
+                                sub_sessions_by_parent
+                                    .entry(parent_id)
+                                    .or_default()
+                                    .push(s);
+                            } else {
+                                top_sessions.push(s);
+                            }
+                        }
+                        // Ensure orphan sub-sessions (whose parent was archived or deleted) stay visible.
+                        let top_ids: std::collections::HashSet<String> =
+                            top_sessions.iter().map(|s| s.id.clone()).collect();
+                        let orphan_parents: Vec<String> = sub_sessions_by_parent
+                            .keys()
+                            .filter(|pid| !top_ids.contains(*pid))
+                            .cloned()
+                            .collect();
+                        for pid in orphan_parents {
+                            if let Some(orphans) = sub_sessions_by_parent.remove(&pid) {
+                                top_sessions.extend(orphans);
+                            }
+                        }
                         let sessions: Vec<_> = if is_filtering && !proj_name_matches {
-                            raw_sessions
+                            top_sessions
                                 .into_iter()
                                 .filter(|s| {
-                                    s.title.to_lowercase().contains(&filter_query)
+                                    let self_match = s.title.to_lowercase().contains(&filter_query)
                                         || s.worktree_branch.as_deref().is_some_and(|b| {
                                             b.to_lowercase().contains(&filter_query)
-                                        })
+                                        });
+                                    let child_match = sub_sessions_by_parent
+                                        .get(&s.id)
+                                        .is_some_and(|children| {
+                                            children.iter().any(|c| {
+                                                c.title.to_lowercase().contains(&filter_query)
+                                            })
+                                        });
+                                    self_match || child_match
                                 })
                                 .collect()
                         } else {
-                            raw_sessions
+                            top_sessions
                         };
                         let sess_count = sessions.len();
 
@@ -539,6 +581,7 @@ impl AioApp {
                                                 == Some(&sess.id);
                                             let sid = sess.id.clone();
                                             let sid_menu = sess.id.clone();
+                                            let sid_toggle = sess.id.clone();
                                             let pid_sess = sess.project_id.clone();
                                             let pid_sess_ctx = sess.project_id.clone();
                                             let is_pinned = sess.pinned;
@@ -552,6 +595,48 @@ impl AioApp {
                                             let sess_menu_target_ctx = sess_menu_target.clone();
                                             let app_sess = app_for_sess.clone();
                                             let wt_branch = sess.worktree_branch.clone();
+                                            let role_tag = sess.role_id.as_deref().and_then(|rid| {
+                                                project_roles.get(rid).map(|r| {
+                                                    (
+                                                        r.meta.name.clone(),
+                                                        crate::views::settings::roles::role_badge_tone(
+                                                            r.meta.color,
+                                                        ),
+                                                    )
+                                                })
+                                            });
+                                            let iter_state = self.service.get_iteration(&sess.id);
+                                            let iter_badge = iter_state.as_ref().map(|it| {
+                                                match it.status {
+                                                    aio_workbench::IterationStatus::WaitingGate => {
+                                                        ("待确认".to_owned(), BadgeTone::Amber)
+                                                    }
+                                                    aio_workbench::IterationStatus::Completed => {
+                                                        ("已完成".to_owned(), BadgeTone::Green)
+                                                    }
+                                                    aio_workbench::IterationStatus::Paused => {
+                                                        ("已暂停".to_owned(), BadgeTone::Neutral)
+                                                    }
+                                                    aio_workbench::IterationStatus::Active => (
+                                                        format!(
+                                                            "{}/{}",
+                                                            (it.active_stage_index + 1)
+                                                                .min(it.stages.len().max(1)),
+                                                            it.stages.len()
+                                                        ),
+                                                        BadgeTone::Blue,
+                                                    ),
+                                                }
+                                            });
+                                            let sub_sessions = sub_sessions_by_parent
+                                                .remove(&sess.id)
+                                                .unwrap_or_default();
+                                            let has_subs = !sub_sessions.is_empty();
+                                            let subs_expanded = has_subs
+                                                && (is_filtering
+                                                    || !self
+                                                        .collapsed_iteration_parents
+                                                        .contains(&sess.id));
                                             let show_live_dot = !matches!(
                                                 sess.status,
                                                 aio_workbench::SessionStatus::Idle
@@ -559,7 +644,7 @@ impl AioApp {
                                             let sess_group =
                                                 SharedString::from(format!("sess-row-{}", sess.id));
 
-                                            sidebar_selectable_row(
+                                            let parent_row = sidebar_selectable_row(
                                                 SharedString::from(format!(
                                                     "tree-sess-{}",
                                                     sess.id
@@ -611,6 +696,57 @@ impl AioApp {
                                                         .flex()
                                                         .items_center()
                                                         .gap_2()
+                                                        .when(has_subs, |row| {
+                                                            row.child(
+                                                                div()
+                                                                    .id(SharedString::from(
+                                                                        format!(
+                                                                            "iter-fold-{sid_toggle}"
+                                                                        ),
+                                                                    ))
+                                                                    .w(px(14.0))
+                                                                    .h(px(14.0))
+                                                                    .flex_shrink_0()
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_center()
+                                                                    .rounded_sm()
+                                                                    .hover(|s| s.bg(c(BG_CARD)))
+                                                                    .on_mouse_down(
+                                                                        MouseButton::Left,
+                                                                        |_, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                        },
+                                                                    )
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                            if !this
+                                                                                .collapsed_iteration_parents
+                                                                                .remove(&sid_toggle)
+                                                                            {
+                                                                                this.collapsed_iteration_parents
+                                                                                    .insert(
+                                                                                        sid_toggle
+                                                                                            .clone(),
+                                                                                    );
+                                                                            }
+                                                                            cx.notify();
+                                                                        },
+                                                                    ))
+                                                                    .child(
+                                                                        icon(
+                                                                            if subs_expanded {
+                                                                                IconName::ChevronDown
+                                                                            } else {
+                                                                                IconName::ChevronRight
+                                                                            },
+                                                                            11.0,
+                                                                        )
+                                                                        .text_color(c(TEXT_MUTED)),
+                                                                    ),
+                                                            )
+                                                        })
                                                         .child(
                                                             // Compact 14px Agent icon matching Aether ADE explorer icon scale
                                                             div()
@@ -710,6 +846,12 @@ impl AioApp {
                                                                                     ))
                                                                                     .child("已归档"),
                                                                             )
+                                                                        })
+                                                                        .when_some(iter_badge, |d, (lbl, tone)| {
+                                                                            d.child(badge(lbl, tone))
+                                                                        })
+                                                                        .when_some(role_tag, |d, (lbl, tone)| {
+                                                                            d.child(badge(lbl, tone))
                                                                         }),
                                                                 )
                                                                 .when_some(wt_branch, |d, br| {
@@ -817,7 +959,113 @@ impl AioApp {
                                                                 )
                                                             }),
                                                         ),
-                                                )
+                                                );
+
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(1.0))
+                                                .child(parent_row)
+                                                .when(subs_expanded, |col| {
+                                                    col.child(
+                                                        div()
+                                                            .pl_4()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap(px(1.0))
+                                                            .children(sub_sessions.into_iter().map(
+                                                                |sub| {
+                                                                    let sub_selected = self
+                                                                        .selected_session_id
+                                                                        .as_deref()
+                                                                        == Some(&sub.id);
+                                                                    let sub_id = sub.id.clone();
+                                                                    let sub_pid =
+                                                                        sub.project_id.clone();
+                                                                    let sub_live = !matches!(
+                                                                        sub.status,
+                                                                        aio_workbench::SessionStatus::Idle
+                                                                    );
+                                                                    let sub_role_dot = sub
+                                                                        .role_id
+                                                                        .as_deref()
+                                                                        .and_then(|rid| {
+                                                                            project_roles.get(rid)
+                                                                        })
+                                                                        .map(|r| {
+                                                                            crate::views::settings::roles::role_color_token(
+                                                                                r.meta.color,
+                                                                            )
+                                                                        })
+                                                                        .unwrap_or(TEXT_MUTED);
+                                                                    sidebar_selectable_row(
+                                                                        SharedString::from(format!(
+                                                                            "tree-sub-sess-{}",
+                                                                            sub.id
+                                                                        )),
+                                                                        sub_selected,
+                                                                    )
+                                                                    .min_h(px(28.0))
+                                                                    .px_2()
+                                                                    .py_1()
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .gap_1p5()
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, window, cx| {
+                                                                            this.selected_project_id =
+                                                                                Some(sub_pid.clone());
+                                                                            this.select_session(
+                                                                                sub_id.clone(),
+                                                                                cx,
+                                                                            );
+                                                                            this.flush_pending_main_composer_text(
+                                                                                window, cx,
+                                                                            );
+                                                                        },
+                                                                    ))
+                                                                    .child(
+                                                                        icon(
+                                                                            IconName::CornerDownRight,
+                                                                            11.0,
+                                                                        )
+                                                                        .flex_shrink_0()
+                                                                        .text_color(c(TEXT_MUTED)),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .size(px(6.5))
+                                                                            .rounded_full()
+                                                                            .flex_shrink_0()
+                                                                            .bg(if sub_live {
+                                                                                status_color(
+                                                                                    sub.status,
+                                                                                )
+                                                                            } else {
+                                                                                c(sub_role_dot)
+                                                                            }),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .flex_1()
+                                                                            .min_w_0()
+                                                                            .truncate()
+                                                                            .text_size(
+                                                                                crate::theme::text_caption(),
+                                                                            )
+                                                                            .text_color(c(
+                                                                                if sub_selected {
+                                                                                    TEXT_PRIMARY
+                                                                                } else {
+                                                                                    TEXT_SECONDARY
+                                                                                },
+                                                                            ))
+                                                                            .child(sub.title),
+                                                                    )
+                                                                },
+                                                            )),
+                                                    )
+                                                })
                                         })),
                                 )
                             })

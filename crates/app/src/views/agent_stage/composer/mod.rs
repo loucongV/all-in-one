@@ -26,6 +26,7 @@ use crate::ui::{control_inset_shadow, count_pill, toolbar_group_divider};
 use controls::{
     OptionPickerSpec, composer_card_shell, render_agent_switcher_popover,
     render_busy_split_submit_button, render_config_option_popover, render_plus_actions_popover,
+    render_role_switcher_popover,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +131,21 @@ impl AioApp {
             .collect();
         let cur_model_val = model_raw.unwrap_or_default();
         let mode_is_full_access = Some(mode_raw.as_str()) == full_access_mode;
+        let show_role_switcher = slot == TimelineSlot::Main
+            && !is_wiki_domain
+            && !aio_workbench::is_internal_project_id(&snap.record.project_id);
+        let available_roles = if show_role_switcher {
+            self.service
+                .list_roles_for_project(Some(&snap.record.project_id))
+        } else {
+            Vec::new()
+        };
+        let active_role = snap
+            .record
+            .role_id
+            .as_deref()
+            .and_then(|rid| available_roles.iter().find(|r| r.meta.id == rid))
+            .cloned();
 
         div()
             .w_full()
@@ -293,6 +309,15 @@ impl AioApp {
                                                 compact,
                                                 weak_app.clone(),
                                             ))
+                                            .when(show_role_switcher, |row| {
+                                                row.child(render_role_switcher_popover(
+                                                    slot,
+                                                    active_role.as_ref(),
+                                                    available_roles,
+                                                    compact,
+                                                    weak_app.clone(),
+                                                ))
+                                            })
                                             .child(render_config_option_popover(
                                                 slot,
                                                 ConfigKey::Mode,

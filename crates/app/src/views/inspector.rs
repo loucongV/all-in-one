@@ -23,6 +23,7 @@ impl AioApp {
         let path_copied = self.copied_key.as_deref() == Some("preview-path");
         let content_copied = self.copied_key.as_deref() == Some("preview-content");
 
+        let has_iteration = self.current_iteration_session_id().is_some();
         let (header_title, header_path, has_copyable_content, can_toggle_raw) =
             match self.inspector_tab {
                 InspectorTab::Changes => (
@@ -31,6 +32,7 @@ impl AioApp {
                     false,
                     false,
                 ),
+                InspectorTab::Iteration => ("迭代编排".to_string(), None, false, false),
                 InspectorTab::Preview => match &self.preview {
                     Some(PreviewContent::Text { path, is_diff, .. }) => (
                         file_basename(path),
@@ -69,14 +71,55 @@ impl AioApp {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_size(crate::theme::text_caption()).line_height(crate::theme::lh_caption())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child(header_title),
-                            )
+                            .when(has_iteration, |row| {
+                                row.child(
+                                    crate::ui::segmented_track()
+                                        .child(
+                                            crate::ui::segmented_item(
+                                                "insp-tab-iter",
+                                                self.inspector_tab == InspectorTab::Iteration,
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_inspector_tab(
+                                                    InspectorTab::Iteration,
+                                                    cx,
+                                                );
+                                            }))
+                                            .child("迭代"),
+                                        )
+                                        .child(
+                                            crate::ui::segmented_item(
+                                                "insp-tab-preview",
+                                                self.inspector_tab == InspectorTab::Preview,
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_inspector_tab(InspectorTab::Preview, cx);
+                                            }))
+                                            .child("预览"),
+                                        )
+                                        .child(
+                                            crate::ui::segmented_item(
+                                                "insp-tab-changes",
+                                                self.inspector_tab == InspectorTab::Changes,
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_inspector_tab(InspectorTab::Changes, cx);
+                                            }))
+                                            .child("变更"),
+                                        ),
+                                )
+                            })
+                            .when(!has_iteration, |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(crate::theme::text_caption())
+                                        .line_height(crate::theme::lh_caption())
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(c(TEXT_PRIMARY))
+                                        .child(header_title),
+                                )
+                            })
                             .when_some(
                                 is_preview_tab.then_some(self.preview_target_range).flatten(),
                                 |d, (start, end)| {
@@ -406,6 +449,7 @@ impl AioApp {
             .child(match self.inspector_tab {
                 InspectorTab::Preview => self.render_preview_body(cx).into_any_element(),
                 InspectorTab::Changes => self.render_changes_body(cx).into_any_element(),
+                InspectorTab::Iteration => self.render_iteration_body(cx).into_any_element(),
             })
     }
 

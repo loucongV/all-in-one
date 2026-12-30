@@ -252,6 +252,7 @@ pub enum SettingsSection {
 pub enum InspectorTab {
     Preview,
     Changes,
+    Iteration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

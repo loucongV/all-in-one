@@ -8,6 +8,7 @@ pub mod dir_browser;
 pub mod dir_browser_view;
 pub mod hosts;
 pub mod inspector;
+pub mod iteration_panel;
 pub mod machine_popover;
 pub mod markdown;
 pub mod markdown_editor;

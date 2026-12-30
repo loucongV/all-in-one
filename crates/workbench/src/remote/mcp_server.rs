@@ -58,6 +58,8 @@ pub(crate) enum McpToolGroup {
     Todo,
     WikiCapture,
     CredentialBroker,
+    RoleMemory,
+    IterationOrchestration,
 }
 
 /// Authorization scope attached to a Bearer token accepted by the in-process MCP server.
@@ -83,12 +85,20 @@ impl McpTokenScope {
 
     pub fn allows(&self, group: McpToolGroup, todo_mcp_enabled: bool) -> bool {
         match (self, group) {
+            (
+                Self::BotOrchestrator,
+                McpToolGroup::RoleMemory | McpToolGroup::IterationOrchestration,
+            ) => false,
             (Self::BotOrchestrator, _) => true,
             (Self::Session { .. }, McpToolGroup::BotOrchestration) => false,
             (Self::Session { .. }, McpToolGroup::Todo) => todo_mcp_enabled,
-            (Self::Session { .. }, McpToolGroup::WikiCapture | McpToolGroup::CredentialBroker) => {
-                true
-            }
+            (
+                Self::Session { .. },
+                McpToolGroup::WikiCapture
+                | McpToolGroup::CredentialBroker
+                | McpToolGroup::RoleMemory
+                | McpToolGroup::IterationOrchestration,
+            ) => true,
         }
     }
 }
@@ -686,10 +696,12 @@ mod tests {
         assert_eq!(status, 200);
         let v: Value = serde_json::from_str(&body).unwrap();
         let sess_tools = v["result"]["tools"].as_array().unwrap();
-        assert_eq!(sess_tools.len(), 7);
+        assert_eq!(sess_tools.len(), 16);
         assert!(sess_tools.iter().all(|t| {
             let name = t["name"].as_str().unwrap();
             name.starts_with("aio_todo_")
+                || name.starts_with("aio_role_memory_")
+                || name.starts_with("aio_iter_")
                 || matches!(
                     name,
                     "aio_wiki_save_raw" | TOOL_SSH_EXEC | TOOL_DB_QUERY | TOOL_EXEC_WITH_SECRETS

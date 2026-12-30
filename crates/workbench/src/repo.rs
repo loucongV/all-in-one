@@ -137,7 +137,7 @@ impl WorkbenchRepo {
             model_id, thought_level, mode_id, context_used, context_size,
             total_input_tokens, total_output_tokens, total_thought_tokens,
             total_cached_tokens, last_error, pinned, archived, title_locked,
-            created_at, updated_at, agent_kind";
+            created_at, updated_at, agent_kind, role_id, parent_iteration_session_id";
         self.db.with_conn(|conn| {
             let sql = if project_id.is_some() {
                 format!(
@@ -173,6 +173,8 @@ impl WorkbenchRepo {
                     model_id: row.get(7)?,
                     thought_level: row.get(8)?,
                     mode_id: row.get(9)?,
+                    role_id: row.get(23)?,
+                    parent_iteration_session_id: row.get(24)?,
                     context_used: row.get::<_, i64>(10)?.max(0) as u64,
                     context_size: row.get::<_, i64>(11)?.max(0) as u64,
                     total_input_tokens: row.get::<_, i64>(12)?.max(0) as u64,
@@ -205,6 +207,87 @@ impl WorkbenchRepo {
     pub fn upsert_session(&self, session: &SessionRecord) -> Result<()> {
         self.db
             .with_conn(|conn| upsert_session_on_conn(conn, session))
+    }
+
+    pub fn list_iterations(&self) -> Result<Vec<crate::iteration::IterationState>> {
+        self.db.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT session_id, template_id, goal, status, active_stage_index, stages_json,
+                        artifacts_dir, created_at, updated_at
+                 FROM iterations
+                 ORDER BY updated_at DESC",
+            )?;
+            let mut out = Vec::new();
+            let rows = stmt.query_map([], |row| {
+                let status_raw: String = row.get(3)?;
+                let stages_json: String = row.get(5)?;
+                let stages: Vec<crate::iteration::IterationStageState> =
+                    serde_json::from_str(&stages_json).map_err(|e| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            5,
+                            rusqlite::types::Type::Text,
+                            Box::new(e),
+                        )
+                    })?;
+                Ok(crate::iteration::IterationState {
+                    session_id: row.get(0)?,
+                    template_id: row.get(1)?,
+                    goal: row.get(2)?,
+                    status: crate::iteration::IterationStatus::from_db(&status_raw),
+                    active_stage_index: row.get::<_, i64>(4)?.max(0) as usize,
+                    stages,
+                    artifacts_dir: row.get(6)?,
+                    created_at: row.get(7)?,
+                    updated_at: row.get(8)?,
+                })
+            })?;
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn upsert_iteration(&self, iter: &crate::iteration::IterationState) -> Result<()> {
+        let stages_json = serde_json::to_string(&iter.stages)?;
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO iterations (
+                    session_id, template_id, goal, status, active_stage_index, stages_json,
+                    artifacts_dir, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    template_id = excluded.template_id,
+                    goal = excluded.goal,
+                    status = excluded.status,
+                    active_stage_index = excluded.active_stage_index,
+                    stages_json = excluded.stages_json,
+                    artifacts_dir = excluded.artifacts_dir,
+                    updated_at = excluded.updated_at",
+                params![
+                    iter.session_id,
+                    iter.template_id,
+                    iter.goal,
+                    iter.status.as_str(),
+                    iter.active_stage_index as i64,
+                    stages_json,
+                    iter.artifacts_dir,
+                    iter.created_at,
+                    iter.updated_at,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn delete_iteration(&self, session_id: &str) -> Result<()> {
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM iterations WHERE session_id = ?1",
+                params![session_id],
+            )?;
+            Ok(())
+        })
     }
 
     /// Atomically persists the `sessions` metadata row and, when `timeline_items` is `Some`,
@@ -802,8 +885,8 @@ fn upsert_session_on_conn(
             model_id, thought_level, mode_id, context_used, context_size,
             total_input_tokens, total_output_tokens, total_thought_tokens,
             total_cached_tokens, last_error, pinned, archived, title_locked,
-            created_at, updated_at, agent_kind
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
+            created_at, updated_at, agent_kind, role_id, parent_iteration_session_id
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)
         ON CONFLICT(id) DO UPDATE SET
             native_session_id = excluded.native_session_id,
             title = excluded.title,
@@ -824,7 +907,9 @@ fn upsert_session_on_conn(
             archived = excluded.archived,
             title_locked = excluded.title_locked,
             updated_at = excluded.updated_at,
-            agent_kind = excluded.agent_kind",
+            agent_kind = excluded.agent_kind,
+            role_id = excluded.role_id,
+            parent_iteration_session_id = excluded.parent_iteration_session_id",
         params![
             session.id,
             session.project_id,
@@ -849,6 +934,8 @@ fn upsert_session_on_conn(
             session.created_at,
             session.updated_at,
             session.agent_kind.id(),
+            session.role_id,
+            session.parent_iteration_session_id,
         ],
     )?;
     Ok(())

@@ -990,6 +990,47 @@ impl AioApp {
                     .child(div().flex_1().h(px(1.0)).bg(c(BORDER_SUBTLE)))
                     .into_any_element()
             }
+            TimelineItem::RoleSwitched {
+                from_role_name,
+                to_role_name,
+                ..
+            } => {
+                let note = match (from_role_name.as_deref(), to_role_name.as_deref()) {
+                    (Some(from), Some(to)) => format!("角色已从「{from}」切换至「{to}」"),
+                    (None, Some(to)) => format!("已切换角色为「{to}」"),
+                    (Some(from), None) => format!("已取消角色「{from}」（恢复通用模式）"),
+                    (None, None) => "已清除会话角色".to_owned(),
+                };
+                div()
+                    .w_full()
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(div().flex_1().h(px(1.0)).bg(c(BORDER_SUBTLE)))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px_2p5()
+                            .py_1()
+                            .rounded_full()
+                            .bg(c(BG_PANEL))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(icon(IconName::Sparkles, 12.0).text_color(c(ACCENT_BLUE)))
+                            .child(
+                                div()
+                                    .text_size(crate::theme::text_caption())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(note),
+                            ),
+                    )
+                    .child(div().flex_1().h(px(1.0)).bg(c(BORDER_SUBTLE)))
+                    .into_any_element()
+            }
         }
     }
 

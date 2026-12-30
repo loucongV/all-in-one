@@ -224,6 +224,10 @@ pub struct AioApp {
     pub shortcuts_category: ShortcutCategory,
     pub rename_input: Entity<InputState>,
     pub feedback_input: Entity<InputState>,
+    pub iteration_feedback_input: Entity<InputState>,
+    pub collapsed_iteration_parents: HashSet<String>,
+    pub new_session_role_id: Option<String>,
+    pub new_session_iter_template: Option<String>,
     pub bot_dock_open: bool,
     pub todo_drawer: crate::views::todo_drawer::TodoDrawerState,
     pub(crate) timeline_select_session_id: Option<String>,
@@ -1188,6 +1192,13 @@ impl AioApp {
             rename_input,
             feedback_input: cx
                 .new(|cx| InputState::new(window, cx).placeholder("描述你遇到的问题或建议")),
+            iteration_feedback_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("可选：填写审阅意见 / 打回修改要求…")
+            }),
+            collapsed_iteration_parents: HashSet::new(),
+            new_session_role_id: None,
+            new_session_iter_template: None,
             bot_dock_open: false,
             todo_drawer,
             timeline_select_session_id: None,
@@ -2432,6 +2443,8 @@ impl AioApp {
         self.worktree_fetch_remote = false;
         self.worktree_base_refs.clear();
         self.worktree_base_collapsed_groups.clear();
+        self.new_session_role_id = None;
+        self.new_session_iter_template = None;
         self.session_agent = self.service.agent_settings().default;
         for kind in self.service.agent_settings().enabled() {
             self.service
@@ -2818,13 +2831,23 @@ impl AioApp {
         self.creating_session = true;
         cx.notify();
         let kind = self.session_agent;
+        let chosen_role_id = self.new_session_role_id.clone();
+        let chosen_iter_template = self.new_session_iter_template.clone();
         cx.spawn(async move |this, cx| {
             let rt = svc.runtime().clone();
             let pid_inner = project_id.clone();
+            let role_for_bg = chosen_role_id.clone();
+            let iter_for_bg = chosen_iter_template.clone();
             let handle = rt.spawn(async move {
                 let rec = svc
                     .create_session_in_workdir(&pid_inner, kind, title, workdir_spec)
                     .await?;
+                if let Some(role_id) = role_for_bg {
+                    let _ = svc.set_session_role(&rec.id, Some(role_id));
+                }
+                if let Some(template_id) = iter_for_bg {
+                    let _ = svc.enable_iteration(&rec.id, &template_id, rec.title.clone());
+                }
                 let sid = rec.id.clone();
                 let svc_conn = Arc::clone(&svc);
                 svc.runtime().spawn(async move {
@@ -2836,15 +2859,21 @@ impl AioApp {
             let _ = this.update(cx, |app, _| app.creating_session = false);
             match outcome {
                 Ok(Ok(rec)) => {
+                    let open_iter = chosen_iter_template.is_some();
                     let _ = this.update(cx, |app, cx| {
                         app.active_modal = None;
                         app.modal_error = None;
+                        app.new_session_role_id = None;
+                        app.new_session_iter_template = None;
                         if !app.is_agent_split_open_in_current_domain() {
                             app.transition_domain_to(DomainTab::Agent, cx);
                         }
                         app.selected_project_id = Some(project_id);
                         app.close_terminal_dock(cx);
                         app.set_selected_session_id(Some(rec.id), cx);
+                        if open_iter {
+                            app.open_inspector_tab(InspectorTab::Iteration, cx);
+                        }
                         for snippet in std::mem::take(&mut app.staged_new_session_code_refs) {
                             app.push_pending_code_ref(snippet);
                         }
@@ -3281,6 +3310,257 @@ impl AioApp {
             self.refresh_changed_files(cx);
         }
         cx.notify();
+    }
+
+    pub fn set_session_role_for_current(
+        &mut self,
+        role_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sid) = self.selected_session_id.clone() else {
+            return;
+        };
+        match self.service.set_session_role(&sid, role_id) {
+            Ok(outcome) => {
+                if outcome.switched_agent.is_some() {
+                    self.refresh_current_agent(false);
+                    self.connect_session(sid, cx);
+                }
+                let mut notes = Vec::new();
+                if let Some(agent) = outcome.switched_agent {
+                    notes.push(format!("智能体→{}", agent.name()));
+                }
+                if let Some(model) = outcome.applied_model {
+                    notes.push(format!("模型→{model}"));
+                }
+                if let Some(mode) = outcome.applied_mode {
+                    notes.push(format!("权限→{mode}"));
+                }
+                let msg = match outcome.role_name {
+                    Some(name) if !notes.is_empty() => {
+                        format!("已切换角色「{name}」（{}）", notes.join(" · "))
+                    }
+                    Some(name) => format!("已切换角色「{name}」"),
+                    None => "已清除会话角色（恢复通用模式）".to_owned(),
+                };
+                self.show_toast(msg, cx);
+                self.focus_composer(window, cx);
+                cx.notify();
+            }
+            Err(err) => {
+                self.show_toast(format!("切换角色失败：{err}"), cx);
+            }
+        }
+    }
+
+    pub fn enable_iteration_for_session(
+        &mut self,
+        session_id: String,
+        template_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let goal = self
+            .service
+            .session_snapshot(&session_id)
+            .map(|s| s.record.title)
+            .unwrap_or_default();
+        match self.service.enable_iteration(&session_id, template_id, goal) {
+            Ok(iter) => {
+                self.collapsed_iteration_parents.remove(&session_id);
+                self.open_inspector_tab(InspectorTab::Iteration, cx);
+                let tpl_name = aio_workbench::iteration_template_by_id(&iter.template_id)
+                    .map(|t| t.name)
+                    .unwrap_or(&iter.template_id);
+                self.show_toast(format!("已开启迭代编排（{tpl_name}）"), cx);
+            }
+            Err(err) => {
+                self.show_toast(format!("开启迭代编排失败：{err}"), cx);
+            }
+        }
+    }
+
+    pub fn disable_iteration_for_session(&mut self, session_id: String, cx: &mut Context<Self>) {
+        match self.service.disable_iteration(&session_id) {
+            Ok(()) => {
+                if self.inspector_tab == InspectorTab::Iteration {
+                    self.inspector_open = false;
+                }
+                self.show_toast("已退出迭代编排（保留历史子会话与产物）", cx);
+                cx.notify();
+            }
+            Err(err) => {
+                self.show_toast(format!("退出迭代编排失败：{err}"), cx);
+            }
+        }
+    }
+
+    pub fn toggle_iteration_stage_gate_ui(
+        &mut self,
+        session_id: String,
+        stage_index: usize,
+        next_mode: aio_workbench::GateMode,
+        cx: &mut Context<Self>,
+    ) {
+        match self
+            .service
+            .update_iteration_stage_gate(&session_id, stage_index, next_mode)
+        {
+            Ok(_) => {
+                self.show_toast(
+                    format!("阶段闸门已设为「{}」", next_mode.label_zh()),
+                    cx,
+                );
+                cx.notify();
+            }
+            Err(err) => {
+                self.show_toast(format!("切换闸门模式失败：{err}"), cx);
+            }
+        }
+    }
+
+    pub fn dispatch_iteration_stage_ui(
+        &mut self,
+        session_id: String,
+        stage_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let stage_ref = stage_index.to_string();
+        match self
+            .service
+            .dispatch_iteration_stage(&session_id, Some(&stage_ref), String::new())
+        {
+            Ok((iter, sub)) => {
+                let stage_title = iter
+                    .stages
+                    .get(stage_index)
+                    .map(|s| s.title.as_str())
+                    .unwrap_or("当前阶段");
+                self.show_toast(
+                    format!("已派发阶段「{stage_title}」至子会话「{}」", sub.title),
+                    cx,
+                );
+                cx.notify();
+            }
+            Err(err) => {
+                self.show_toast(format!("派发阶段失败：{err}"), cx);
+            }
+        }
+    }
+
+    pub fn open_iteration_stage_sub_session_ui(
+        &mut self,
+        parent_session_id: String,
+        stage_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self
+            .service
+            .ensure_iteration_stage_sub_session(&parent_session_id, stage_index)
+        {
+            Ok(sub) => {
+                self.collapsed_iteration_parents.remove(&parent_session_id);
+                self.selected_project_id = Some(sub.project_id);
+                self.select_session(sub.id, cx);
+                self.flush_pending_main_composer_text(window, cx);
+            }
+            Err(err) => {
+                self.show_toast(format!("打开子角色会话失败：{err}"), cx);
+            }
+        }
+    }
+
+    pub fn approve_current_iteration_gate(
+        &mut self,
+        session_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let comment = self
+            .iteration_feedback_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        let comment_opt = (!comment.is_empty()).then_some(comment);
+        match self
+            .service
+            .approve_iteration_gate(&session_id, comment_opt, true)
+        {
+            Ok((_, outcome)) => {
+                self.iteration_feedback_input.update(cx, |st, cx| {
+                    st.set_value("", window, cx);
+                });
+                let msg = match outcome {
+                    aio_workbench::StageAdvanceOutcome::IterationCompleted => {
+                        "迭代全部阶段已完成".to_owned()
+                    }
+                    aio_workbench::StageAdvanceOutcome::AdvancedTo { next_stage_index } => {
+                        format!("闸门已通过，已推进至第 {} 阶段", next_stage_index + 1)
+                    }
+                    _ => "闸门已确认".to_owned(),
+                };
+                self.show_toast(msg, cx);
+                cx.notify();
+            }
+            Err(err) => {
+                self.show_toast(format!("确认通过失败：{err}"), cx);
+            }
+        }
+    }
+
+    pub fn reject_current_iteration_gate(
+        &mut self,
+        session_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let feedback = self
+            .iteration_feedback_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        match self
+            .service
+            .reject_iteration_gate(&session_id, feedback, None, true)
+        {
+            Ok((_, target_idx)) => {
+                self.iteration_feedback_input.update(cx, |st, cx| {
+                    st.set_value("", window, cx);
+                });
+                self.show_toast(
+                    format!("已打回并派发至第 {} 阶段返工", target_idx + 1),
+                    cx,
+                );
+                cx.notify();
+            }
+            Err(err) => {
+                self.show_toast(format!("打回返工失败：{err}"), cx);
+            }
+        }
+    }
+
+    pub fn skip_current_iteration_stage(&mut self, session_id: String, cx: &mut Context<Self>) {
+        match self.service.skip_iteration_stage(&session_id) {
+            Ok((_, outcome)) => {
+                let msg = match outcome {
+                    aio_workbench::StageAdvanceOutcome::IterationCompleted => {
+                        "已跳过最后阶段，迭代完成".to_owned()
+                    }
+                    aio_workbench::StageAdvanceOutcome::AdvancedTo { next_stage_index } => {
+                        format!("已跳过当前阶段，推进至第 {} 阶段", next_stage_index + 1)
+                    }
+                    _ => "已跳过当前阶段".to_owned(),
+                };
+                self.show_toast(msg, cx);
+                cx.notify();
+            }
+            Err(err) => {
+                self.show_toast(format!("跳过阶段失败：{err}"), cx);
+            }
+        }
     }
 
     pub fn connect_session(&mut self, session_id: String, cx: &mut Context<Self>) {

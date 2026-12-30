@@ -214,6 +214,8 @@ mod tests {
             model_id: None,
             thought_level: None,
             mode_id: None,
+            role_id: None,
+            parent_iteration_session_id: None,
             context_used: 0,
             context_size: 0,
             total_input_tokens: 0,

@@ -720,6 +720,9 @@ impl AioApp {
         let show_subbar_status_dot = subbar_status != SessionStatus::Idle;
         let subbar_title = snap.record.title.clone();
         let subbar_sid = snap.record.id.clone();
+        let parent_iter_sid = snap.record.parent_iteration_session_id.clone();
+        let active_iter = self.service.get_iteration(&subbar_sid);
+        let is_internal_session = aio_workbench::is_internal_project_id(&snap.record.project_id);
         let subbar_fast_mode = snap.config.fast_mode == Some(true);
         let composer_ctx = if self.domain == DomainTab::Vault {
             composer::ComposerContext::Wiki {
@@ -793,6 +796,21 @@ impl AioApp {
                                             }))
                                             .child(icon(IconName::ArrowLeft, 12.0))
                                             .child("返回原会话"),
+                                    )
+                                })
+                                .when_some(parent_iter_sid.clone(), |d, parent_id| {
+                                    d.child(
+                                        crate::ui::ghost_pill_trigger("return-to-iter-parent", false)
+                                            .h(px(24.0))
+                                            .px_2()
+                                            .text_size(crate::theme::text_caption())
+                                            .tooltip(tip("返回主迭代 Orchestrator 会话"))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.select_session(parent_id.clone(), cx);
+                                                this.flush_pending_main_composer_text(window, cx);
+                                            }))
+                                            .child(icon(IconName::ArrowLeft, 12.0))
+                                            .child("返回主迭代"),
                                     )
                                 })
                                 .child(
@@ -1276,6 +1294,193 @@ impl AioApp {
                                 .gap_1p5()
                                 .child(
                                     crate::ui::toolbar_group()
+                                        .when(
+                                            parent_iter_sid.is_none() && !is_internal_session,
+                                            |grp| {
+                                                let iter_el = if let Some(iter) = active_iter.clone() {
+                                                    let waiting = iter.status
+                                                        == aio_workbench::IterationStatus::WaitingGate;
+                                                    let done = iter.status
+                                                        == aio_workbench::IterationStatus::Completed;
+                                                    let active_step = (iter.active_stage_index + 1)
+                                                        .min(iter.stages.len().max(1));
+                                                    let total_steps = iter.stages.len();
+                                                    let label = if waiting {
+                                                        "待确认".to_owned()
+                                                    } else if done {
+                                                        "迭代完成".to_owned()
+                                                    } else {
+                                                        format!("迭代 {active_step}/{total_steps}")
+                                                    };
+                                                    let is_open = self.inspector_open
+                                                        && self.inspector_tab
+                                                            == crate::app_view::InspectorTab::Iteration;
+                                                    crate::ui::toolbar_group_item(
+                                                        "subbar-iteration-open",
+                                                        is_open,
+                                                    )
+                                                    .px_2()
+                                                    .gap_1p5()
+                                                    .tooltip(tip("打开右侧迭代编排看板"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if this.inspector_open
+                                                            && this.inspector_tab
+                                                                == crate::app_view::InspectorTab::Iteration
+                                                        {
+                                                            this.inspector_open = false;
+                                                            cx.notify();
+                                                        } else {
+                                                            this.open_inspector_tab(
+                                                                crate::app_view::InspectorTab::Iteration,
+                                                                cx,
+                                                            );
+                                                        }
+                                                    }))
+                                                    .child(
+                                                        icon(IconName::ListTree, 13.5)
+                                                            .flex_shrink_0()
+                                                            .text_color(c(if waiting {
+                                                                ACCENT_AMBER
+                                                            } else if done {
+                                                                ACCENT_GREEN
+                                                            } else {
+                                                                ACCENT_BLUE
+                                                            })),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(crate::theme::text_caption())
+                                                            .font_weight(if waiting {
+                                                                gpui::FontWeight::MEDIUM
+                                                            } else {
+                                                                gpui::FontWeight::NORMAL
+                                                            })
+                                                            .text_color(c(if waiting {
+                                                                ACCENT_AMBER
+                                                            } else {
+                                                                TEXT_PRIMARY
+                                                            }))
+                                                            .child(label),
+                                                    )
+                                                    .into_any_element()
+                                                } else {
+                                                    let sid_iter = subbar_sid.clone();
+                                                    let weak_iter = cx.entity().downgrade();
+                                                    Popover::new("subbar-iteration-enable-pop")
+                                                        .anchor(Anchor::TopRight)
+                                                        .appearance(false)
+                                                        .trigger(
+                                                            Button::new("subbar-iteration-enable-btn")
+                                                                .ghost()
+                                                                .xsmall()
+                                                                .compact()
+                                                                .h(px(26.0))
+                                                                .px_2()
+                                                                .tooltip("将当前会话升级为多阶段角色迭代编排")
+                                                                .child(
+                                                                    div()
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .gap_1()
+                                                                        .text_size(
+                                                                            crate::theme::text_caption(),
+                                                                        )
+                                                                        .text_color(c(
+                                                                            TEXT_SECONDARY,
+                                                                        ))
+                                                                        .child(
+                                                                            icon(
+                                                                                IconName::ListTree,
+                                                                                13.0,
+                                                                            )
+                                                                            .text_color(c(
+                                                                                TEXT_SECONDARY,
+                                                                            )),
+                                                                        )
+                                                                        .child("迭代"),
+                                                                ),
+                                                        )
+                                                        .content(move |_, _, cx| {
+                                                            let pop = cx.entity();
+                                                            let mut panel = crate::ui::menu_panel()
+                                                                .w(px(288.0))
+                                                                .p_2()
+                                                                .gap_1()
+                                                                .child(
+                                                                    crate::ui::menu_section_header(
+                                                                        "开启多角色迭代编排",
+                                                                        None,
+                                                                    ),
+                                                                );
+                                                            for tpl in aio_workbench::builtin_iteration_templates() {
+                                                                let tid = tpl.id;
+                                                                let sid_c = sid_iter.clone();
+                                                                let weak_c = weak_iter.clone();
+                                                                let pop_c = pop.clone();
+                                                                panel = panel.child(
+                                                                    div()
+                                                                        .id(SharedString::from(
+                                                                            format!(
+                                                                                "iter-tpl-pick-{tid}"
+                                                                            ),
+                                                                        ))
+                                                                        .px_2p5()
+                                                                        .py_2()
+                                                                        .rounded_md()
+                                                                        .cursor_pointer()
+                                                                        .hover(|s| {
+                                                                            s.bg(c(BG_HOVER))
+                                                                        })
+                                                                        .flex()
+                                                                        .flex_col()
+                                                                        .gap_0p5()
+                                                                        .on_click(
+                                                                            move |_, window, cx| {
+                                                                                pop_c.update(
+                                                                                    cx,
+                                                                                    |p, cx| {
+                                                                                        p.dismiss(
+                                                                                            window,
+                                                                                            cx,
+                                                                                        );
+                                                                                    },
+                                                                                );
+                                                                                let _ = weak_c
+                                                                                    .update(
+                                                                                        cx,
+                                                                                        |app, cx| {
+                                                                                            app.enable_iteration_for_session(
+                                                                                                sid_c.clone(),
+                                                                                                tid,
+                                                                                                cx,
+                                                                                            );
+                                                                                        },
+                                                                                    );
+                                                                            },
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .text_size(crate::theme::text_caption())
+                                                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                                                .text_color(c(TEXT_PRIMARY))
+                                                                                .child(tpl.name),
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .text_size(crate::theme::text_micro())
+                                                                                .text_color(c(TEXT_MUTED))
+                                                                                .child(tpl.description),
+                                                                        ),
+                                                                );
+                                                            }
+                                                            panel
+                                                        })
+                                                        .into_any_element()
+                                                };
+                                                grp.child(iter_el)
+                                                    .child(crate::ui::toolbar_group_divider())
+                                            },
+                                        )
                                         .child(self.terminal_toggle(cx))
                                         .child(crate::ui::toolbar_group_divider())
                                         .child({
@@ -2107,6 +2312,15 @@ fn fingerprint_timeline_item(item: &TimelineItem, hasher: &mut std::collections:
             std::mem::discriminant(from).hash(hasher);
             std::mem::discriminant(to).hash(hasher);
             inherited_turns.hash(hasher);
+        }
+        TimelineItem::RoleSwitched {
+            from_role_id,
+            to_role_id,
+            ..
+        } => {
+            8u8.hash(hasher);
+            from_role_id.hash(hasher);
+            to_role_id.hash(hasher);
         }
     }
 }
