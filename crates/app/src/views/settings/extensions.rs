@@ -79,7 +79,6 @@ pub(super) enum ActiveExtensionEditor {
         targets: Vec<AgentKind>,
         preview_mode: bool,
     },
-    RoleForm(super::roles::RoleFormState),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,12 +148,17 @@ pub struct ExtensionsEditorState {
     skill_body_input: Entity<TextareaState>,
     skill_preview_cache: MarkdownTextViewCache,
 
-    // Role form inputs
+    // Role studio (full-page in-place editor under Settings → 角色)
+    pub(super) role_studio: Option<super::roles::RoleFormState>,
     pub(super) role_inputs: super::roles::RoleEditorInputs,
 }
 
 impl ExtensionsEditorState {
-    pub fn new(window: &mut Window, cx: &mut Context<AioApp>) -> Self {
+    pub fn new(
+        highlighter_factory: gpui_base::input::InputHighlighterFactory,
+        window: &mut Window,
+        cx: &mut Context<AioApp>,
+    ) -> Self {
         Self {
             env: ExecutionEnv::Local,
             scope: ExtensionScope::Global,
@@ -212,8 +216,13 @@ impl ExtensionsEditorState {
                     .placeholder("# 技能说明\n\n写明执行步骤、约束与验收方式…")
             }),
             skill_preview_cache: MarkdownTextViewCache::default(),
-            role_inputs: super::roles::RoleEditorInputs::new(window, cx),
+            role_studio: None,
+            role_inputs: super::roles::RoleEditorInputs::new(highlighter_factory, window, cx),
         }
+    }
+
+    pub fn is_role_studio_open(&self) -> bool {
+        self.tab == ExtensionsSubTab::Roles && self.role_studio.is_some()
     }
 
     pub fn close_editor(&mut self) {
@@ -227,10 +236,7 @@ impl ExtensionsEditorState {
             Some(ActiveExtensionEditor::SkillForm {
                 preview_mode: true,
                 ..
-            }) | Some(ActiveExtensionEditor::RoleForm(super::roles::RoleFormState {
-                preview_mode: true,
-                ..
-            }))
+            })
         )
     }
 }
@@ -278,6 +284,7 @@ impl AioApp {
         }
         self.extensions.error = None;
         self.extensions.pending_delete = None;
+        self.extensions.role_studio = None;
         self.service.invalidate_roles_cache();
         self.refresh_extensions_snapshot(true, cx);
     }
@@ -293,6 +300,7 @@ impl AioApp {
         self.extensions.mcp_entry_probe_seq.clear();
         self.extensions.mcp_probe_seq = self.extensions.mcp_probe_seq.wrapping_add(1);
         self.extensions.editor = None;
+        self.extensions.role_studio = None;
         self.extensions.pending_delete = None;
         self.extensions.error = None;
         self.refresh_extensions_snapshot(true, cx);
@@ -308,6 +316,7 @@ impl AioApp {
         self.extensions.mcp_entry_probe_seq.clear();
         self.extensions.mcp_probe_seq = self.extensions.mcp_probe_seq.wrapping_add(1);
         self.extensions.editor = None;
+        self.extensions.role_studio = None;
         self.extensions.pending_delete = None;
         self.extensions.error = None;
         self.refresh_extensions_snapshot(true, cx);
@@ -1451,7 +1460,7 @@ impl AioApp {
                             | Some(ActiveExtensionEditor::SkillForm { targets, .. }) => {
                                 toggle_target(targets, kind);
                             }
-                            Some(ActiveExtensionEditor::RoleForm(_)) | None => {}
+                            None => {}
                         }
                         cx.notify();
                     }))
@@ -2141,9 +2150,6 @@ impl AioApp {
                     ))
                     .into_any_element()
             }
-            ActiveExtensionEditor::RoleForm(form) => {
-                self.render_role_editor_modal(form, error_banner, cx)
-            }
         }
     }
 
@@ -2775,6 +2781,9 @@ impl AioApp {
         &self,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.extensions.is_role_studio_open() {
+            return self.render_role_studio_page(cx);
+        }
         let env = self.extensions.env.clone();
         let tab = self.extensions.tab;
         let mcp_count = self.extensions.snapshot.mcp_servers.len();

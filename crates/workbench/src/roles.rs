@@ -561,6 +561,33 @@ pub fn delete_role(target_roles_dir: &Path, scope: RoleScope, role_id: &str) -> 
     Ok(())
 }
 
+/// Writes or replaces `memory/<topic>.md` directly for a role directory (with secret lint & size guard).
+pub fn write_role_topic_memory(role_dir: &Path, topic: &str, body: &str) -> Result<PathBuf> {
+    let slug = sanitize_topic_slug(topic)?;
+    if body.len() > MAX_TOPIC_BYTES {
+        bail!("主题记忆详情超过上限（最大 {} KB）", MAX_TOPIC_BYTES / 1024);
+    }
+    ensure_no_plaintext_secret(body)?;
+    fs::create_dir_all(role_dir.join("memory"))
+        .with_context(|| format!("创建角色记忆目录失败: {}", role_dir.display()))?;
+    let topic_path = role_dir.join("memory").join(format!("{slug}.md"));
+    atomic_write_text(&topic_path, body)?;
+    Ok(topic_path)
+}
+
+/// Deletes `memory/<topic>.md` if it exists.
+pub fn delete_role_topic_memory(role_dir: &Path, topic: &str) -> Result<bool> {
+    let slug = sanitize_topic_slug(topic)?;
+    let topic_path = role_dir.join("memory").join(format!("{slug}.md"));
+    if topic_path.is_file() {
+        fs::remove_file(&topic_path)
+            .with_context(|| format!("删除主题记忆文件失败: {}", topic_path.display()))?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
 /// Reads `MEMORY.md` (when `topic` is `None`) or `memory/<topic>.md` for a role directory.
 pub fn read_role_memory(role_dir: &Path, topic: Option<&str>) -> Result<String> {
     let path = match topic {

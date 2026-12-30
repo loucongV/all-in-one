@@ -62,10 +62,11 @@ pub use roles::{
     BUILTIN_ROLE_ANALYST, BUILTIN_ROLE_COORDINATOR, BUILTIN_ROLE_IDS, BUILTIN_ROLE_IMPLEMENTER,
     BUILTIN_ROLE_REVIEWER, BUILTIN_ROLE_TESTER, RoleColor, RoleDefinition, RoleImportReport,
     RoleKind, RoleMeta, RoleScope, build_role_prompt_block, builtin_role_seed, delete_role,
-    ensure_builtin_roles_seeded, forget_role_memory, import_claude_agents, import_orca_bots,
-    is_builtin_role_id, list_roles, list_roles_in_scope, load_role, read_role_memory,
-    reset_builtin_role, resolve_role_mode_for_agent, role_injection_fingerprint,
-    sanitize_role_id, sanitize_topic_slug, save_role, save_role_memory,
+    delete_role_topic_memory, ensure_builtin_roles_seeded, forget_role_memory,
+    import_claude_agents, import_orca_bots, is_builtin_role_id, list_roles, list_roles_in_scope,
+    load_role, read_role_memory, reset_builtin_role, resolve_role_mode_for_agent,
+    role_injection_fingerprint, sanitize_role_id, sanitize_topic_slug, save_role, save_role_memory,
+    write_role_topic_memory,
 };
 pub use remote::{
     AuthorizedCredentialRef, BOT_PROJECT_ID, CredentialBindingRef, DEFAULT_ILINK_BASE_URL,

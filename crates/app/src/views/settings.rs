@@ -292,6 +292,9 @@ impl AioApp {
             SettingsSection::Shortcuts => self.render_shortcuts_settings_page(cx),
         };
 
+        let is_full_bleed = self.settings_section == SettingsSection::Extensions
+            && self.extensions.is_role_studio_open();
+
         div()
             .flex_1()
             .min_w_0()
@@ -302,17 +305,26 @@ impl AioApp {
             .when_some(sidebar, |d, layout| {
                 d.child(self.settings_navigation(layout, cx))
             })
-            .child(
-                crate::ui::island_surface().child(
-                    div()
-                        .id(scroll_id)
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .overflow_y_scroll()
-                        .child(page),
-                ),
-            )
+            .child(crate::ui::island_surface().child(if is_full_bleed {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(page)
+                    .into_any_element()
+            } else {
+                div()
+                    .id(scroll_id)
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .child(page)
+                    .into_any_element()
+            }))
     }
 }
 

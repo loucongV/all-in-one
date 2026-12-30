@@ -17,10 +17,11 @@ use crate::models::{SessionRecord, SessionStatus, TimelineItem, WorkbenchEvent};
 use crate::remote::is_internal_project_id;
 use crate::roles::{
     BUILTIN_ROLE_COORDINATOR, RoleDefinition, RoleImportReport, RoleMeta, RoleScope,
-    build_role_prompt_block, delete_role, ensure_builtin_roles_seeded, forget_role_memory,
-    import_claude_agents, import_orca_bots, list_roles, list_roles_in_scope, load_role,
-    read_role_memory, reset_builtin_role, resolve_role_mode_for_agent, role_injection_fingerprint,
-    sanitize_role_id, save_role, save_role_memory,
+    build_role_prompt_block, delete_role, delete_role_topic_memory, ensure_builtin_roles_seeded,
+    forget_role_memory, import_claude_agents, import_orca_bots, list_roles, list_roles_in_scope,
+    load_role, read_role_memory, reset_builtin_role, resolve_role_mode_for_agent,
+    role_injection_fingerprint, sanitize_role_id, save_role, save_role_memory,
+    write_role_topic_memory,
 };
 
 #[derive(Debug, Clone)]
@@ -143,6 +144,62 @@ impl WorkbenchService {
         self.invalidate_role_injection_for_role(role_id);
         let _ = self.events_tx.send(WorkbenchEvent::SessionsChanged);
         Ok(restored)
+    }
+
+    fn role_dir_for_scope(
+        &self,
+        project_id: Option<&str>,
+        scope: RoleScope,
+        role_id: &str,
+    ) -> Result<PathBuf> {
+        let id = sanitize_role_id(role_id)?;
+        let base = match scope {
+            RoleScope::Global => self.global_roles_dir(),
+            RoleScope::Project => project_id
+                .and_then(|pid| self.project_roles_dir(pid))
+                .ok_or_else(|| anyhow!("未找到当前项目角色目录"))?,
+        };
+        Ok(base.join(id))
+    }
+
+    pub fn read_role_topic_for_scope(
+        &self,
+        project_id: Option<&str>,
+        scope: RoleScope,
+        role_id: &str,
+        topic: &str,
+    ) -> Result<String> {
+        let dir = self.role_dir_for_scope(project_id, scope, role_id)?;
+        read_role_memory(&dir, Some(topic))
+    }
+
+    pub fn save_role_topic_for_scope(
+        &self,
+        project_id: Option<&str>,
+        scope: RoleScope,
+        role_id: &str,
+        topic: &str,
+        body: &str,
+    ) -> Result<PathBuf> {
+        let dir = self.role_dir_for_scope(project_id, scope, role_id)?;
+        let path = write_role_topic_memory(&dir, topic, body)?;
+        self.invalidate_roles_cache();
+        self.invalidate_role_injection_for_role(role_id);
+        Ok(path)
+    }
+
+    pub fn delete_role_topic_for_scope(
+        &self,
+        project_id: Option<&str>,
+        scope: RoleScope,
+        role_id: &str,
+        topic: &str,
+    ) -> Result<bool> {
+        let dir = self.role_dir_for_scope(project_id, scope, role_id)?;
+        let removed = delete_role_topic_memory(&dir, topic)?;
+        self.invalidate_roles_cache();
+        self.invalidate_role_injection_for_role(role_id);
+        Ok(removed)
     }
 
     pub fn import_claude_agents_for_scope(

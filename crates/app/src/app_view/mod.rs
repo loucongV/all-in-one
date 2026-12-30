@@ -1142,9 +1142,14 @@ impl AioApp {
             initial_onboarding.visible = true;
             initial_onboarding.probing = true;
         }
+        let role_highlighter_factory = code.read(cx).preview_highlighter_factory();
         let mut app = Self {
             editor: crate::views::settings::AgentEditor::new(session_agent, window, cx),
-            extensions: crate::views::settings::ExtensionsEditorState::new(window, cx),
+            extensions: crate::views::settings::ExtensionsEditorState::new(
+                role_highlighter_factory,
+                window,
+                cx,
+            ),
             onboarding: initial_onboarding,
             onboarding_completed: prefs.onboarding_completed,
             busy_submit_delivery: prefs.busy_submit_delivery,
