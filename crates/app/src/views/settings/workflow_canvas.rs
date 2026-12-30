@@ -30,7 +30,8 @@ use gpui_component::switch::Switch;
 use super::roles::{role_color_token, role_mode_label};
 use super::workflows::{
     CANVAS_KEY_END, CANVAS_KEY_ORCHESTRATOR, CanvasInteraction, CanvasNodeId, WireDragOp,
-    WorkflowFormState, WorkflowLayoutDir, WorkflowSelection, WorkflowStageDraft,
+    WorkflowFormState, WorkflowLayoutDir, WorkflowSelection, WorkflowStageDraft, set_forward_link,
+    traverse_linked_stage_indices,
 };
 use crate::app_view::AioApp;
 use crate::theme::{
@@ -99,41 +100,73 @@ fn role_kind_icon(kind: RoleKind) -> IconName {
     }
 }
 
-/// Computes crisp default world-space node coordinates for either Horizontal or Vertical layout.
+/// Computes crisp default world-space node coordinates for either Horizontal or Vertical layout,
+/// following explicit `forward_links` order first and placing any currently unlinked draft stages
+/// cleanly beside the main chain.
 pub(super) fn compute_auto_layout_positions(
     stages: &[WorkflowStageDraft],
+    forward_links: &[(String, String)],
     dir: WorkflowLayoutDir,
     out: &mut BTreeMap<String, (f32, f32)>,
 ) {
     out.clear();
+    let (linked, _) = traverse_linked_stage_indices(stages, forward_links);
+    let mut unlinked: Vec<usize> = (0..stages.len())
+        .filter(|i| !linked.contains(i))
+        .collect();
+    // If Orchestrator isn't linked yet, still arrange all stages cleanly in a row/column
+    let main_order: Vec<usize> = if linked.is_empty() {
+        std::mem::take(&mut unlinked)
+    } else {
+        linked
+    };
+
     match dir {
         WorkflowLayoutDir::Horizontal => {
             let y0 = 112.0_f32;
             out.insert(CANVAS_KEY_ORCHESTRATOR.to_owned(), (24.0, y0));
-            for (idx, st) in stages.iter().enumerate() {
-                out.insert(st.id.clone(), (24.0 + (idx + 1) as f32 * H_STRIDE, y0));
+            for (slot, &idx) in main_order.iter().enumerate() {
+                out.insert(
+                    stages[idx].id.clone(),
+                    (24.0 + (slot + 1) as f32 * H_STRIDE, y0),
+                );
             }
             out.insert(
                 CANVAS_KEY_END.to_owned(),
                 (
-                    24.0 + (stages.len() + 1) as f32 * H_STRIDE,
+                    24.0 + (main_order.len() + 1) as f32 * H_STRIDE,
                     y0 + (NODE_H - END_H) * 0.5,
                 ),
             );
+            for (k, &idx) in unlinked.iter().enumerate() {
+                out.insert(
+                    stages[idx].id.clone(),
+                    (24.0 + (k + 1) as f32 * H_STRIDE, y0 + 216.0),
+                );
+            }
         }
         WorkflowLayoutDir::Vertical => {
             let x0 = 180.0_f32;
             out.insert(CANVAS_KEY_ORCHESTRATOR.to_owned(), (x0, 76.0));
-            for (idx, st) in stages.iter().enumerate() {
-                out.insert(st.id.clone(), (x0, 76.0 + (idx + 1) as f32 * V_STRIDE));
+            for (slot, &idx) in main_order.iter().enumerate() {
+                out.insert(
+                    stages[idx].id.clone(),
+                    (x0, 76.0 + (slot + 1) as f32 * V_STRIDE),
+                );
             }
             out.insert(
                 CANVAS_KEY_END.to_owned(),
                 (
                     x0 + (NODE_W - END_W) * 0.5,
-                    76.0 + (stages.len() + 1) as f32 * V_STRIDE,
+                    76.0 + (main_order.len() + 1) as f32 * V_STRIDE,
                 ),
             );
+            for (k, &idx) in unlinked.iter().enumerate() {
+                out.insert(
+                    stages[idx].id.clone(),
+                    (x0 + 320.0, 76.0 + (k + 1) as f32 * V_STRIDE),
+                );
+            }
         }
     }
 }
@@ -146,9 +179,59 @@ fn node_key(form: &WorkflowFormState, id: CanvasNodeId) -> Option<String> {
     }
 }
 
+fn key_to_node_id(stages: &[WorkflowStageDraft], key: &str) -> Option<CanvasNodeId> {
+    if key == CANVAS_KEY_ORCHESTRATOR {
+        Some(CanvasNodeId::Orchestrator)
+    } else if key == CANVAS_KEY_END {
+        Some(CanvasNodeId::End)
+    } else {
+        stages
+            .iter()
+            .position(|s| s.id == key)
+            .map(CanvasNodeId::Stage)
+    }
+}
+
+/// Returns true if `candidate_idx` is `from_idx` itself OR already upstream of `from_idx` along
+/// `forward_links` (used to distinguish rework Loop vs forward connection).
+fn is_upstream_or_self(
+    stages: &[WorkflowStageDraft],
+    forward_links: &[(String, String)],
+    candidate_idx: usize,
+    from_idx: usize,
+) -> bool {
+    if candidate_idx == from_idx {
+        return true;
+    }
+    let Some(cand_id) = stages.get(candidate_idx).map(|s| s.id.as_str()) else {
+        return false;
+    };
+    let Some(from_id) = stages.get(from_idx).map(|s| s.id.as_str()) else {
+        return false;
+    };
+    let mut cur = cand_id;
+    let mut visited = std::collections::HashSet::new();
+    while visited.insert(cur) {
+        if let Some((_, next)) = forward_links.iter().find(|(s, _)| s == cur) {
+            if next == from_id {
+                return true;
+            }
+            cur = next.as_str();
+        } else {
+            break;
+        }
+    }
+    false
+}
+
 fn collect_node_rects(form: &WorkflowFormState) -> Vec<NodeRect> {
     let mut fallback = BTreeMap::new();
-    compute_auto_layout_positions(&form.stages, form.layout_dir, &mut fallback);
+    compute_auto_layout_positions(
+        &form.stages,
+        &form.forward_links,
+        form.layout_dir,
+        &mut fallback,
+    );
 
     let mut rects = Vec::with_capacity(form.stages.len() + 2);
     let orch_pos = form
@@ -218,16 +301,21 @@ fn world_to_vp(wx: f32, wy: f32, pan: (f32, f32), zoom: f32) -> (f32, f32) {
 }
 
 /// Validates whether dropping a wire for `op` onto `target` is allowed.
-fn is_valid_wire_target(op: WireDragOp, target: CanvasNodeId) -> bool {
+/// `fixed_node` is the fixed endpoint of a forward link when retargeting/rebasing it.
+fn is_valid_wire_target(
+    op: WireDragOp,
+    target: CanvasNodeId,
+    fixed_node: Option<CanvasNodeId>,
+) -> bool {
     match op {
         WireDragOp::ConnectFrom {
             from: CanvasNodeId::Orchestrator,
             ..
         } => matches!(target, CanvasNodeId::Stage(_)),
         WireDragOp::ConnectFrom {
-            from: CanvasNodeId::Stage(i),
+            from: CanvasNodeId::Stage(_),
             loop_handle: true,
-        } => matches!(target, CanvasNodeId::Stage(t) if t <= i),
+        } => matches!(target, CanvasNodeId::Stage(_)),
         WireDragOp::ConnectFrom {
             from: CanvasNodeId::Stage(_),
             loop_handle: false,
@@ -236,30 +324,50 @@ fn is_valid_wire_target(op: WireDragOp, target: CanvasNodeId) -> bool {
             from: CanvasNodeId::End,
             ..
         } => matches!(target, CanvasNodeId::Orchestrator | CanvasNodeId::Stage(_)),
-        WireDragOp::RetargetRework { from_idx } => {
-            matches!(target, CanvasNodeId::Stage(t) if t <= from_idx)
+        WireDragOp::RetargetRework { .. } | WireDragOp::RebaseRework { .. } => {
+            matches!(target, CanvasNodeId::Stage(_))
         }
-        WireDragOp::RebaseRework {
-            fixed_target_idx, ..
-        } => matches!(target, CanvasNodeId::Stage(f) if f >= fixed_target_idx),
         WireDragOp::RetargetOuterLoop => {
             matches!(target, CanvasNodeId::Orchestrator | CanvasNodeId::Stage(_))
         }
-        WireDragOp::RetargetForward { edge_idx } => {
-            if edge_idx == 0 {
-                matches!(target, CanvasNodeId::Stage(_))
-            } else {
-                let src_idx = edge_idx - 1;
-                matches!(target, CanvasNodeId::Stage(t) if t != src_idx)
-                    || matches!(target, CanvasNodeId::End)
+        WireDragOp::RetargetForward { .. } => match fixed_node {
+            Some(CanvasNodeId::Orchestrator) => matches!(target, CanvasNodeId::Stage(_)),
+            Some(src) => target != src && matches!(target, CanvasNodeId::Stage(_) | CanvasNodeId::End),
+            None => matches!(target, CanvasNodeId::Stage(_) | CanvasNodeId::End),
+        },
+        WireDragOp::RebaseForward { .. } => match fixed_node {
+            Some(CanvasNodeId::End) => matches!(target, CanvasNodeId::Stage(_)),
+            Some(dst) => {
+                target != dst
+                    && matches!(target, CanvasNodeId::Orchestrator | CanvasNodeId::Stage(_))
             }
-        }
+            None => matches!(target, CanvasNodeId::Orchestrator | CanvasNodeId::Stage(_)),
+        },
     }
 }
 
-/// Whether `op` is visually styled as an outer blue Loop wire, an amber Rework Loop wire, or a
-/// blue Forward flow wire.
-fn wire_op_is_amber(op: WireDragOp, hovered_target: Option<CanvasNodeId>) -> bool {
+/// Resolves the fixed endpoint node for `RetargetForward` / `RebaseForward`.
+fn forward_fixed_node(form: &WorkflowFormState, op: WireDragOp) -> Option<CanvasNodeId> {
+    match op {
+        WireDragOp::RetargetForward { link_idx } => form
+            .forward_links
+            .get(link_idx)
+            .and_then(|(src, _)| key_to_node_id(&form.stages, src)),
+        WireDragOp::RebaseForward { link_idx } => form
+            .forward_links
+            .get(link_idx)
+            .and_then(|(_, dst)| key_to_node_id(&form.stages, dst)),
+        _ => None,
+    }
+}
+
+/// Whether `op` is visually styled as an amber Rework Loop wire vs blue Forward/Outer wire.
+fn wire_op_is_amber(
+    op: WireDragOp,
+    hovered_target: Option<CanvasNodeId>,
+    stages: &[WorkflowStageDraft],
+    forward_links: &[(String, String)],
+) -> bool {
     match op {
         WireDragOp::RetargetRework { .. } | WireDragOp::RebaseRework { .. } => true,
         WireDragOp::ConnectFrom {
@@ -269,19 +377,24 @@ fn wire_op_is_amber(op: WireDragOp, hovered_target: Option<CanvasNodeId>) -> boo
         WireDragOp::ConnectFrom {
             from: CanvasNodeId::Stage(i),
             loop_handle: false,
-        } => matches!(hovered_target, Some(CanvasNodeId::Stage(t)) if t <= i),
+        } => matches!(
+            hovered_target,
+            Some(CanvasNodeId::Stage(t)) if is_upstream_or_self(stages, forward_links, t, i)
+        ),
         _ => false,
     }
 }
 
-/// Whether releasing `op` onto empty canvas disconnects the existing wire (standard React Flow
-/// / Blender "drag endpoint off to disconnect" gesture).
+/// Whether releasing `op` onto empty canvas disconnects/deletes the existing wire (standard React
+/// Flow / Blender "drag endpoint off to disconnect" gesture — now works for EVERY edge type!).
 fn wire_op_disconnects_on_blank(op: WireDragOp) -> bool {
     matches!(
         op,
         WireDragOp::RetargetRework { .. }
             | WireDragOp::RebaseRework { .. }
             | WireDragOp::RetargetOuterLoop
+            | WireDragOp::RetargetForward { .. }
+            | WireDragOp::RebaseForward { .. }
     )
 }
 
@@ -388,11 +501,9 @@ fn explicit_rework_target(form: &WorkflowFormState, stage_idx: usize) -> Option<
         return None;
     }
     let explicit_id = st.rework_target_stage_id.as_deref()?;
-    let pos = form
-        .stages
+    form.stages
         .iter()
-        .position(|s| s.id.eq_ignore_ascii_case(explicit_id))?;
-    (pos <= stage_idx).then_some(pos)
+        .position(|s| s.id.eq_ignore_ascii_case(explicit_id))
 }
 
 /// Minimum Euclidean distance from point `(px, py)` to line segment `(ax, ay)-(bx, by)`.
@@ -593,7 +704,7 @@ struct OuterLoopSpec {
     hidden_while_reconnecting: bool,
 }
 
-/// Computes forward pipe cubic-bezier specs directly from live 2D node rects.
+/// Computes forward pipe cubic-bezier specs directly from explicit `form.forward_links`.
 fn build_forward_edges(
     form: &WorkflowFormState,
     rects: &[NodeRect],
@@ -602,15 +713,25 @@ fn build_forward_edges(
 ) -> Vec<ForwardEdgeSpec> {
     let reconnecting_fwd = match &form.interaction {
         Some(CanvasInteraction::ConnectingWire {
-            op: WireDragOp::RetargetForward { edge_idx },
+            op: WireDragOp::RetargetForward { link_idx } | WireDragOp::RebaseForward { link_idx },
             ..
-        }) => Some(*edge_idx),
+        }) => Some(*link_idx),
         _ => None,
     };
-    let mut out = Vec::new();
-    for pair_idx in 0..rects.len().saturating_sub(1) {
-        let src = &rects[pair_idx];
-        let dst = &rects[pair_idx + 1];
+    let mut out = Vec::with_capacity(form.forward_links.len());
+    for (link_idx, (src_key, dst_key)) in form.forward_links.iter().enumerate() {
+        let Some(src_id) = key_to_node_id(&form.stages, src_key) else {
+            continue;
+        };
+        let Some(dst_id) = key_to_node_id(&form.stages, dst_key) else {
+            continue;
+        };
+        let Some(src) = find_rect(rects, src_id) else {
+            continue;
+        };
+        let Some(dst) = find_rect(rects, dst_id) else {
+            continue;
+        };
         let (scx, scy) = src.center();
         let (dcx, dcy) = dst.center();
         let vertical_pair = (dcy - scy) > 48.0 && (dcx - scx).abs() < src.w * 0.72;
@@ -630,11 +751,10 @@ fn build_forward_edges(
         let c1 = world_to_vp(c1_w.0, c1_w.1, pan, zoom);
         let p1 = world_to_vp(p1_w.0, p1_w.1, pan, zoom);
         let mid_vp = cubic_bezier_pt(p0, c0, c1, p1, 0.5);
-        let is_manual_gate = pair_idx > 0
-            && form
-                .stages
-                .get(pair_idx - 1)
-                .is_some_and(|s| s.gate_mode == GateMode::ManualGate);
+        let is_manual_gate = matches!(src_id, CanvasNodeId::Stage(si) if form
+            .stages
+            .get(si)
+            .is_some_and(|s| s.gate_mode == GateMode::ManualGate));
         out.push(ForwardEdgeSpec {
             p0,
             c0,
@@ -645,9 +765,9 @@ fn build_forward_edges(
             mid_vp,
             arrow_dir,
             is_manual_gate,
-            insert_index: pair_idx,
-            selected: form.selection == WorkflowSelection::ForwardEdge(pair_idx),
-            hidden_while_reconnecting: reconnecting_fwd == Some(pair_idx),
+            insert_index: link_idx,
+            selected: form.selection == WorkflowSelection::ForwardEdge(link_idx),
+            hidden_while_reconnecting: reconnecting_fwd == Some(link_idx),
         });
     }
     out
@@ -1143,16 +1263,16 @@ fn render_edges_vector_layer(
 }
 
 /// Topmost live rubber-band connection wire drawn while creating or reconnecting any edge.
+#[allow(clippy::too_many_arguments)]
 fn render_live_wire_overlay(
     op: WireDragOp,
     vertical: bool,
     p0_vp: (f32, f32),
     p1_vp: (f32, f32),
-    hovered_target: Option<CanvasNodeId>,
+    is_amber: bool,
     valid_hover: Option<bool>,
     zoom: f32,
 ) -> AnyElement {
-    let is_amber = wire_op_is_amber(op, hovered_target);
     let wire_color: Hsla = match valid_hover {
         Some(false) => c(ACCENT_RED),
         _ if is_amber => c(ACCENT_AMBER),
@@ -1169,6 +1289,7 @@ fn render_live_wire_overlay(
     let is_forward_style = matches!(
         op,
         WireDragOp::RetargetForward { .. }
+            | WireDragOp::RebaseForward { .. }
             | WireDragOp::ConnectFrom {
                 from: CanvasNodeId::Orchestrator,
                 ..
@@ -1180,7 +1301,10 @@ fn render_live_wire_overlay(
             loop_handle: false,
         }
     ) && !is_amber;
-    let is_rebase = matches!(op, WireDragOp::RebaseRework { .. });
+    let is_rebase = matches!(
+        op,
+        WireDragOp::RebaseRework { .. } | WireDragOp::RebaseForward { .. }
+    );
 
     canvas(
         |_, _, _| {},
@@ -1526,13 +1650,7 @@ impl AioApp {
                                     .icon(IconName::Plus)
                                     .label("添加阶段")
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        let len = this
-                                            .extensions
-                                            .workflow_studio
-                                            .as_ref()
-                                            .map(|f| f.stages.len())
-                                            .unwrap_or(0);
-                                        this.insert_workflow_stage_at(len, window, cx);
+                                        this.insert_workflow_stage_on_link(None, window, cx);
                                     })),
                             )
                             .when_some(file_path, |row, p| {
@@ -1591,7 +1709,7 @@ impl AioApp {
     ) {
         if let Some(f) = self.extensions.workflow_studio.as_mut() {
             f.layout_dir = dir;
-            compute_auto_layout_positions(&f.stages, dir, &mut f.node_positions);
+            compute_auto_layout_positions(&f.stages, &f.forward_links, dir, &mut f.node_positions);
         }
         self.fit_workflow_canvas_view(cx);
     }
@@ -1654,8 +1772,15 @@ impl AioApp {
                 self.show_toast("已断开多轮闭环 Loop 连线", cx);
                 cx.notify();
             }
-            WorkflowSelection::ForwardEdge(_) => {
-                self.show_toast("主链路按阶段顺序自动连接；可拖动其终点圆环改连其他节点，或删除对应阶段节点", cx);
+            WorkflowSelection::ForwardEdge(link_idx) => {
+                if let Some(f) = self.extensions.workflow_studio.as_mut()
+                    && link_idx < f.forward_links.len()
+                {
+                    f.forward_links.remove(link_idx);
+                    f.selection = WorkflowSelection::Orchestrator;
+                    self.show_toast("已删除连线", cx);
+                    cx.notify();
+                }
             }
             WorkflowSelection::Orchestrator => {
                 self.show_toast("编排者为流程起点，不能删除", cx);
@@ -1752,11 +1877,21 @@ impl AioApp {
         hovered_target: Option<CanvasNodeId>,
         cx: &mut Context<Self>,
     ) {
-        // React Flow / Blender gesture: dragging an existing Loop edge endpoint off into empty
-        // canvas cleanly disconnects it.
+        // React Flow / Blender gesture: dragging ANY existing edge endpoint off into empty canvas
+        // cleanly deletes/disconnects that edge!
         let Some(target) = hovered_target else {
             if wire_op_disconnects_on_blank(op) {
                 match op {
+                    WireDragOp::RetargetForward { link_idx }
+                    | WireDragOp::RebaseForward { link_idx } => {
+                        if let Some(f) = self.extensions.workflow_studio.as_mut()
+                            && link_idx < f.forward_links.len()
+                        {
+                            f.forward_links.remove(link_idx);
+                            f.selection = WorkflowSelection::Orchestrator;
+                        }
+                        self.show_toast("已断开连线", cx);
+                    }
                     WireDragOp::RetargetRework { from_idx }
                     | WireDragOp::RebaseRework {
                         old_from_idx: from_idx,
@@ -1783,53 +1918,127 @@ impl AioApp {
             return;
         };
 
-        if !is_valid_wire_target(op, target) {
+        let fixed_node = self
+            .extensions
+            .workflow_studio
+            .as_ref()
+            .and_then(|f| forward_fixed_node(f, op));
+        if !is_valid_wire_target(op, target, fixed_node) {
             return;
         }
 
         match (op, target) {
-            // 1. Orchestrator output (or forward pipe 0) -> Stage(k): make Stage(k) the first stage
+            // 1. Retarget existing forward link arrowhead: (src -> new_dst)
+            (WireDragOp::RetargetForward { link_idx }, new_dst) => {
+                if let Some(f) = self.extensions.workflow_studio.as_mut()
+                    && link_idx < f.forward_links.len()
+                    && let Some(dst_key) = node_key(f, new_dst)
+                {
+                    let (src_key, _) = f.forward_links.remove(link_idx);
+                    set_forward_link(&mut f.forward_links, src_key, dst_key);
+                    let sel = f.forward_links.len().saturating_sub(1);
+                    f.selection = WorkflowSelection::ForwardEdge(sel);
+                }
+                self.show_toast("已切换连线目标节点", cx);
+            }
+            // 2. Rebase existing forward link tail: (new_src -> dst)
+            (WireDragOp::RebaseForward { link_idx }, new_src) => {
+                if let Some(f) = self.extensions.workflow_studio.as_mut()
+                    && link_idx < f.forward_links.len()
+                    && let Some(src_key) = node_key(f, new_src)
+                {
+                    let (_, dst_key) = f.forward_links.remove(link_idx);
+                    set_forward_link(&mut f.forward_links, src_key, dst_key);
+                    let sel = f.forward_links.len().saturating_sub(1);
+                    f.selection = WorkflowSelection::ForwardEdge(sel);
+                }
+                self.show_toast("已切换连线起点节点", cx);
+            }
+            // 3. Orchestrator output -> Stage(k)
             (
                 WireDragOp::ConnectFrom {
                     from: CanvasNodeId::Orchestrator,
                     ..
-                }
-                | WireDragOp::RetargetForward { edge_idx: 0 },
+                },
                 CanvasNodeId::Stage(k),
             ) => {
-                if k > 0 {
-                    self.reorder_workflow_stage_preserve_canvas(k, 0, cx);
-                    self.show_toast("已切换首阶段连接", cx);
+                if let Some(f) = self.extensions.workflow_studio.as_mut()
+                    && let Some(dst_key) = f.stages.get(k).map(|s| s.id.clone())
+                {
+                    set_forward_link(
+                        &mut f.forward_links,
+                        CANVAS_KEY_ORCHESTRATOR.to_owned(),
+                        dst_key,
+                    );
+                    let sel = f.forward_links.len().saturating_sub(1);
+                    f.selection = WorkflowSelection::ForwardEdge(sel);
                 }
-                if let Some(f) = self.extensions.workflow_studio.as_mut() {
-                    f.selection = WorkflowSelection::ForwardEdge(0);
-                }
+                self.show_toast("已连接编排者起点", cx);
             }
-            // 2. Stage(i) main output -> Stage(j) where j > i: rewire forward order so Stage(i) -> Stage(j)
+            // 4. Stage(i) main output -> End
+            (
+                WireDragOp::ConnectFrom {
+                    from: CanvasNodeId::Stage(i),
+                    loop_handle: false,
+                },
+                CanvasNodeId::End,
+            ) => {
+                if let Some(f) = self.extensions.workflow_studio.as_mut()
+                    && let Some(src_key) = f.stages.get(i).map(|s| s.id.clone())
+                {
+                    set_forward_link(&mut f.forward_links, src_key, CANVAS_KEY_END.to_owned());
+                    let sel = f.forward_links.len().saturating_sub(1);
+                    f.selection = WorkflowSelection::ForwardEdge(sel);
+                }
+                self.show_toast("已连向终点「本轮验收」", cx);
+            }
+            // 5. Stage(i) main output -> Stage(j):
+            //    If j is already upstream of i (or self), create Rework Loop; otherwise create real forward link!
             (
                 WireDragOp::ConnectFrom {
                     from: CanvasNodeId::Stage(i),
                     loop_handle: false,
                 },
                 CanvasNodeId::Stage(j),
-            ) if j > i => {
-                if j > i + 1 {
-                    self.reorder_workflow_stage_preserve_canvas(j, i + 1, cx);
-                    self.show_toast("已重新连接后续阶段顺序", cx);
-                }
-                if let Some(f) = self.extensions.workflow_studio.as_mut() {
-                    f.selection = WorkflowSelection::ForwardEdge(i + 1);
+            ) => {
+                let is_back = self
+                    .extensions
+                    .workflow_studio
+                    .as_ref()
+                    .is_some_and(|f| is_upstream_or_self(&f.stages, &f.forward_links, j, i));
+                if is_back {
+                    if let Some(f) = self.extensions.workflow_studio.as_mut()
+                        && let Some(target_id) = f.stages.get(j).map(|s| s.id.clone())
+                        && let Some(st) = f.stages.get_mut(i)
+                    {
+                        st.rework_target_stage_id = Some(target_id);
+                        if st.max_reworks == 0 {
+                            st.max_reworks = 2;
+                        }
+                        f.selection = WorkflowSelection::ReworkEdge(i);
+                    }
+                    self.show_toast("已建立打回回路", cx);
+                } else {
+                    if let Some(f) = self.extensions.workflow_studio.as_mut()
+                        && let Some(src_key) = f.stages.get(i).map(|s| s.id.clone())
+                        && let Some(dst_key) = f.stages.get(j).map(|s| s.id.clone())
+                    {
+                        set_forward_link(&mut f.forward_links, src_key, dst_key);
+                        let sel = f.forward_links.len().saturating_sub(1);
+                        f.selection = WorkflowSelection::ForwardEdge(sel);
+                    }
+                    self.show_toast("已建立节点连线", cx);
                 }
             }
-            // 3. Stage(i) output/rework port or RetargetRework -> Stage(j) where j <= i: create/switch Rework Loop
+            // 6. Dedicated Rework Loop handle or RetargetRework -> Stage(j)
             (
                 WireDragOp::ConnectFrom {
                     from: CanvasNodeId::Stage(i),
-                    ..
+                    loop_handle: true,
                 }
                 | WireDragOp::RetargetRework { from_idx: i },
                 CanvasNodeId::Stage(j),
-            ) if j <= i => {
+            ) => {
                 if let Some(f) = self.extensions.workflow_studio.as_mut()
                     && let Some(target_id) = f.stages.get(j).map(|s| s.id.clone())
                     && let Some(st) = f.stages.get_mut(i)
@@ -1842,14 +2051,14 @@ impl AioApp {
                 }
                 self.show_toast("已连接/切换打回回路目标", cx);
             }
-            // 4. RebaseRework: move source tail of an existing rework wire to Stage(new_from)
+            // 7. RebaseRework: move source tail of an existing rework wire to Stage(new_from)
             (
                 WireDragOp::RebaseRework {
                     old_from_idx,
                     fixed_target_idx,
                 },
                 CanvasNodeId::Stage(new_from),
-            ) if new_from >= fixed_target_idx => {
+            ) => {
                 if let Some(f) = self.extensions.workflow_studio.as_mut()
                     && let Some(target_id) = f.stages.get(fixed_target_idx).map(|s| s.id.clone())
                 {
@@ -1868,59 +2077,7 @@ impl AioApp {
                 }
                 self.show_toast("已切换打回回路起点", cx);
             }
-            // 5. Stage(i) output or RetargetForward -> End: make Stage(i) the final stage before End
-            (
-                WireDragOp::ConnectFrom {
-                    from: CanvasNodeId::Stage(i),
-                    loop_handle: false,
-                },
-                CanvasNodeId::End,
-            ) => {
-                let last = self
-                    .extensions
-                    .workflow_studio
-                    .as_ref()
-                    .map(|f| f.stages.len().saturating_sub(1))
-                    .unwrap_or(0);
-                if i < last {
-                    self.reorder_workflow_stage_preserve_canvas(i, last, cx);
-                    self.show_toast("已将该阶段直接连向「本轮验收」", cx);
-                }
-                if let Some(f) = self.extensions.workflow_studio.as_mut() {
-                    f.selection = WorkflowSelection::ForwardEdge(f.stages.len());
-                }
-            }
-            (WireDragOp::RetargetForward { edge_idx }, CanvasNodeId::End) if edge_idx >= 1 => {
-                let src_idx = edge_idx - 1;
-                let last = self
-                    .extensions
-                    .workflow_studio
-                    .as_ref()
-                    .map(|f| f.stages.len().saturating_sub(1))
-                    .unwrap_or(0);
-                if src_idx < last {
-                    self.reorder_workflow_stage_preserve_canvas(src_idx, last, cx);
-                    self.show_toast("已将该阶段直接连向「本轮验收」", cx);
-                }
-                if let Some(f) = self.extensions.workflow_studio.as_mut() {
-                    f.selection = WorkflowSelection::ForwardEdge(f.stages.len());
-                }
-            }
-            // 6. RetargetForward (edge_idx >= 1) -> Stage(j): place Stage(j) directly after Stage(src_idx)
-            (WireDragOp::RetargetForward { edge_idx }, CanvasNodeId::Stage(j))
-                if edge_idx >= 1 =>
-            {
-                let src_idx = edge_idx - 1;
-                if j != src_idx {
-                    let target_slot = if j > src_idx { src_idx + 1 } else { src_idx };
-                    self.reorder_workflow_stage_preserve_canvas(j, target_slot, cx);
-                    self.show_toast("已切换主链路目标节点", cx);
-                    if let Some(f) = self.extensions.workflow_studio.as_mut() {
-                        f.selection = WorkflowSelection::ForwardEdge(target_slot);
-                    }
-                }
-            }
-            // 7. Outer Loop connect/retarget -> Orchestrator or Stage(k)
+            // 8. Outer Loop connect/retarget -> Orchestrator or Stage(k)
             (
                 WireDragOp::ConnectFrom {
                     from: CanvasNodeId::End,
@@ -2021,15 +2178,17 @@ impl AioApp {
             .unwrap_or_else(|| form.orchestrator_role_id.clone());
 
         // Helper closure to compute target-highlight state when a wire is being dragged
+        let active_fixed_node = active_wire.and_then(|(op, _, _, _)| forward_fixed_node(form, op));
         let wire_target_state = |node_id: CanvasNodeId| -> (bool, bool, bool) {
             // returns (is_eligible_target, is_hovered_valid, is_hovered_invalid)
-            let Some((src, _, _, hov)) = active_wire else {
+            let Some((op, _, _, hov)) = active_wire else {
                 return (false, false, false);
             };
-            let eligible = is_valid_wire_target(src, node_id);
+            let eligible = is_valid_wire_target(op, node_id, active_fixed_node);
             let is_hov = hov == Some(node_id);
             (eligible, is_hov && eligible, is_hov && !eligible)
         };
+        let (linked_order, _) = traverse_linked_stage_indices(&form.stages, &form.forward_links);
 
         let mut node_elements: Vec<AnyElement> = Vec::with_capacity(rects.len());
 
@@ -2269,7 +2428,7 @@ impl AioApp {
             let (eligible, hov_valid, hov_invalid) =
                 wire_target_state(CanvasNodeId::Stage(idx));
             let active_wire_amber = active_wire.is_some_and(|(op, _, _, hov)| {
-                wire_op_is_amber(op, hov)
+                wire_op_is_amber(op, hov, &form.stages, &form.forward_links)
             });
             let active_wire_color = if active_wire_amber {
                 ACCENT_AMBER
@@ -2324,6 +2483,7 @@ impl AioApp {
                 ))
             );
             let is_rework_drag = active_wire_amber;
+            let chain_rank = linked_order.iter().position(|&si| si == idx);
 
             node_elements.push(
                 div()
@@ -2454,8 +2614,15 @@ impl AioApp {
                                                 div()
                                                     .font_family("JetBrains Mono")
                                                     .text_size(micro_sz)
-                                                    .text_color(c(TEXT_MUTED))
-                                                    .child(format!("{:02}", idx + 1)),
+                                                    .text_color(c(if chain_rank.is_some() {
+                                                        TEXT_MUTED
+                                                    } else {
+                                                        ACCENT_AMBER
+                                                    }))
+                                                    .child(match chain_rank {
+                                                        Some(r) => format!("{:02}", r + 1),
+                                                        None => "未连线".to_owned(),
+                                                    }),
                                             )
                                             .when(selected && form.stages.len() > 1, |row| {
                                                 row.child(
@@ -2980,7 +3147,7 @@ impl AioApp {
                     .justify_center()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.insert_workflow_stage_at(ins_idx, window, cx);
+                        this.insert_workflow_stage_on_link(Some(ins_idx), window, cx);
                     }))
                     .child(
                         icon(IconName::Plus, (10.5 * z).clamp(8.0, 13.5))
@@ -3222,17 +3389,28 @@ impl AioApp {
                         ));
                     }
                 }
-                WorkflowSelection::ForwardEdge(edge_idx) => {
-                    if let Some(edge) = forward_edges.iter().find(|e| e.insert_index == edge_idx) {
+                WorkflowSelection::ForwardEdge(link_idx) => {
+                    if let Some(edge) = forward_edges.iter().find(|e| e.insert_index == link_idx) {
                         edge_reconnect_handles.push(render_edge_endpoint_handle(
-                            SharedString::from(format!("wf-fwd-retarget-{edge_idx}")),
+                            SharedString::from(format!("wf-fwd-retarget-{link_idx}")),
                             edge.p1,
                             z,
                             ACCENT_BLUE,
-                            "按住拖到其他节点，直接切换主链路连接目标",
-                            WireDragOp::RetargetForward { edge_idx },
+                            "按住拖到其他节点切换终点（拖到空白处松开删除连线）",
+                            WireDragOp::RetargetForward { link_idx },
                             edge.src_world_pt,
                             edge.dst_world_pt,
+                            cx,
+                        ));
+                        edge_reconnect_handles.push(render_edge_endpoint_handle(
+                            SharedString::from(format!("wf-fwd-rebase-{link_idx}")),
+                            edge.p0,
+                            z,
+                            ACCENT_BLUE,
+                            "按住拖到其他节点切换起点（拖到空白处松开删除连线）",
+                            WireDragOp::RebaseForward { link_idx },
+                            edge.dst_world_pt,
+                            edge.src_world_pt,
                             cx,
                         ));
                     }
@@ -3245,8 +3423,9 @@ impl AioApp {
         let live_wire_layer: Option<AnyElement> =
             active_wire.map(|(op, anchor_w, cur_w, hov_target)| {
                 let p0_vp = world_to_vp(anchor_w.0, anchor_w.1, pan, z);
-                let valid_hover = hov_target.map(|t| is_valid_wire_target(op, t));
-                let is_amber = wire_op_is_amber(op, hov_target);
+                let valid_hover =
+                    hov_target.map(|t| is_valid_wire_target(op, t, active_fixed_node));
+                let is_amber = wire_op_is_amber(op, hov_target, &form.stages, &form.forward_links);
                 let is_outer = matches!(
                     op,
                     WireDragOp::RetargetOuterLoop
@@ -3255,6 +3434,7 @@ impl AioApp {
                             ..
                         }
                 );
+                let is_rebase_fwd = matches!(op, WireDragOp::RebaseForward { .. });
                 // Magnetically snap wire tip to the target node's receiving port when valid!
                 let end_w = match (hov_target, valid_hover) {
                     (Some(t), Some(true)) => find_rect(&rects, t)
@@ -3270,6 +3450,12 @@ impl AioApp {
                                     r.left_port()
                                 } else {
                                     r.bottom_port()
+                                }
+                            } else if is_rebase_fwd {
+                                if vertical {
+                                    r.bottom_port()
+                                } else {
+                                    r.right_port()
                                 }
                             } else if vertical {
                                 r.top_port()
@@ -3301,28 +3487,41 @@ impl AioApp {
                     (
                         WireDragOp::ConnectFrom {
                             from: CanvasNodeId::Stage(i),
-                            ..
+                            loop_handle: false,
                         },
                         Some(CanvasNodeId::Stage(t)),
                         Some(true),
                     ) => {
-                        if t <= i {
+                        if is_upstream_or_self(&form.stages, &form.forward_links, t, i) {
                             format!("松开建立打回回路 → 「{}」", stage_name(t))
                         } else {
-                            format!("松开将「{}」直接接在当前阶段之后", stage_name(t))
+                            format!("松开连向「{}」", stage_name(t))
                         }
                     }
                     (
                         WireDragOp::ConnectFrom {
-                            from: CanvasNodeId::Orchestrator,
-                            ..
-                        }
-                        | WireDragOp::RetargetForward { edge_idx: 0 },
+                            from: CanvasNodeId::Stage(_),
+                            loop_handle: true,
+                        },
                         Some(CanvasNodeId::Stage(t)),
                         Some(true),
-                    ) => format!("松开将「{}」设为第 1 阶段", stage_name(t)),
+                    ) => format!("松开建立打回回路 → 「{}」", stage_name(t)),
+                    (
+                        WireDragOp::ConnectFrom {
+                            from: CanvasNodeId::Orchestrator,
+                            ..
+                        },
+                        Some(CanvasNodeId::Stage(t)),
+                        Some(true),
+                    ) => format!("松开从编排者连向「{}」", stage_name(t)),
                     (WireDragOp::RetargetForward { .. }, Some(CanvasNodeId::Stage(t)), Some(true)) => {
-                        format!("松开切换主链路目标 → 「{}」", stage_name(t))
+                        format!("松开切换连线终点 → 「{}」", stage_name(t))
+                    }
+                    (WireDragOp::RebaseForward { .. }, Some(CanvasNodeId::Orchestrator), Some(true)) => {
+                        "松开切换连线起点 → 编排者".to_owned()
+                    }
+                    (WireDragOp::RebaseForward { .. }, Some(CanvasNodeId::Stage(t)), Some(true)) => {
+                        format!("松开切换连线起点 → 「{}」", stage_name(t))
                     }
                     (
                         WireDragOp::ConnectFrom {
@@ -3332,7 +3531,7 @@ impl AioApp {
                         | WireDragOp::RetargetForward { .. },
                         Some(CanvasNodeId::End),
                         Some(true),
-                    ) => "松开直接连向「本轮验收」（设为最后阶段）".to_owned(),
+                    ) => "松开连向「本轮验收」".to_owned(),
                     (
                         WireDragOp::ConnectFrom {
                             from: CanvasNodeId::End,
@@ -3351,24 +3550,9 @@ impl AioApp {
                         Some(CanvasNodeId::Stage(t)),
                         Some(true),
                     ) => format!("松开设为下一轮 Loop 入口：「{}」", stage_name(t)),
-                    (_, Some(_), Some(false)) => match op {
-                        WireDragOp::RebaseRework { .. } => {
-                            "打回起点必须位于目标阶段之后或同一阶段".to_owned()
-                        }
-                        WireDragOp::RetargetRework { .. }
-                        | WireDragOp::ConnectFrom {
-                            loop_handle: true,
-                            from: CanvasNodeId::Stage(_),
-                        } => "打回回路仅支持连向前置或当前阶段".to_owned(),
-                        WireDragOp::RetargetOuterLoop
-                        | WireDragOp::ConnectFrom {
-                            from: CanvasNodeId::End,
-                            ..
-                        } => "请选择「编排者」或任意阶段节点".to_owned(),
-                        _ => "不可连向此节点".to_owned(),
-                    },
+                    (_, Some(_), Some(false)) => "不可连向此节点".to_owned(),
                     (_, None, _) if wire_op_disconnects_on_blank(op) => {
-                        "拖到其他节点切换连接 · 在空白处松开断开此连线".to_owned()
+                        "拖到其他节点切换连接 · 在空白处松开删除此连线".to_owned()
                     }
                     _ => "拖到目标节点松开以连接（空白处松开或 Esc 取消）".to_owned(),
                 };
@@ -3393,7 +3577,7 @@ impl AioApp {
                         vertical,
                         p0_vp,
                         p1_vp,
-                        hov_target,
+                        is_amber,
                         valid_hover,
                         z,
                     ))
@@ -3427,7 +3611,7 @@ impl AioApp {
         } else {
             match form.selection {
                 WorkflowSelection::ForwardEdge(_) => {
-                    "已选中主链路 · 拖动终点圆环可改连其他节点 · 点击 + 插入阶段 · 滚轮缩放"
+                    "已选中连线 · 按 Delete / Backspace 删除 · 拖起/终点圆环改连其他节点 · 拖到空白删除"
                 }
                 WorkflowSelection::ReworkEdge(_) | WorkflowSelection::OuterLoopEdge => {
                     "已选中连线 · 拖动起/终点圆环可改连其他节点 · 按 Delete 断开 · 拖到空白松开断开"
@@ -4510,34 +4694,37 @@ impl AioApp {
                     })
                     .into_any_element()
             }
-            WorkflowSelection::ForwardEdge(edge_idx) => {
-                let stage_label = |idx: usize| -> String {
-                    form.stages
-                        .get(idx)
-                        .map(|s| {
-                            let t = s.title_input.read(cx).value().trim().to_owned();
-                            if t.is_empty() {
-                                format!("阶段 {}", idx + 1)
-                            } else {
-                                t
-                            }
-                        })
-                        .unwrap_or_else(|| format!("阶段 {}", idx + 1))
+            WorkflowSelection::ForwardEdge(link_idx) => {
+                let Some((src_key, dst_key)) = form.forward_links.get(link_idx) else {
+                    return div().into_any_element();
                 };
-                let src_label = if edge_idx == 0 {
-                    "编排者".to_owned()
-                } else {
-                    stage_label(edge_idx - 1)
-                };
-                let dst_label = if edge_idx >= form.stages.len() {
-                    if form.loop_enabled {
-                        "本轮验收".to_owned()
+                let label_for = |key: &str| -> String {
+                    if key == CANVAS_KEY_ORCHESTRATOR {
+                        "编排者".to_owned()
+                    } else if key == CANVAS_KEY_END {
+                        if form.loop_enabled {
+                            "本轮验收".to_owned()
+                        } else {
+                            "交付完成".to_owned()
+                        }
                     } else {
-                        "交付完成".to_owned()
+                        form.stages
+                            .iter()
+                            .enumerate()
+                            .find(|(_, s)| s.id == key)
+                            .map(|(i, s)| {
+                                let t = s.title_input.read(cx).value().trim().to_owned();
+                                if t.is_empty() {
+                                    format!("阶段 {}", i + 1)
+                                } else {
+                                    t
+                                }
+                            })
+                            .unwrap_or_else(|| key.to_owned())
                     }
-                } else {
-                    stage_label(edge_idx)
                 };
+                let src_label = label_for(src_key);
+                let dst_label = label_for(dst_key);
 
                 div()
                     .flex()
@@ -4584,7 +4771,7 @@ impl AioApp {
                                 div()
                                     .text_size(text_micro())
                                     .text_color(c(TEXT_MUTED))
-                                    .child("直接拖动画布中此连线的终点圆环，可改连到其他节点"),
+                                    .child("拖起/终点圆环可改连其他节点，拖到空白处或按 Delete 删除"),
                             ),
                     )
                     .child(
@@ -4593,8 +4780,23 @@ impl AioApp {
                             .icon(IconName::Plus)
                             .label("在此连线中间插入新阶段")
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.insert_workflow_stage_at(edge_idx, window, cx);
+                                this.insert_workflow_stage_on_link(Some(link_idx), window, cx);
                             })),
+                    )
+                    .child(
+                        div()
+                            .pt_3()
+                            .border_t_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .child(
+                                compact_danger_button("wf-fwd-delete-edge")
+                                    .w_full()
+                                    .icon(IconName::Trash)
+                                    .label("删除此连线 (Delete)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.delete_selected_canvas_item(cx);
+                                    })),
+                            ),
                     )
                     .into_any_element()
             }
@@ -4806,50 +5008,69 @@ mod tests {
             from: CanvasNodeId::Stage(2),
             loop_handle: true,
         };
-        assert!(!is_valid_wire_target(rw_loop, CanvasNodeId::Orchestrator));
-        assert!(is_valid_wire_target(rw_loop, CanvasNodeId::Stage(0)));
-        assert!(is_valid_wire_target(rw_loop, CanvasNodeId::Stage(2)));
-        assert!(!is_valid_wire_target(rw_loop, CanvasNodeId::Stage(3)));
-        assert!(!is_valid_wire_target(rw_loop, CanvasNodeId::End));
+        assert!(!is_valid_wire_target(rw_loop, CanvasNodeId::Orchestrator, None));
+        assert!(is_valid_wire_target(rw_loop, CanvasNodeId::Stage(0), None));
+        assert!(is_valid_wire_target(rw_loop, CanvasNodeId::Stage(2), None));
+        assert!(!is_valid_wire_target(rw_loop, CanvasNodeId::End, None));
 
-        // Main output port supports BOTH backward rework AND forward reordering / End wiring
+        // Main output port supports connecting to any Stage or End
         let main_out = WireDragOp::ConnectFrom {
             from: CanvasNodeId::Stage(1),
             loop_handle: false,
         };
-        assert!(is_valid_wire_target(main_out, CanvasNodeId::Stage(0)));
-        assert!(is_valid_wire_target(main_out, CanvasNodeId::Stage(3)));
-        assert!(is_valid_wire_target(main_out, CanvasNodeId::End));
+        assert!(is_valid_wire_target(main_out, CanvasNodeId::Stage(0), None));
+        assert!(is_valid_wire_target(main_out, CanvasNodeId::Stage(3), None));
+        assert!(is_valid_wire_target(main_out, CanvasNodeId::End, None));
 
-        // Rebasing an existing rework loop source tail only allows stages >= fixed target
-        let rebase = WireDragOp::RebaseRework {
-            old_from_idx: 3,
-            fixed_target_idx: 1,
-        };
-        assert!(!is_valid_wire_target(rebase, CanvasNodeId::Stage(0)));
-        assert!(is_valid_wire_target(rebase, CanvasNodeId::Stage(1)));
-        assert!(is_valid_wire_target(rebase, CanvasNodeId::Stage(2)));
+        // Forward retarget & rebase reject self-connection and allow disconnecting on blank drop
+        let fwd_retarget = WireDragOp::RetargetForward { link_idx: 1 };
+        assert!(!is_valid_wire_target(
+            fwd_retarget,
+            CanvasNodeId::Stage(0),
+            Some(CanvasNodeId::Stage(0))
+        ));
+        assert!(is_valid_wire_target(
+            fwd_retarget,
+            CanvasNodeId::Stage(2),
+            Some(CanvasNodeId::Stage(0))
+        ));
+        assert!(wire_op_disconnects_on_blank(fwd_retarget));
+        assert!(wire_op_disconnects_on_blank(WireDragOp::RebaseForward {
+            link_idx: 0
+        }));
 
         // Outer loop retargeting accepts Orchestrator or any Stage, and disconnects on blank drop
         assert!(is_valid_wire_target(
             WireDragOp::RetargetOuterLoop,
-            CanvasNodeId::Orchestrator
+            CanvasNodeId::Orchestrator,
+            None
         ));
         assert!(is_valid_wire_target(
             WireDragOp::RetargetOuterLoop,
-            CanvasNodeId::Stage(1)
+            CanvasNodeId::Stage(1),
+            None
         ));
         assert!(!is_valid_wire_target(
             WireDragOp::RetargetOuterLoop,
-            CanvasNodeId::End
+            CanvasNodeId::End,
+            None
         ));
         assert!(wire_op_disconnects_on_blank(WireDragOp::RetargetOuterLoop));
         assert!(wire_op_disconnects_on_blank(WireDragOp::RetargetRework {
             from_idx: 2
         }));
-        assert!(!wire_op_disconnects_on_blank(WireDragOp::RetargetForward {
-            edge_idx: 1
-        }));
+
+        // Explicit forward link mutation & replacement keeps clean single-out / single-in chain
+        let mut links = vec![
+            (CANVAS_KEY_ORCHESTRATOR.to_owned(), "a".to_owned()),
+            ("a".to_owned(), "b".to_owned()),
+            ("b".to_owned(), CANVAS_KEY_END.to_owned()),
+        ];
+        links.remove(0); // Delete Orchestrator -> a
+        assert_eq!(links.len(), 2);
+        set_forward_link(&mut links, CANVAS_KEY_ORCHESTRATOR.to_owned(), "b".to_owned());
+        assert!(links.contains(&(CANVAS_KEY_ORCHESTRATOR.to_owned(), "b".to_owned())));
+        assert!(!links.contains(&("a".to_owned(), "b".to_owned())));
 
         // Forward cubic bezier hit test catches midpoint and rejects far points
         assert!(hit_test_cubic_bezier(

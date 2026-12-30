@@ -106,8 +106,10 @@ pub(super) enum WireDragOp {
     },
     /// Dragging the arrowhead (target) of the outer multi-round Loop arch (or empty space to disable Loop).
     RetargetOuterLoop,
-    /// Dragging the arrowhead (target) of forward pipe `edge_idx` to rewire execution order directly.
-    RetargetForward { edge_idx: usize },
+    /// Dragging the arrowhead (target) of forward link `link_idx` (`src -> new_dst`, or empty space to DELETE the link).
+    RetargetForward { link_idx: usize },
+    /// Dragging the tail (source) of forward link `link_idx` (`new_src -> dst`, or empty space to DELETE the link).
+    RebaseForward { link_idx: usize },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -147,6 +149,9 @@ pub(super) struct WorkflowFormState {
     pub layout_dir: WorkflowLayoutDir,
     /// Free 2D world-space top-left positions keyed by `__orchestrator__`, stage ID, and `__end__`.
     pub node_positions: BTreeMap<String, (f32, f32)>,
+    /// Explicit directed forward links `(src_key, dst_key)` on the visual canvas.
+    /// Every forward link is a real, selectable, reconnectable, and deletable edge.
+    pub forward_links: Vec<(String, String)>,
     pub zoom: f32,
     pub pan_offset: (f32, f32),
     pub interaction: Option<CanvasInteraction>,
@@ -215,6 +220,65 @@ fn new_stage_draft(
         title_input,
         artifact_input,
     }
+}
+
+/// Builds the default sequential forward links `Orchestrator -> stages[0] -> ... -> End`.
+pub(super) fn build_default_forward_links(stages: &[WorkflowStageDraft]) -> Vec<(String, String)> {
+    if stages.is_empty() {
+        return Vec::new();
+    }
+    let mut links = Vec::with_capacity(stages.len() + 1);
+    links.push((CANVAS_KEY_ORCHESTRATOR.to_owned(), stages[0].id.clone()));
+    for pair in stages.windows(2) {
+        links.push((pair[0].id.clone(), pair[1].id.clone()));
+    }
+    if let Some(last) = stages.last() {
+        links.push((last.id.clone(), CANVAS_KEY_END.to_owned()));
+    }
+    links
+}
+
+/// Traverses explicit `forward_links` starting from `CANVAS_KEY_ORCHESTRATOR`, returning
+/// `(ordered_stage_indices, reached_end)` while safely guarding against cycles.
+pub(super) fn traverse_linked_stage_indices(
+    stages: &[WorkflowStageDraft],
+    forward_links: &[(String, String)],
+) -> (Vec<usize>, bool) {
+    let mut ordered = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    let mut cur = CANVAS_KEY_ORCHESTRATOR;
+    visited.insert(cur);
+    let mut reached_end = false;
+
+    while let Some((_, next)) = forward_links.iter().find(|(s, _)| s == cur) {
+        if next == CANVAS_KEY_END {
+            reached_end = true;
+            break;
+        }
+        if !visited.insert(next.as_str()) {
+            break;
+        }
+        let Some(idx) = stages.iter().position(|s| s.id == *next) else {
+            break;
+        };
+        ordered.push(idx);
+        cur = stages[idx].id.as_str();
+    }
+    (ordered, reached_end)
+}
+
+/// Adds/replaces a directed forward link `(src -> dst)`, keeping at most one outgoing forward
+/// wire per source and one incoming forward wire per target.
+pub(super) fn set_forward_link(
+    forward_links: &mut Vec<(String, String)>,
+    src: String,
+    dst: String,
+) {
+    if src == dst {
+        return;
+    }
+    forward_links.retain(|(a, b)| a != &src && b != &dst);
+    forward_links.push((src, dst));
 }
 
 /// Drops any explicit rework target that would point forward after stages are reordered.
@@ -349,8 +413,10 @@ impl AioApp {
             ),
         ];
         let mut node_positions = BTreeMap::new();
+        let forward_links = build_default_forward_links(&default_stages);
         super::workflow_canvas::compute_auto_layout_positions(
             &default_stages,
+            &forward_links,
             WorkflowLayoutDir::Horizontal,
             &mut node_positions,
         );
@@ -367,6 +433,7 @@ impl AioApp {
             selection: WorkflowSelection::Orchestrator,
             layout_dir: WorkflowLayoutDir::Horizontal,
             node_positions,
+            forward_links,
             zoom: 1.0,
             pan_offset: (40.0, 40.0),
             interaction: None,
@@ -409,8 +476,10 @@ impl AioApp {
             .map(|st| new_stage_draft(st, window, cx))
             .collect();
         let mut node_positions = BTreeMap::new();
+        let forward_links = build_default_forward_links(&stages);
         super::workflow_canvas::compute_auto_layout_positions(
             &stages,
+            &forward_links,
             WorkflowLayoutDir::Horizontal,
             &mut node_positions,
         );
@@ -437,6 +506,7 @@ impl AioApp {
             selection: WorkflowSelection::Orchestrator,
             layout_dir: WorkflowLayoutDir::Horizontal,
             node_positions,
+            forward_links,
             zoom: initial_zoom,
             pan_offset: (28.0, 52.0),
             interaction: None,
@@ -447,9 +517,11 @@ impl AioApp {
         cx.notify();
     }
 
-    pub(super) fn insert_workflow_stage_at(
+    /// Inserts a new stage either by splitting an existing forward link (`split_link_idx`) or
+    /// appending cleanly to the workflow canvas.
+    pub(super) fn insert_workflow_stage_on_link(
         &mut self,
-        index: usize,
+        split_link_idx: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -481,37 +553,62 @@ impl AioApp {
             }
             let mut draft = draft;
             draft.id = unique_id.clone();
-            let pos = index.min(f.stages.len());
-            // Shift downstream nodes cleanly along the active layout axis so the inserted card
-            // slots right in without overlapping existing custom positions.
+
             let (shift_x, shift_y) = match f.layout_dir {
                 WorkflowLayoutDir::Horizontal => (304.0_f32, 0.0_f32),
                 WorkflowLayoutDir::Vertical => (0.0_f32, 166.0_f32),
             };
-            let prev_key = if pos == 0 {
-                CANVAS_KEY_ORCHESTRATOR.to_owned()
-            } else {
-                f.stages[pos - 1].id.clone()
-            };
-            let prev_pos = f
-                .node_positions
-                .get(&prev_key)
-                .copied()
-                .unwrap_or((48.0, 120.0));
-            for st in f.stages.iter().skip(pos) {
-                if let Some(p) = f.node_positions.get_mut(&st.id) {
-                    p.0 += shift_x;
-                    p.1 += shift_y;
+
+            // Choose the link to split: explicit link (from clicking `+`), or the last link into End.
+            let link_to_split = split_link_idx
+                .filter(|&i| i < f.forward_links.len())
+                .or_else(|| {
+                    f.forward_links
+                        .iter()
+                        .position(|(_, dst)| dst == CANVAS_KEY_END)
+                });
+
+            if let Some(li) = link_to_split {
+                let (src_key, dst_key) = f.forward_links.remove(li);
+                let src_pos = f
+                    .node_positions
+                    .get(&src_key)
+                    .copied()
+                    .unwrap_or((24.0, 112.0));
+                // Shift downstream nodes cleanly along the active axis so nothing overlaps
+                let mut cursor = dst_key.as_str();
+                let mut visited = std::collections::HashSet::new();
+                while visited.insert(cursor.to_owned()) {
+                    if let Some(p) = f.node_positions.get_mut(cursor) {
+                        p.0 += shift_x;
+                        p.1 += shift_y;
+                    }
+                    if let Some((_, next)) = f.forward_links.iter().find(|(s, _)| s == cursor) {
+                        cursor = next.as_str();
+                    } else {
+                        break;
+                    }
                 }
+                f.node_positions
+                    .insert(unique_id.clone(), (src_pos.0 + shift_x, src_pos.1 + shift_y));
+                f.forward_links.insert(li, (unique_id.clone(), dst_key));
+                f.forward_links.insert(li, (src_key, unique_id));
+            } else {
+                let max_x = f
+                    .node_positions
+                    .values()
+                    .map(|p| p.0)
+                    .fold(24.0_f32, f32::max);
+                let base_y = f
+                    .node_positions
+                    .get(CANVAS_KEY_ORCHESTRATOR)
+                    .map(|p| p.1)
+                    .unwrap_or(112.0);
+                f.node_positions.insert(unique_id, (max_x + 280.0, base_y));
             }
-            if let Some(end_p) = f.node_positions.get_mut(CANVAS_KEY_END) {
-                end_p.0 += shift_x;
-                end_p.1 += shift_y;
-            }
-            f.node_positions
-                .insert(unique_id, (prev_pos.0 + shift_x, prev_pos.1 + shift_y));
-            f.stages.insert(pos, draft);
-            f.selection = WorkflowSelection::Stage(pos);
+            let new_idx = f.stages.len();
+            f.stages.push(draft);
+            f.selection = WorkflowSelection::Stage(new_idx);
         }
         cx.notify();
     }
@@ -525,6 +622,19 @@ impl AioApp {
             let to_id = f.stages[to].id.clone();
             let from_pos = f.node_positions.get(&from_id).copied();
             let to_pos = f.node_positions.get(&to_id).copied();
+            // Swap the two stage IDs inside forward_links as well so visual execution order follows
+            for (a, b) in &mut f.forward_links {
+                if *a == from_id {
+                    *a = to_id.clone();
+                } else if *a == to_id {
+                    *a = from_id.clone();
+                }
+                if *b == from_id {
+                    *b = to_id.clone();
+                } else if *b == to_id {
+                    *b = from_id.clone();
+                }
+            }
             let item = f.stages.remove(from);
             f.stages.insert(to, item);
             if let (Some(fp), Some(tp)) = (from_pos, to_pos) {
@@ -533,25 +643,6 @@ impl AioApp {
             }
             sanitize_stage_rework_order(&mut f.stages);
             f.selection = WorkflowSelection::Stage(to);
-            cx.notify();
-        }
-    }
-
-    /// Reorders a stage without moving visual card coordinates (used when rewiring forward pipes
-    /// directly on the 2D canvas, matching React Flow / Dify / n8n behavior).
-    pub(super) fn reorder_workflow_stage_preserve_canvas(
-        &mut self,
-        from: usize,
-        to: usize,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(f) = self.extensions.workflow_studio.as_mut() {
-            if from >= f.stages.len() || to >= f.stages.len() || from == to {
-                return;
-            }
-            let item = f.stages.remove(from);
-            f.stages.insert(to, item);
-            sanitize_stage_rework_order(&mut f.stages);
             cx.notify();
         }
     }
@@ -627,6 +718,8 @@ impl AioApp {
         {
             let removed = f.stages.remove(idx);
             f.node_positions.remove(&removed.id);
+            f.forward_links
+                .retain(|(a, b)| a != &removed.id && b != &removed.id);
             for st in &mut f.stages {
                 if st.rework_target_stage_id.as_deref() == Some(removed.id.as_str()) {
                     st.rework_target_stage_id = None;
@@ -676,17 +769,54 @@ impl AioApp {
                 return;
             }
         };
-        let stages: Vec<WorkflowStageDef> = form
-            .stages
+        // Validate explicit graph connectivity from Orchestrator -> Stages -> End
+        let (ordered_indices, reached_end) =
+            traverse_linked_stage_indices(&form.stages, &form.forward_links);
+        if ordered_indices.is_empty() {
+            self.extensions.error = Some("请将「编排者」的输出端口连向第 1 个阶段节点".to_owned());
+            cx.notify();
+            return;
+        }
+        if !reached_end {
+            self.extensions.error =
+                Some("流程主链路尚未连接到终点「本轮验收 / 交付完成」".to_owned());
+            cx.notify();
+            return;
+        }
+        if ordered_indices.len() < form.stages.len() {
+            let unlinked_name = form
+                .stages
+                .iter()
+                .enumerate()
+                .find(|(i, _)| !ordered_indices.contains(i))
+                .map(|(i, s)| {
+                    let t = s.title_input.read(cx).value().trim().to_owned();
+                    if t.is_empty() {
+                        format!("阶段 {}", i + 1)
+                    } else {
+                        t
+                    }
+                })
+                .unwrap_or_else(|| "未命名阶段".to_owned());
+            self.extensions.error = Some(format!(
+                "阶段「{unlinked_name}」尚未接入主链路，请连线接入或删除该节点后再保存"
+            ));
+            cx.notify();
+            return;
+        }
+        let stages: Vec<WorkflowStageDef> = ordered_indices
             .iter()
-            .map(|st| WorkflowStageDef {
-                id: st.id.clone(),
-                title: st.title_input.read(cx).value().trim().to_owned(),
-                role_id: st.role_id.clone(),
-                gate_mode: st.gate_mode,
-                max_reworks: st.max_reworks,
-                default_artifact: st.artifact_input.read(cx).value().trim().to_owned(),
-                rework_target_stage_id: st.rework_target_stage_id.clone(),
+            .map(|&i| {
+                let st = &form.stages[i];
+                WorkflowStageDef {
+                    id: st.id.clone(),
+                    title: st.title_input.read(cx).value().trim().to_owned(),
+                    role_id: st.role_id.clone(),
+                    gate_mode: st.gate_mode,
+                    max_reworks: st.max_reworks,
+                    default_artifact: st.artifact_input.read(cx).value().trim().to_owned(),
+                    rework_target_stage_id: st.rework_target_stage_id.clone(),
+                }
             })
             .collect();
         let canvas_positions: BTreeMap<String, [i32; 2]> = form
