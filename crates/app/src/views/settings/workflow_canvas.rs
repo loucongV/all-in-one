@@ -38,10 +38,11 @@ use crate::views::modals::form_input;
 
 const H_NODE_W: f32 = 232.0;
 const H_EDGE_W: f32 = 72.0;
-const H_STRIDE: f32 = H_NODE_W + H_EDGE_W; // 304.0
 const H_END_W: f32 = 186.0;
 const CANVAS_PAD_X: f32 = 56.0;
 const CANVAS_PAD_Y: f32 = 44.0;
+const MIN_ZOOM: f32 = 0.55;
+const MAX_ZOOM: f32 = 1.50;
 
 #[derive(Clone)]
 struct DraggedStageNode {
@@ -97,20 +98,26 @@ fn explicit_rework_target(form: &WorkflowFormState, stage_idx: usize) -> Option<
     (pos <= stage_idx).then_some(pos)
 }
 
-/// Whisper-quiet Railway-style dot matrix that moves seamlessly with camera pan.
-fn render_dot_grid_background(pan: (f32, f32)) -> AnyElement {
+/// Whisper-quiet Railway-style dot matrix that moves and scales seamlessly with camera pan & zoom.
+fn render_dot_grid_background(
+    pan: (f32, f32),
+    zoom: f32,
+    viewport_origin: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
+) -> AnyElement {
     let dot_color = if is_light_theme() {
         hsla(220.0 / 360.0, 0.10, 0.64, 0.24)
     } else {
         hsla(220.0 / 360.0, 0.10, 0.56, 0.11)
     };
     canvas(
-        |_, _, _| {},
+        move |bounds, _, _| {
+            viewport_origin.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
+        },
         move |bounds, _, window, _| {
-            let spacing = 22.0_f32;
-            let dot_sz = px(1.5);
-            let ox = pan.0.rem_euclid(spacing);
-            let oy = pan.1.rem_euclid(spacing);
+            let spacing = (22.0_f32 * zoom).clamp(12.0, 38.0);
+            let dot_sz = px((1.5 * zoom).clamp(1.0, 2.5));
+            let ox = (CANVAS_PAD_X + pan.0).rem_euclid(spacing);
+            let oy = (CANVAS_PAD_Y + pan.1).rem_euclid(spacing);
             let w: f32 = bounds.size.width.into();
             let h: f32 = bounds.size.height.into();
             let bx: f32 = bounds.origin.x.into();
@@ -137,6 +144,7 @@ fn render_dot_grid_background(pan: (f32, f32)) -> AnyElement {
 fn render_flow_edge(
     edge_id: SharedString,
     horizontal: bool,
+    zoom: f32,
     is_manual_gate: bool,
     insert_index: usize,
     cx: &mut Context<AioApp>,
@@ -148,8 +156,10 @@ fn render_flow_edge(
     } else {
         hsla(220.0 / 360.0, 0.14, 0.58, 0.32)
     };
-    let edge_w = if horizontal { H_EDGE_W } else { 44.0 };
-    let edge_h = if horizontal { 44.0 } else { 58.0 };
+    let edge_w = if horizontal { H_EDGE_W * zoom } else { 44.0 * zoom };
+    let edge_h = if horizontal { 44.0 * zoom } else { 58.0 * zoom };
+    let btn_sz = (22.0 * zoom).clamp(16.0, 28.0);
+    let dash = (4.0 * zoom).clamp(2.5, 6.0);
 
     let wire = canvas(
         |_, _, _| {},
@@ -158,28 +168,31 @@ fn render_flow_edge(
             let by: f32 = bounds.origin.y.into();
             let bw: f32 = bounds.size.width.into();
             let bh: f32 = bounds.size.height.into();
+            let head_len = (6.5 * zoom).clamp(4.5, 9.0);
+            let head_half = (3.8 * zoom).clamp(2.6, 5.5);
 
-            let mut stroke = PathBuilder::stroke(px(1.5)).dash_array(&[px(4.0), px(4.0)]);
+            let mut stroke = PathBuilder::stroke(px((1.5 * zoom).clamp(1.1, 2.2)))
+                .dash_array(&[px(dash), px(dash)]);
             let mut arrow = PathBuilder::fill();
             if horizontal {
                 let cy = by + bh * 0.5;
                 let x0 = bx + 2.0;
-                let x1 = bx + bw - 7.0;
+                let x1 = bx + bw - head_len;
                 stroke.move_to(point(px(x0), px(cy)));
                 stroke.line_to(point(px(x1), px(cy)));
                 arrow.move_to(point(px(bx + bw - 1.0), px(cy)));
-                arrow.line_to(point(px(x1 - 1.0), px(cy - 3.8)));
-                arrow.line_to(point(px(x1 - 1.0), px(cy + 3.8)));
+                arrow.line_to(point(px(x1 - 1.0), px(cy - head_half)));
+                arrow.line_to(point(px(x1 - 1.0), px(cy + head_half)));
                 arrow.close();
             } else {
                 let cx_mid = bx + bw * 0.5;
                 let y0 = by + 2.0;
-                let y1 = by + bh - 7.0;
+                let y1 = by + bh - head_len;
                 stroke.move_to(point(px(cx_mid), px(y0)));
                 stroke.line_to(point(px(cx_mid), px(y1)));
                 arrow.move_to(point(px(cx_mid), px(by + bh - 1.0)));
-                arrow.line_to(point(px(cx_mid - 3.8), px(y1 - 1.0)));
-                arrow.line_to(point(px(cx_mid + 3.8), px(y1 - 1.0)));
+                arrow.line_to(point(px(cx_mid - head_half), px(y1 - 1.0)));
+                arrow.line_to(point(px(cx_mid + head_half), px(y1 - 1.0)));
                 arrow.close();
             }
             if let Ok(path) = stroke.build() {
@@ -206,7 +219,7 @@ fn render_flow_edge(
             div()
                 .id(edge_id)
                 .relative()
-                .size(px(22.0))
+                .size(px(btn_sz))
                 .rounded_full()
                 .bg(c(BG_CANVAS))
                 .border_1()
@@ -233,7 +246,7 @@ fn render_flow_edge(
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.insert_workflow_stage_at(insert_index, window, cx);
                 }))
-                .child(icon(IconName::Plus, 11.0).text_color(c(TEXT_MUTED))),
+                .child(icon(IconName::Plus, (11.0 * zoom).clamp(8.5, 14.0)).text_color(c(TEXT_MUTED))),
         )
         .into_any_element()
 }
@@ -244,11 +257,12 @@ fn render_outer_loop_band(
     total_w: f32,
     entry_x: f32,
     end_x: f32,
+    zoom: f32,
     entry_label: String,
     highlighted: bool,
     cx: &mut Context<AioApp>,
 ) -> AnyElement {
-    let band_h = 74.0_f32;
+    let band_h = 74.0_f32 * zoom;
     let stroke_color = if highlighted {
         c(ACCENT_BLUE)
     } else if is_light_theme() {
@@ -263,13 +277,15 @@ fn render_outer_loop_band(
             let bx: f32 = bounds.origin.x.into();
             let by: f32 = bounds.origin.y.into();
             let y_bot = by + band_h;
-            let y_arch = by + 22.0;
+            let y_arch = by + 22.0 * zoom;
             let x_from = bx + end_x;
             let x_to = bx + entry_x;
-            let r = 24.0_f32.min((x_from - x_to).abs() * 0.25);
+            let r = (24.0_f32 * zoom).min((x_from - x_to).abs() * 0.25);
 
-            let mut stroke = PathBuilder::stroke(px(if highlighted { 1.8 } else { 1.4 }))
-                .dash_array(&[px(5.0), px(4.0)]);
+            let mut stroke = PathBuilder::stroke(px(
+                (if highlighted { 1.8 } else { 1.4 } * zoom).clamp(1.1, 2.4),
+            ))
+            .dash_array(&[px(5.0 * zoom), px(4.0 * zoom)]);
             stroke.move_to(point(px(x_from), px(y_bot - 2.0)));
             stroke.line_to(point(px(x_from), px(y_arch + r)));
             stroke.cubic_bezier_to(
@@ -283,12 +299,12 @@ fn render_outer_loop_band(
                 point(px(x_to + r * 0.35), px(y_arch)),
                 point(px(x_to), px(y_arch + r * 0.35)),
             );
-            stroke.line_to(point(px(x_to), px(y_bot - 8.0)));
+            stroke.line_to(point(px(x_to), px(y_bot - 8.0 * zoom)));
 
             let mut arrow = PathBuilder::fill();
             arrow.move_to(point(px(x_to), px(y_bot - 1.0)));
-            arrow.line_to(point(px(x_to - 4.0), px(y_bot - 9.0)));
-            arrow.line_to(point(px(x_to + 4.0), px(y_bot - 9.0)));
+            arrow.line_to(point(px(x_to - 4.0 * zoom), px(y_bot - 9.0 * zoom)));
+            arrow.line_to(point(px(x_to + 4.0 * zoom), px(y_bot - 9.0 * zoom)));
             arrow.close();
 
             if let Ok(path) = stroke.build() {
@@ -301,7 +317,6 @@ fn render_outer_loop_band(
     )
     .size_full();
 
-    // Opaque BG_CANVAS container centered on `mid_x` cleanly masks the dashed wire behind the label!
     div()
         .relative()
         .w(px(total_w))
@@ -311,16 +326,16 @@ fn render_outer_loop_band(
         .child(
             div()
                 .absolute()
-                .top(px(9.0))
+                .top(px(9.0 * zoom))
                 .left(px(entry_x))
-                .w(px((end_x - entry_x).max(200.0)))
+                .w(px((end_x - entry_x).max(160.0 * zoom)))
                 .flex()
                 .justify_center()
                 .child(
                     div()
                         .id("wf-canvas-outer-loop-pill")
-                        .h(px(26.0))
-                        .px_3()
+                        .h(px((26.0 * zoom).clamp(20.0, 32.0)))
+                        .px(px(12.0 * zoom))
                         .rounded_full()
                         .bg(c(BG_CANVAS))
                         .border_1()
@@ -334,7 +349,7 @@ fn render_outer_loop_band(
                         .flex()
                         .items_center()
                         .gap_1p5()
-                        .text_size(text_micro())
+                        .text_size(px((11.0 * zoom).clamp(9.0, 14.0)))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(c(if highlighted {
                             ACCENT_BLUE
@@ -348,7 +363,10 @@ fn render_outer_loop_band(
                                 cx.notify();
                             }
                         }))
-                        .child(icon(IconName::RefreshCw, 11.0).text_color(c(ACCENT_BLUE)))
+                        .child(
+                            icon(IconName::RefreshCw, (11.0 * zoom).clamp(9.0, 14.0))
+                                .text_color(c(ACCENT_BLUE)),
+                        )
                         .child(format!("迭代闭环 Loop → {entry_label}")),
                 ),
         )
@@ -368,11 +386,12 @@ struct ReworkArcSpec {
 /// explicit quality-gate rework loops. Opaque `BG_CANVAS` pills cleanly mask the wire behind text.
 fn render_rework_loops_band(
     total_w: f32,
+    zoom: f32,
     arcs: Vec<ReworkArcSpec>,
     cx: &mut Context<AioApp>,
 ) -> AnyElement {
-    let lane_h = 46.0_f32;
-    let band_h = (arcs.len() as f32 * lane_h) + 22.0;
+    let lane_h = 46.0_f32 * zoom;
+    let band_h = (arcs.len() as f32 * lane_h) + 22.0 * zoom;
     let muted_amber = if is_light_theme() {
         hsla(36.0 / 360.0, 0.62, 0.44, 0.46)
     } else {
@@ -395,15 +414,17 @@ fn render_rework_loops_band(
                 } else {
                     muted_amber
                 };
-                let y_lane = by + 34.0 + (lane as f32 * lane_h);
+                let y_lane = by + 34.0 * zoom + (lane as f32 * lane_h);
                 let x_from = bx + from_x;
                 let x_to = bx + to_x;
-                let mut stroke = PathBuilder::stroke(px(if highlighted { 1.75 } else { 1.35 }))
-                    .dash_array(&[px(4.5), px(4.0)]);
+                let mut stroke = PathBuilder::stroke(px(
+                    (if highlighted { 1.75 } else { 1.35 } * zoom).clamp(1.0, 2.3),
+                ))
+                .dash_array(&[px(4.5 * zoom), px(4.0 * zoom)]);
 
                 if (x_from - x_to).abs() < 4.0 {
-                    let half = 42.0;
-                    let r = 14.0;
+                    let half = 42.0 * zoom;
+                    let r = 14.0 * zoom;
                     stroke.move_to(point(px(x_from + half), px(by + 2.0)));
                     stroke.line_to(point(px(x_from + half), px(y_lane - r)));
                     stroke.cubic_bezier_to(
@@ -417,12 +438,12 @@ fn render_rework_loops_band(
                         point(px(x_from - half + r * 0.35), px(y_lane)),
                         point(px(x_from - half), px(y_lane - r * 0.35)),
                     );
-                    stroke.line_to(point(px(x_from - half), px(by + 8.0)));
+                    stroke.line_to(point(px(x_from - half), px(by + 8.0 * zoom)));
 
                     let mut arrow = PathBuilder::fill();
                     arrow.move_to(point(px(x_from - half), px(by + 1.0)));
-                    arrow.line_to(point(px(x_from - half - 3.8), px(by + 8.5)));
-                    arrow.line_to(point(px(x_from - half + 3.8), px(by + 8.5)));
+                    arrow.line_to(point(px(x_from - half - 3.8 * zoom), px(by + 8.5 * zoom)));
+                    arrow.line_to(point(px(x_from - half + 3.8 * zoom), px(by + 8.5 * zoom)));
                     arrow.close();
                     if let Ok(path) = stroke.build() {
                         window.paint_path(path, col);
@@ -431,10 +452,10 @@ fn render_rework_loops_band(
                         window.paint_path(head, col);
                     }
                 } else {
-                    let offset = (lane as f32) * 14.0;
+                    let offset = (lane as f32) * 14.0 * zoom;
                     let x_start = x_from + offset;
                     let x_end = x_to - offset;
-                    let r = 18.0_f32.min((x_start - x_end).abs() * 0.25);
+                    let r = (18.0_f32 * zoom).min((x_start - x_end).abs() * 0.25);
 
                     stroke.move_to(point(px(x_start), px(by + 2.0)));
                     stroke.line_to(point(px(x_start), px(y_lane - r)));
@@ -449,12 +470,12 @@ fn render_rework_loops_band(
                         point(px(x_end + r * 0.35), px(y_lane)),
                         point(px(x_end), px(y_lane - r * 0.35)),
                     );
-                    stroke.line_to(point(px(x_end), px(by + 8.0)));
+                    stroke.line_to(point(px(x_end), px(by + 8.0 * zoom)));
 
                     let mut arrow = PathBuilder::fill();
                     arrow.move_to(point(px(x_end), px(by + 1.0)));
-                    arrow.line_to(point(px(x_end - 3.8), px(by + 8.5)));
-                    arrow.line_to(point(px(x_end + 3.8), px(by + 8.5)));
+                    arrow.line_to(point(px(x_end - 3.8 * zoom), px(by + 8.5 * zoom)));
+                    arrow.line_to(point(px(x_end + 3.8 * zoom), px(by + 8.5 * zoom)));
                     arrow.close();
                     if let Ok(path) = stroke.build() {
                         window.paint_path(path, col);
@@ -477,8 +498,8 @@ fn render_rework_loops_band(
 
     for arc in arcs {
         let span_left = arc.to_x.min(arc.from_x);
-        let span_w = (arc.from_x - arc.to_x).abs().max(180.0);
-        let top_y = 22.0 + (arc.lane as f32 * lane_h);
+        let span_w = (arc.from_x - arc.to_x).abs().max(150.0 * zoom);
+        let top_y = 22.0 * zoom + (arc.lane as f32 * lane_h);
         let from_idx = arc.from_idx;
         let highlighted = arc.highlighted;
         container = container.child(
@@ -492,8 +513,8 @@ fn render_rework_loops_band(
                 .child(
                     div()
                         .id(SharedString::from(format!("wf-rework-pill-{from_idx}")))
-                        .h(px(24.0))
-                        .px_2p5()
+                        .h(px((24.0 * zoom).clamp(18.0, 30.0)))
+                        .px(px(10.0 * zoom))
                         .rounded_full()
                         .bg(c(BG_CANVAS))
                         .border_1()
@@ -507,7 +528,7 @@ fn render_rework_loops_band(
                         .flex()
                         .items_center()
                         .gap_1()
-                        .text_size(text_micro())
+                        .text_size(px((11.0 * zoom).clamp(9.0, 14.0)))
                         .text_color(c(if highlighted {
                             ACCENT_AMBER
                         } else {
@@ -520,11 +541,11 @@ fn render_rework_loops_band(
                                 cx.notify();
                             }
                         }))
-                        .child(icon(IconName::Undo2, 10.5).text_color(c(if highlighted {
-                            ACCENT_AMBER
-                        } else {
-                            TEXT_MUTED
-                        })))
+                        .child(
+                            icon(IconName::Undo2, (10.5 * zoom).clamp(8.5, 13.5)).text_color(c(
+                                if highlighted { ACCENT_AMBER } else { TEXT_MUTED },
+                            )),
+                        )
                         .child(arc.label),
                 ),
         );
@@ -565,7 +586,9 @@ impl AioApp {
         let error_msg = self.extensions.error.clone();
         let file_path = form.file_path.clone();
         let layout_dir = form.layout_dir;
-        let is_panned = form.pan_offset.0.abs() > 1.0 || form.pan_offset.1.abs() > 1.0;
+        let is_panned = form.pan_offset.0.abs() > 1.0
+            || form.pan_offset.1.abs() > 1.0
+            || (form.zoom - 1.0).abs() > 0.01;
 
         div()
             .flex_1()
@@ -675,6 +698,7 @@ impl AioApp {
                                             if let Some(f) = this.extensions.workflow_studio.as_mut()
                                             {
                                                 f.pan_offset = (0.0, 0.0);
+                                                f.zoom = 1.0;
                                                 cx.notify();
                                             }
                                         })),
@@ -758,6 +782,8 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let horizontal = form.layout_dir == WorkflowLayoutDir::Horizontal;
+        let z = form.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        let zoom_pct = (z * 100.0).round() as i32;
         let pan = form.pan_offset;
         let orch_selected = form.selection == WorkflowSelection::Orchestrator;
         let orch_role = roles
@@ -784,14 +810,27 @@ impl AioApp {
                 v
             }
         };
-        let node_width = if horizontal { H_NODE_W } else { 328.0 };
+        let scaled_node_w = H_NODE_W * z;
+        let scaled_edge_w = H_EDGE_W * z;
+        let scaled_stride = scaled_node_w + scaled_edge_w;
+        let scaled_end_w = H_END_W * z;
+        let node_width = if horizontal { scaled_node_w } else { 328.0 * z };
+        let card_radius = px((12.0 * z).clamp(7.0, 16.0));
+        let card_px = px(14.0 * z);
+        let card_py = px(12.0 * z);
+        let card_footer_py = px(8.0 * z);
+        let icon_box_sz = px((30.0 * z).clamp(20.0, 42.0));
+        let icon_sz = (14.0 * z).clamp(10.0, 20.0);
+        let title_sz = px((13.0 * z).clamp(9.5, 18.0));
+        let micro_sz = px((11.0 * z).clamp(8.5, 14.5));
+        let dot_sz = px((6.0 * z).clamp(4.5, 8.5));
 
         // 1. Start / Orchestrator Service Card (Railway-style quiet architecture card)
         let orch_node = div()
             .id("wf-canvas-node-orch")
             .w(px(node_width))
             .flex_shrink_0()
-            .rounded_xl()
+            .rounded(card_radius)
             .bg(c(BG_CARD))
             .border_1()
             .border_color(c(if orch_selected {
@@ -819,15 +858,15 @@ impl AioApp {
             .flex_col()
             .child(
                 div()
-                    .px_3p5()
-                    .py_3()
+                    .px(card_px)
+                    .py(card_py)
                     .flex()
                     .items_center()
-                    .gap_2p5()
+                    .gap(px(10.0 * z))
                     .child(
                         div()
-                            .size(px(30.0))
-                            .rounded_lg()
+                            .size(icon_box_sz)
+                            .rounded(px((8.0 * z).clamp(5.0, 12.0)))
                             .flex_shrink_0()
                             .bg(c(BG_INPUT))
                             .border_1()
@@ -835,7 +874,7 @@ impl AioApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon(IconName::Sparkles, 14.0).text_color(c(orch_color))),
+                            .child(icon(IconName::Sparkles, icon_sz).text_color(c(orch_color))),
                     )
                     .child(
                         div()
@@ -847,7 +886,7 @@ impl AioApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(text_ui())
+                                    .text_size(title_sz)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
                                     .child(wf_title),
@@ -855,7 +894,7 @@ impl AioApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(text_micro())
+                                    .text_size(micro_sz)
                                     .text_color(c(TEXT_MUTED))
                                     .child(format!("编排者 · {orch_name}")),
                             ),
@@ -863,8 +902,8 @@ impl AioApp {
             )
             .child(
                 div()
-                    .px_3p5()
-                    .py_2()
+                    .px(card_px)
+                    .py(card_footer_py)
                     .border_t_1()
                     .border_color(c(BORDER_SUBTLE))
                     .flex()
@@ -875,11 +914,11 @@ impl AioApp {
                         div()
                             .flex()
                             .items_center()
-                            .gap_1p5()
-                            .child(div().size(px(6.0)).rounded_full().bg(c(orch_color)))
+                            .gap(px(6.0 * z))
+                            .child(div().size(dot_sz).rounded_full().bg(c(orch_color)))
                             .child(
                                 div()
-                                    .text_size(text_micro())
+                                    .text_size(micro_sz)
                                     .text_color(c(TEXT_SECONDARY))
                                     .child(if form.loop_enabled {
                                         "多轮 Loop 编排"
@@ -891,7 +930,7 @@ impl AioApp {
                     .child(
                         div()
                             .font_family("JetBrains Mono")
-                            .text_size(text_micro())
+                            .text_size(micro_sz)
                             .text_color(c(TEXT_MUTED))
                             .child(format!("{} stages", form.stages.len())),
                     ),
@@ -903,6 +942,7 @@ impl AioApp {
         graph_items.push(render_flow_edge(
             SharedString::from("wf-edge-insert-0"),
             horizontal,
+            z,
             false,
             0,
             cx,
@@ -942,7 +982,7 @@ impl AioApp {
                 .id(SharedString::from(format!("wf-canvas-stage-{idx}")))
                 .w(px(node_width))
                 .flex_shrink_0()
-                .rounded_xl()
+                .rounded(card_radius)
                 .bg(c(BG_CARD))
                 .border_1()
                 .border_color(c(if selected {
@@ -982,11 +1022,10 @@ impl AioApp {
                 }))
                 .flex()
                 .flex_col()
-                // Header: icon box + title + quiet step number
                 .child(
                     div()
-                        .px_3p5()
-                        .py_3()
+                        .px(card_px)
+                        .py(card_py)
                         .flex()
                         .items_center()
                         .justify_between()
@@ -997,11 +1036,11 @@ impl AioApp {
                                 .min_w_0()
                                 .flex()
                                 .items_center()
-                                .gap_2p5()
+                                .gap(px(10.0 * z))
                                 .child(
                                     div()
-                                        .size(px(30.0))
-                                        .rounded_lg()
+                                        .size(icon_box_sz)
+                                        .rounded(px((8.0 * z).clamp(5.0, 12.0)))
                                         .flex_shrink_0()
                                         .bg(c(BG_INPUT))
                                         .border_1()
@@ -1009,7 +1048,7 @@ impl AioApp {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .child(icon(role_icon, 14.0).text_color(c(role_color))),
+                                        .child(icon(role_icon, icon_sz).text_color(c(role_color))),
                                 )
                                 .child(
                                     div()
@@ -1021,7 +1060,7 @@ impl AioApp {
                                         .child(
                                             div()
                                                 .truncate()
-                                                .text_size(text_ui())
+                                                .text_size(title_sz)
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(c(TEXT_PRIMARY))
                                                 .child(st_title),
@@ -1034,12 +1073,17 @@ impl AioApp {
                                                 .min_w_0()
                                                 .when_some(
                                                     role.and_then(|r| r.meta.agent),
-                                                    |row, a| row.child(agent_icon(a, 11.0)),
+                                                    |row, a| {
+                                                        row.child(agent_icon(
+                                                            a,
+                                                            (11.0 * z).clamp(8.5, 14.5),
+                                                        ))
+                                                    },
                                                 )
                                                 .child(
                                                     div()
                                                         .truncate()
-                                                        .text_size(text_micro())
+                                                        .text_size(micro_sz)
                                                         .text_color(c(TEXT_MUTED))
                                                         .child(meta_line),
                                                 ),
@@ -1050,16 +1094,15 @@ impl AioApp {
                             div()
                                 .flex_shrink_0()
                                 .font_family("JetBrains Mono")
-                                .text_size(text_micro())
+                                .text_size(micro_sz)
                                 .text_color(c(TEXT_MUTED))
                                 .child(format!("{:02}", idx + 1)),
                         ),
                 )
-                // Railway-style calm status footer strip
                 .child(
                     div()
-                        .px_3p5()
-                        .py_2()
+                        .px(card_px)
+                        .py(card_footer_py)
                         .border_t_1()
                         .border_color(c(BORDER_SUBTLE))
                         .flex()
@@ -1071,15 +1114,15 @@ impl AioApp {
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()
-                                .gap_1p5()
-                                .child(div().size(px(6.0)).rounded_full().bg(c(if is_manual {
+                                .gap(px(6.0 * z))
+                                .child(div().size(dot_sz).rounded_full().bg(c(if is_manual {
                                     ACCENT_AMBER
                                 } else {
                                     ACCENT_GREEN
                                 })))
                                 .child(
                                     div()
-                                        .text_size(text_micro())
+                                        .text_size(micro_sz)
                                         .text_color(c(if is_manual {
                                             ACCENT_AMBER
                                         } else {
@@ -1093,7 +1136,7 @@ impl AioApp {
                                 .min_w_0()
                                 .truncate()
                                 .font_family("JetBrains Mono")
-                                .text_size(text_micro())
+                                .text_size(micro_sz)
                                 .text_color(c(TEXT_MUTED))
                                 .child(if st_artifact.is_empty() {
                                     "auto.md".to_owned()
@@ -1107,18 +1150,19 @@ impl AioApp {
             graph_items.push(render_flow_edge(
                 SharedString::from(format!("wf-edge-insert-{}", idx + 1)),
                 horizontal,
+                z,
                 is_manual,
                 idx + 1,
                 cx,
             ));
         }
 
-        // 3. Terminal Checkpoint / Loop Card (same calm Railway card style)
+        // 3. Terminal Checkpoint / Loop Card
         let end_node = div()
             .id("wf-canvas-node-end")
-            .w(px(if horizontal { H_END_W } else { 248.0 }))
+            .w(px(if horizontal { scaled_end_w } else { 248.0 * z }))
             .flex_shrink_0()
-            .rounded_xl()
+            .rounded(card_radius)
             .bg(c(BG_CARD))
             .border_1()
             .border_color(c(if orch_selected {
@@ -1136,15 +1180,15 @@ impl AioApp {
                     cx.notify();
                 }
             }))
-            .px_3p5()
-            .py_3()
+            .px(card_px)
+            .py(card_py)
             .flex()
             .items_center()
-            .gap_2p5()
+            .gap(px(10.0 * z))
             .child(
                 div()
-                    .size(px(30.0))
-                    .rounded_lg()
+                    .size(icon_box_sz)
+                    .rounded(px((8.0 * z).clamp(5.0, 12.0)))
                     .flex_shrink_0()
                     .bg(c(BG_INPUT))
                     .border_1()
@@ -1159,7 +1203,7 @@ impl AioApp {
                             } else {
                                 IconName::Check
                             },
-                            14.0,
+                            icon_sz,
                         )
                         .text_color(c(ACCENT_GREEN)),
                     ),
@@ -1173,7 +1217,7 @@ impl AioApp {
                     .child(
                         div()
                             .truncate()
-                            .text_size(text_caption())
+                            .text_size(title_sz)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
                             .child(if form.loop_enabled {
@@ -1185,7 +1229,7 @@ impl AioApp {
                     .child(
                         div()
                             .truncate()
-                            .text_size(text_micro())
+                            .text_size(micro_sz)
                             .text_color(c(TEXT_MUTED))
                             .child(if form.loop_enabled {
                                 "进入下一轮 Loop"
@@ -1197,10 +1241,10 @@ impl AioApp {
         graph_items.push(end_node.into_any_element());
 
         let n = form.stages.len();
-        let total_w = (1 + n) as f32 * H_STRIDE + H_END_W;
+        let total_w = (1 + n) as f32 * scaled_stride + scaled_end_w;
 
         let graph_flow = if horizontal {
-            let end_x = (1 + n) as f32 * H_STRIDE + H_END_W * 0.5;
+            let end_x = (1 + n) as f32 * scaled_stride + scaled_end_w * 0.5;
             let (entry_x, entry_label) = match form
                 .next_round_entry_stage_id
                 .as_deref()
@@ -1218,9 +1262,12 @@ impl AioApp {
                     } else {
                         t
                     };
-                    (H_NODE_W * 0.5 + (1 + entry_idx) as f32 * H_STRIDE, label)
+                    (
+                        scaled_node_w * 0.5 + (1 + entry_idx) as f32 * scaled_stride,
+                        label,
+                    )
                 }
-                None => (H_NODE_W * 0.5, "编排者 / 第 1 阶段".to_owned()),
+                None => (scaled_node_w * 0.5, "编排者 / 第 1 阶段".to_owned()),
             };
 
             let mut rework_arcs = Vec::new();
@@ -1242,8 +1289,8 @@ impl AioApp {
                     let lane = rework_arcs.len();
                     rework_arcs.push(ReworkArcSpec {
                         from_idx: idx,
-                        from_x: H_NODE_W * 0.5 + (1 + idx) as f32 * H_STRIDE,
-                        to_x: H_NODE_W * 0.5 + (1 + target_idx) as f32 * H_STRIDE,
+                        from_x: scaled_node_w * 0.5 + (1 + idx) as f32 * scaled_stride,
+                        to_x: scaled_node_w * 0.5 + (1 + target_idx) as f32 * scaled_stride,
                         label: format!("打回 → {target_title} (≤{})", st.max_reworks),
                         lane,
                         highlighted: form.selection == WorkflowSelection::Stage(idx),
@@ -1261,6 +1308,7 @@ impl AioApp {
                         total_w,
                         entry_x,
                         end_x,
+                        z,
                         entry_label,
                         orch_selected,
                         cx,
@@ -1268,7 +1316,7 @@ impl AioApp {
                 })
                 .child(div().flex().flex_row().items_center().children(graph_items))
                 .when(!rework_arcs.is_empty(), |col| {
-                    col.child(render_rework_loops_band(total_w, rework_arcs, cx))
+                    col.child(render_rework_loops_band(total_w, z, rework_arcs, cx))
                 })
         } else {
             let entry_label = form
@@ -1296,7 +1344,7 @@ impl AioApp {
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .text_size(text_micro())
+                            .text_size(micro_sz)
                             .text_color(c(TEXT_SECONDARY))
                             .child(icon(IconName::RefreshCw, 11.0).text_color(c(ACCENT_BLUE)))
                             .child(format!("迭代闭环 Loop：验收后回到「{entry_label}」开启下一轮")),
@@ -1304,8 +1352,11 @@ impl AioApp {
                 })
         };
 
-        // True 2D Railway camera canvas: starts cleanly at `(CANVAS_PAD_X, CANVAS_PAD_Y)` with
-        // zero negative-overflow clipping, supporting both wheel scrolling and click-drag panning.
+        let viewport_origin = std::rc::Rc::clone(&form.viewport_origin);
+
+        // True Railway 2D Camera Canvas:
+        // - Mouse wheel zooms smoothly anchored at the cursor (`55% .. 150%`)
+        // - Drag empty canvas pans freely in 2D
         div()
             .id("wf-canvas-stage-viewport")
             .relative()
@@ -1316,7 +1367,7 @@ impl AioApp {
             .overflow_hidden()
             .cursor_grab()
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
-                let delta = ev.delta.pixel_delta(px(40.0));
+                let delta = ev.delta.pixel_delta(px(36.0));
                 let dx = f32::from(delta.x);
                 let dy = f32::from(delta.y);
                 if dx.abs() < 0.01 && dy.abs() < 0.01 {
@@ -1324,20 +1375,30 @@ impl AioApp {
                 }
                 cx.stop_propagation();
                 if let Some(f) = this.extensions.workflow_studio.as_mut() {
-                    if f.layout_dir == WorkflowLayoutDir::Horizontal {
-                        // In horizontal mode, standard mouse wheel (dy) pans horizontally for effortless browsing!
-                        let move_x = if dx.abs() >= 0.5 { dx } else { dy };
-                        let move_y = if dx.abs() >= 0.5 { dy } else { 0.0 };
-                        let min_x = -((total_w - 240.0).max(200.0));
-                        f.pan_offset.0 = (f.pan_offset.0 + move_x).clamp(min_x, 240.0);
-                        f.pan_offset.1 = (f.pan_offset.1 + move_y).clamp(-600.0, 260.0);
-                    } else {
-                        let move_x = if ev.modifiers.shift { dy } else { dx };
-                        let move_y = if ev.modifiers.shift { 0.0 } else { dy };
-                        f.pan_offset.0 = (f.pan_offset.0 + move_x).clamp(-600.0, 600.0);
-                        f.pan_offset.1 = (f.pan_offset.1 + move_y).clamp(-1400.0, 240.0);
+                    if dy.abs() >= dx.abs() && dy.abs() > 0.01 {
+                        // Mouse wheel zooms smoothly anchored around the pointer position
+                        // (proportional notches keep both discrete mouse wheels and trackpads silky)
+                        let old_z = f.zoom;
+                        let notches = (dy / 108.0).clamp(-1.5, 1.5);
+                        let factor = 1.12_f32.powf(notches);
+                        let new_z = (old_z * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+                        if (new_z - old_z).abs() > 0.001 {
+                            let (vx, vy) = f.viewport_origin.get();
+                            let mx = f32::from(ev.position.x) - vx - CANVAS_PAD_X;
+                            let my = f32::from(ev.position.y) - vy - CANVAS_PAD_Y;
+                            let ratio = new_z / old_z;
+                            f.pan_offset.0 =
+                                (mx - (mx - f.pan_offset.0) * ratio).clamp(-2200.0, 800.0);
+                            f.pan_offset.1 =
+                                (my - (my - f.pan_offset.1) * ratio).clamp(-1600.0, 600.0);
+                            f.zoom = new_z;
+                            cx.notify();
+                        }
+                    } else if dx.abs() > 0.01 {
+                        // Horizontal trackpad swipe pans horizontally
+                        f.pan_offset.0 = (f.pan_offset.0 + dx).clamp(-2200.0, 800.0);
+                        cx.notify();
                     }
-                    cx.notify();
                 }
             }))
             .on_mouse_down(
@@ -1359,10 +1420,9 @@ impl AioApp {
                     if ev.dragging() {
                         let cur_x: f32 = ev.position.x.into();
                         let cur_y: f32 = ev.position.y.into();
-                        let min_x = -((total_w - 200.0).max(400.0));
                         f.pan_offset = (
-                            (base_x + (cur_x - start_x)).clamp(min_x, 400.0),
-                            (base_y + (cur_y - start_y)).clamp(-1400.0, 400.0),
+                            (base_x + (cur_x - start_x)).clamp(-2200.0, 800.0),
+                            (base_y + (cur_y - start_y)).clamp(-1600.0, 600.0),
                         );
                         cx.notify();
                     } else {
@@ -1378,9 +1438,14 @@ impl AioApp {
                     }
                 }),
             )
-            // Quiet dot-grid canvas layer
-            .child(div().absolute().inset_0().child(render_dot_grid_background(pan)))
-            // Positioned node graph layer (always starts cleanly in-view, never left-clipped!)
+            // Quiet dot-grid canvas layer + viewport origin tracker
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(render_dot_grid_background(pan, z, viewport_origin)),
+            )
+            // Positioned node graph layer
             .child(
                 div()
                     .absolute()
@@ -1388,7 +1453,7 @@ impl AioApp {
                     .top(px(CANVAS_PAD_Y + pan.1))
                     .child(graph_flow),
             )
-            // Railway-style minimal floating bottom-left navigation HUD
+            // Railway-style minimal floating bottom-left hint
             .child(
                 div()
                     .absolute()
@@ -1406,89 +1471,88 @@ impl AioApp {
                     .gap_2()
                     .text_size(text_micro())
                     .text_color(c(TEXT_MUTED))
-                    .child("滚轮或拖拽平移画布 · 点击节点编辑 · 拖拽卡片调序 · 连线 + 插入阶段"),
+                    .child("滚轮缩放画布 · 拖拽空白处平移 · 点击节点编辑 · 拖拽卡片调序"),
             )
-            // Floating bottom-right pan controls (especially handy with a mouse on horizontal flows)
-            .when(horizontal, |vp| {
-                vp.child(
-                    div()
-                        .absolute()
-                        .bottom(px(14.0))
-                        .right(px(14.0))
-                        .p_1()
-                        .rounded_lg()
-                        .bg(c(BG_PANEL))
-                        .border_1()
-                        .border_color(c(BORDER_SUBTLE))
-                        .shadow(card_shadow())
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            div()
-                                .id("wf-pan-left-btn")
-                                .w(px(26.0))
-                                .h(px(24.0))
-                                .rounded(px(RADIUS_MD))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(c(BG_HOVER)))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .tooltip(tip("向左平移画布"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(f) = this.extensions.workflow_studio.as_mut() {
-                                        f.pan_offset.0 = (f.pan_offset.0 + 280.0).min(240.0);
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(icon(IconName::ChevronLeft, 13.0).text_color(c(TEXT_SECONDARY))),
-                        )
-                        .child(
-                            div()
-                                .id("wf-pan-home-btn")
-                                .h(px(24.0))
-                                .px_2()
-                                .rounded(px(RADIUS_MD))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(c(BG_HOVER)))
-                                .flex()
-                                .items_center()
-                                .text_size(text_micro())
-                                .text_color(c(TEXT_SECONDARY))
-                                .tooltip(tip("回到画布起点"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(f) = this.extensions.workflow_studio.as_mut() {
-                                        f.pan_offset = (0.0, 0.0);
-                                        cx.notify();
-                                    }
-                                }))
-                                .child("复位"),
-                        )
-                        .child(
-                            div()
-                                .id("wf-pan-right-btn")
-                                .w(px(26.0))
-                                .h(px(24.0))
-                                .rounded(px(RADIUS_MD))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(c(BG_HOVER)))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .tooltip(tip("向右平移画布"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(f) = this.extensions.workflow_studio.as_mut() {
-                                        let min_x = -((total_w - 240.0).max(200.0));
-                                        f.pan_offset.0 = (f.pan_offset.0 - 280.0).max(min_x);
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(icon(IconName::ChevronRight, 13.0).text_color(c(TEXT_SECONDARY))),
-                        ),
-                )
-            })
+            // Railway-style floating bottom-right Zoom & Reset control bar
+            .child(
+                div()
+                    .absolute()
+                    .bottom(px(14.0))
+                    .right(px(14.0))
+                    .p_1()
+                    .rounded_lg()
+                    .bg(c(BG_PANEL))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .shadow(card_shadow())
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .id("wf-zoom-out-btn")
+                            .w(px(26.0))
+                            .h(px(24.0))
+                            .rounded(px(RADIUS_MD))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .tooltip(tip("缩小画布"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                                    f.zoom = (f.zoom - 0.1).clamp(MIN_ZOOM, MAX_ZOOM);
+                                    cx.notify();
+                                }
+                            }))
+                            .child(icon(IconName::Minus, 12.5).text_color(c(TEXT_SECONDARY))),
+                    )
+                    .child(
+                        div()
+                            .id("wf-zoom-reset-btn")
+                            .h(px(24.0))
+                            .px_2()
+                            .rounded(px(RADIUS_MD))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .flex()
+                            .items_center()
+                            .font_family("JetBrains Mono")
+                            .text_size(text_micro())
+                            .text_color(c(TEXT_PRIMARY))
+                            .tooltip(tip("点击复位到 100% 并回到起点"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                                    f.zoom = 1.0;
+                                    f.pan_offset = (0.0, 0.0);
+                                    cx.notify();
+                                }
+                            }))
+                            .child(format!("{zoom_pct}%")),
+                    )
+                    .child(
+                        div()
+                            .id("wf-zoom-in-btn")
+                            .w(px(26.0))
+                            .h(px(24.0))
+                            .rounded(px(RADIUS_MD))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .tooltip(tip("放大画布"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                                    f.zoom = (f.zoom + 0.1).clamp(MIN_ZOOM, MAX_ZOOM);
+                                    cx.notify();
+                                }
+                            }))
+                            .child(icon(IconName::Plus, 12.5).text_color(c(TEXT_SECONDARY))),
+                    ),
+            )
             .into_any_element()
     }
 

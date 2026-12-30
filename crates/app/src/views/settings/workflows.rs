@@ -5,7 +5,9 @@
 //! selection, full-canvas visual stage pipeline editing, per-workflow Orchestrator role
 //! selection, and one-click Project default workflow binding.
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use aio_workbench::{
     BUILTIN_ROLE_COORDINATOR, BUILTIN_ROLE_IMPLEMENTER, ExtensionScope, GateMode, RoleDefinition,
@@ -81,8 +83,10 @@ pub(super) struct WorkflowFormState {
     pub stages: Vec<WorkflowStageDraft>,
     pub selection: WorkflowSelection,
     pub layout_dir: WorkflowLayoutDir,
+    pub zoom: f32,
     pub pan_offset: (f32, f32),
     pub pan_drag_origin: Option<((f32, f32), (f32, f32))>,
+    pub viewport_origin: Rc<Cell<(f32, f32)>>,
 }
 
 pub(super) struct WorkflowEditorInputs {
@@ -274,8 +278,10 @@ impl AioApp {
             stages: default_stages,
             selection: WorkflowSelection::Orchestrator,
             layout_dir: WorkflowLayoutDir::Horizontal,
+            zoom: 1.0,
             pan_offset: (0.0, 0.0),
             pan_drag_origin: None,
+            viewport_origin: Rc::new(Cell::new((0.0, 0.0))),
         });
         self.extensions
             .workflow_inputs
@@ -323,8 +329,10 @@ impl AioApp {
             stages,
             selection: WorkflowSelection::Orchestrator,
             layout_dir: WorkflowLayoutDir::Horizontal,
+            zoom: 1.0,
             pan_offset: (0.0, 0.0),
             pan_drag_origin: None,
+            viewport_origin: Rc::new(Cell::new((0.0, 0.0))),
         });
         cx.notify();
     }
