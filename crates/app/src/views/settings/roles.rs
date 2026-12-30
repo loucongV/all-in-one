@@ -30,7 +30,7 @@ use gpui_component::{
 
 use super::extensions::PendingDelete;
 use super::workflows::TeamSubTab;
-use super::{row_divider, setting_row};
+use super::row_divider;
 use crate::app_view::{AioApp, DomainTab, SettingsSection};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_BLUE_BORDER, ACCENT_GREEN, ACCENT_PURPLE,
@@ -54,7 +54,6 @@ use crate::views::modals::form_input;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum RoleStudioTab {
     #[default]
-    General,
     Soul,
     Memory,
 }
@@ -268,7 +267,7 @@ impl AioApp {
             original_id: None,
             target_scope: scope,
             dir_path: None,
-            active_tab: RoleStudioTab::General,
+            active_tab: RoleStudioTab::Soul,
             kind: RoleKind::Worker,
             color: RoleColor::Blue,
             agent: None,
@@ -1001,7 +1000,7 @@ impl AioApp {
                                             this.open_edit_role_form(
                                                 &role_for_clone,
                                                 RoleScope::Project,
-                                                RoleStudioTab::General,
+                                                RoleStudioTab::Soul,
                                                 window,
                                                 cx,
                                             );
@@ -1053,7 +1052,7 @@ impl AioApp {
                                     this.open_edit_role_form(
                                         &role_for_edit,
                                         role_for_edit.scope,
-                                        RoleStudioTab::General,
+                                        RoleStudioTab::Soul,
                                         window,
                                         cx,
                                     );
@@ -1195,17 +1194,7 @@ impl AioApp {
         let error_msg = self.extensions.error.clone();
         let dot_color = role_color_token(form.color);
 
-        let top_tabs = segmented_track()
-            .child(
-                segmented_item("role-studio-tab-general", active_tab == RoleStudioTab::General)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(f) = this.extensions.role_studio.as_mut() {
-                            f.active_tab = RoleStudioTab::General;
-                            cx.notify();
-                        }
-                    }))
-                    .child("基本配置"),
-            )
+        let content_tabs = segmented_track()
             .child(
                 segmented_item("role-studio-tab-soul", active_tab == RoleStudioTab::Soul)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1232,7 +1221,7 @@ impl AioApp {
             );
 
         let mode_switcher = match active_tab {
-            RoleStudioTab::Soul => Some(render_markdown_mode_switcher(
+            RoleStudioTab::Soul => render_markdown_mode_switcher(
                 "role-soul",
                 form.soul_mode,
                 |this, next, cx| {
@@ -1242,8 +1231,8 @@ impl AioApp {
                     }
                 },
                 cx,
-            )),
-            RoleStudioTab::Memory => Some(render_markdown_mode_switcher(
+            ),
+            RoleStudioTab::Memory => render_markdown_mode_switcher(
                 "role-mem",
                 form.memory_mode,
                 |this, next, cx| {
@@ -1253,12 +1242,10 @@ impl AioApp {
                     }
                 },
                 cx,
-            )),
-            RoleStudioTab::General => None,
+            ),
         };
 
-        let body: AnyElement = match active_tab {
-            RoleStudioTab::General => self.render_role_studio_general_tab(form, cx),
+        let right_content: AnyElement = match active_tab {
             RoleStudioTab::Soul => render_markdown_code_canvas(
                 "role-studio-soul",
                 &self.extensions.role_inputs.soul_editor,
@@ -1335,14 +1322,12 @@ impl AioApp {
                             })
                             .child(badge(scope_badge.0, scope_badge.1)),
                     )
-                    .child(top_tabs)
                     .child(
                         div()
                             .flex_shrink_0()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .when_some(mode_switcher, |row, sw| row.child(sw))
                             .when_some(dir_path, |row, path| {
                                 row.child(
                                     compact_button("role-studio-open-dir")
@@ -1400,32 +1385,75 @@ impl AioApp {
                         ),
                 )
             })
-            // Active Workspace Body
-            .child(body)
+            // Split Main Workspace: Left = Role Config Panel, Right = SOUL.md / MEMORY.md Content
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .overflow_hidden()
+                    .child(self.render_role_studio_config_sidebar(form, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h(px(40.0))
+                                    .flex_shrink_0()
+                                    .px_4()
+                                    .bg(c(BG_PANEL))
+                                    .border_b_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(content_tabs)
+                                    .child(mode_switcher),
+                            )
+                            .child(right_content),
+                    ),
+            )
             .into_any_element()
     }
 
-    fn render_role_studio_general_tab(
+    fn render_role_studio_config_sidebar(
         &self,
         form: &RoleFormState,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let is_edit = form.original_id.is_some();
-        let hint = |text: &'static str| -> Option<AnyElement> {
-            Some(
-                div()
-                    .text_size(text_micro())
-                    .text_color(c(TEXT_MUTED))
-                    .child(text)
-                    .into_any_element(),
-            )
+        let field = |label: &'static str, hint: Option<&'static str>, control: AnyElement| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(
+                    div()
+                        .text_size(text_caption())
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c(TEXT_PRIMARY))
+                        .child(label),
+                )
+                .child(control)
+                .when_some(hint, |col, h| {
+                    col.child(div().text_size(text_micro()).text_color(c(TEXT_MUTED)).child(h))
+                })
         };
 
-        let kind_switcher = segmented_track().children(
+        let kind_switcher = segmented_track().w_full().children(
             [RoleKind::Worker, RoleKind::Coordinator, RoleKind::Reviewer]
                 .into_iter()
                 .map(|k| {
                     segmented_item(SharedString::from(format!("role-kind-{k:?}")), form.kind == k)
+                        .flex_1()
+                        .justify_center()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(f) = this.extensions.role_studio.as_mut() {
                                 f.kind = k;
@@ -1561,11 +1589,13 @@ impl AioApp {
             (Some("edit"), "代码编辑"),
             (Some("full"), "全权限"),
         ];
-        let mode_switcher = segmented_track().children(mode_options.into_iter().map(
+        let mode_switcher = segmented_track().w_full().children(mode_options.into_iter().map(
             |(val, label)| {
                 let selected = form.mode.as_deref() == val;
                 let id_suffix = val.unwrap_or("none");
                 segmented_item(SharedString::from(format!("role-mode-{id_suffix}")), selected)
+                    .flex_1()
+                    .justify_center()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(f) = this.extensions.role_studio.as_mut() {
                             f.mode = val.map(str::to_owned);
@@ -1594,7 +1624,7 @@ impl AioApp {
             let service = Arc::clone(&self.service);
             let weak = cx.entity().downgrade();
             matched_dropdown_menu(
-                select_trigger_button("role-model-dropdown").child(
+                select_trigger_button("role-model-dropdown").w_full().child(
                     div()
                         .w_full()
                         .flex()
@@ -1605,18 +1635,18 @@ impl AioApp {
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(text_ui())
+                                .text_size(text_caption())
                                 .text_color(c(TEXT_PRIMARY))
                                 .child(trigger_label),
                         )
                         .child(
-                            icon(IconName::ChevronDown, 14.0)
+                            icon(IconName::ChevronDown, 13.5)
                                 .flex_shrink_0()
                                 .text_color(c(TEXT_MUTED)),
                         ),
                 ),
                 true,
-                280.0,
+                320.0,
                 move |mut menu, _, _| {
                     let options: Vec<SelectOption> = service.known_models_for_agent(kind, &env);
                     let mut choices: Vec<(Option<String>, String)> =
@@ -1656,8 +1686,7 @@ impl AioApp {
             .into_any_element()
         } else {
             div()
-                .w(px(280.0))
-                .max_w_full()
+                .w_full()
                 .child(form_input(&self.extensions.role_inputs.custom_model_input, false))
                 .into_any_element()
         };
@@ -1703,7 +1732,7 @@ impl AioApp {
                 .unwrap_or_else(|| "不限定".to_owned());
             let weak = cx.entity().downgrade();
             matched_dropdown_menu(
-                select_trigger_button("role-thought-dropdown").child(
+                select_trigger_button("role-thought-dropdown").w_full().child(
                     div()
                         .w_full()
                         .flex()
@@ -1714,18 +1743,18 @@ impl AioApp {
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(text_ui())
+                                .text_size(text_caption())
                                 .text_color(c(TEXT_PRIMARY))
                                 .child(trigger_label),
                         )
                         .child(
-                            icon(IconName::ChevronDown, 14.0)
+                            icon(IconName::ChevronDown, 13.5)
                                 .flex_shrink_0()
                                 .text_color(c(TEXT_MUTED)),
                         ),
                 ),
                 true,
-                220.0,
+                320.0,
                 move |mut menu, _, _| {
                     let mut choices: Vec<(Option<String>, String)> =
                         vec![(None, "不限定".to_owned())];
@@ -1753,118 +1782,90 @@ impl AioApp {
         };
 
         div()
-            .id("role-studio-general-scroll")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
+            .w(px(360.0))
+            .flex_shrink_0()
+            .h_full()
+            .bg(c(BG_PANEL))
+            .border_r_1()
+            .border_color(c(BORDER_SUBTLE))
+            .flex()
+            .flex_col()
             .child(
                 div()
-                    .w_full()
-                    .max_w(px(780.0))
-                    .mx_auto()
-                    .px_6()
-                    .py_6()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
+                    .id("role-studio-general-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
                     .child(
-                        surface_card()
-                            .flex_shrink_0()
-                            .when(!is_edit, |card| {
-                                card.child(setting_row(
+                        div()
+                            .w_full()
+                            .p_4()
+                            .flex()
+                            .flex_col()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(icon(IconName::SlidersHorizontal, 13.5).text_color(c(TEXT_SECONDARY)))
+                                    .child(
+                                        div()
+                                            .text_size(text_ui())
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .child("角色配置"),
+                                    ),
+                            )
+                            .when(!is_edit, |col| {
+                                col.child(field(
                                     "角色 ID",
-                                    hint("小写字母、数字、连字符，对应角色目录名"),
-                                    div().w(px(280.0)).max_w_full().child(form_input(
-                                        &self.extensions.role_inputs.id_input,
-                                        false,
-                                    )),
+                                    Some("小写字母、数字、连字符，对应角色目录名"),
+                                    form_input(&self.extensions.role_inputs.id_input, false)
+                                        .into_any_element(),
                                 ))
-                                .child(row_divider())
                             })
-                            .child(setting_row(
+                            .child(field(
                                 "显示名称",
                                 None,
-                                div().w(px(280.0)).max_w_full().child(form_input(
-                                    &self.extensions.role_inputs.name_input,
-                                    false,
-                                )),
+                                form_input(&self.extensions.role_inputs.name_input, false)
+                                    .into_any_element(),
                             ))
-                            .child(row_divider())
-                            .child(setting_row(
+                            .child(field(
                                 "职责简介",
                                 None,
-                                div().w(px(380.0)).max_w_full().child(form_input(
-                                    &self.extensions.role_inputs.desc_input,
-                                    false,
-                                )),
+                                form_input(&self.extensions.role_inputs.desc_input, false)
+                                    .into_any_element(),
                             ))
-                            .child(row_divider())
-                            .child(setting_row("角色定位", None, kind_switcher))
-                            .child(row_divider())
-                            .child(setting_row("标识颜色", None, color_picker)),
-                    )
-                    .child(
-                        surface_card()
-                            .flex_shrink_0()
-                            .child(setting_row(
+                            .child(field("角色定位", None, kind_switcher.into_any_element()))
+                            .child(field("标识颜色", None, color_picker.into_any_element()))
+                            .child(div().w_full().h(px(1.0)).bg(c(BORDER_SUBTLE)))
+                            .child(field(
                                 "自动切换智能体",
-                                hint("切换该角色时自动切换到对应 Agent（空闲会话生效）"),
-                                agent_row,
+                                Some("切换该角色时自动切换到对应 Agent（空闲会话生效）"),
+                                agent_row.into_any_element(),
                             ))
-                            .child(row_divider())
-                            .child(setting_row(
+                            .child(field(
                                 "自动切换权限模式",
-                                hint("自动映射到目标 Agent 对应的权限挡位"),
-                                mode_switcher,
+                                Some("自动映射到目标 Agent 对应的权限挡位"),
+                                mode_switcher.into_any_element(),
                             ))
-                            .child(row_divider())
-                            .child(setting_row(
+                            .child(field(
                                 "推荐模型",
-                                hint(if form.agent.is_some() {
+                                Some(if form.agent.is_some() {
                                     "从目标智能体可用模型中选择，留空沿用会话当前模型"
                                 } else {
                                     "选择智能体后可下拉选择；不限定时也可手动填写模型名"
                                 }),
                                 model_control,
                             ))
-                            .when(show_thought_row, |card| {
-                                card.child(row_divider()).child(setting_row(
+                            .when(show_thought_row, |col| {
+                                col.child(field(
                                     "思考深度",
-                                    hint("切换角色时自动同步推理强度"),
-                                    thought_control,
+                                    Some("切换角色时自动同步推理强度"),
+                                    thought_control.into_any_element(),
                                 ))
                             }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                compact_button("role-studio-goto-soul")
-                                    .px_3()
-                                    .icon(IconName::FileText)
-                                    .label("编辑 SOUL.md 角色定义 →")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(f) = this.extensions.role_studio.as_mut() {
-                                            f.active_tab = RoleStudioTab::Soul;
-                                            cx.notify();
-                                        }
-                                    })),
-                            )
-                            .child(
-                                compact_button("role-studio-goto-mem")
-                                    .px_3()
-                                    .icon(IconName::Brain)
-                                    .label("管理长期记忆 →")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(f) = this.extensions.role_studio.as_mut() {
-                                            f.active_tab = RoleStudioTab::Memory;
-                                            cx.notify();
-                                        }
-                                    })),
-                            ),
                     ),
             )
             .into_any_element()
