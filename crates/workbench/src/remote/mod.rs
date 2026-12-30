@@ -2138,6 +2138,7 @@ mod bot_workspace_tests {
             root_path: bot_dir.to_string_lossy().into_owned(),
             env: ExecutionEnv::Local,
             sort_order: 0,
+            default_workflow_id: None,
             created_at: now.clone(),
             updated_at: now,
         };

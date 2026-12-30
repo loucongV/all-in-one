@@ -242,6 +242,7 @@ impl DomainTab {
 pub enum SettingsSection {
     Agent,
     Extensions,
+    RolesAndWorkflows,
     Remote,
     Terminal,
     Appearance,

@@ -257,6 +257,8 @@ pub struct WorkbenchService {
     pub(crate) iterations: RwLock<HashMap<String, crate::iteration::IterationState>>,
     pub(crate) role_injected_sig: RwLock<HashMap<String, String>>,
     pub(crate) roles_cache: RwLock<HashMap<Option<String>, Vec<crate::roles::RoleDefinition>>>,
+    pub(crate) workflows_cache:
+        RwLock<HashMap<Option<String>, Vec<crate::workflows::WorkflowDefinition>>>,
     daily_token_usage:
         RwLock<std::collections::BTreeMap<(String, &'static str), DailyTokenUsageRecord>>,
     pub(crate) remote: crate::remote::RemoteBridge,
@@ -415,6 +417,7 @@ impl WorkbenchService {
             iterations: RwLock::new(iterations),
             role_injected_sig: RwLock::new(HashMap::new()),
             roles_cache: RwLock::new(HashMap::new()),
+            workflows_cache: RwLock::new(HashMap::new()),
             daily_token_usage: RwLock::new(daily_token_usage),
             remote,
             db_kernel,
@@ -835,6 +838,7 @@ impl WorkbenchService {
             root_path,
             env,
             sort_order: next_sort_order,
+            default_workflow_id: None,
             created_at: now.clone(),
             updated_at: now,
         };
@@ -1601,6 +1605,7 @@ impl WorkbenchService {
                     root_path,
                     env,
                     sort_order: 0,
+                    default_workflow_id: None,
                     created_at: now.clone(),
                     updated_at: now,
                 };
@@ -5293,6 +5298,51 @@ mod tests {
 
         reloaded.disable_iteration(&session.id).expect("disable");
         assert!(reloaded.get_iteration(&session.id).is_none());
+
+        // Custom workflow with custom orchestrator role + project default workflow persistence.
+        let custom_wf = crate::workflows::WorkflowMeta {
+            id: "research_and_build".into(),
+            name: "调研并研发".into(),
+            description: "自定义流程".into(),
+            orchestrator_role_id: "analyst".into(),
+            stages: vec![crate::workflows::WorkflowStageDef {
+                id: "dev".into(),
+                title: "实现".into(),
+                role_id: "implementer".into(),
+                gate_mode: crate::iteration::GateMode::ManualGate,
+                max_reworks: 1,
+                default_artifact: "01-dev.md".into(),
+            }],
+            builtin: false,
+        };
+        reloaded
+            .save_workflow_definition(
+                Some(&project.id),
+                crate::roles::RoleScope::Project,
+                custom_wf,
+            )
+            .expect("save workflow");
+        assert!(reloaded.get_project(&project.id).unwrap().default_workflow_id.is_none());
+        reloaded
+            .set_project_default_workflow(&project.id, Some("research_and_build".into()))
+            .expect("set default wf");
+        assert_eq!(
+            reloaded.get_project(&project.id).unwrap().default_workflow_id.as_deref(),
+            Some("research_and_build")
+        );
+        // Enable custom workflow on a fresh session -> auto-binds custom orchestrator_role_id ("analyst").
+        let s2 = reloaded
+            .create_session(&project.id, AgentKind::Codex, Some("wf-s2".into()), false, None, Vec::new())
+            .await
+            .expect("s2");
+        let iter2 = reloaded
+            .enable_iteration(&s2.id, "research_and_build", "goal".into())
+            .expect("enable custom wf");
+        assert_eq!(iter2.stages.len(), 1);
+        assert_eq!(
+            reloaded.session_snapshot(&s2.id).unwrap().record.role_id.as_deref(),
+            Some("analyst")
+        );
 
         let _ = std::fs::remove_dir_all(&tmp_proj);
     }

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 
-const SCHEMA_VERSION: i32 = 11;
+const SCHEMA_VERSION: i32 = 12;
 
 /// Single-writer SQLite wrapper (WAL mode) shared across workspace crates.
 /// Each domain owns its tables; cross-domain access flows through public APIs.
@@ -242,11 +242,43 @@ fn configure_and_migrate(conn: &mut Connection) -> Result<()> {
         migrate_v10_to_v11(conn)?;
     }
 
+    if current < 12 {
+        migrate_v11_to_v12(conn)?;
+    }
+
     let final_version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     anyhow::ensure!(
         final_version == SCHEMA_VERSION,
         "unexpected SQLite schema version {final_version}, expected {SCHEMA_VERSION}"
     );
+    Ok(())
+}
+
+/// v12 migration:
+/// Adds nullable `default_workflow_id` to `projects` so each project can bind a default
+/// multi-role workflow template inherited automatically by newly created sessions.
+fn migrate_v11_to_v12(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let ver: i32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if ver >= 12 {
+        return Ok(());
+    }
+    let existing_cols: Vec<String> = {
+        let mut stmt = tx.prepare("PRAGMA table_info(projects)")?;
+        let cols: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .flatten()
+            .collect();
+        cols
+    };
+    if !existing_cols.is_empty() && !existing_cols.iter().any(|c| c == "default_workflow_id") {
+        tx.execute(
+            "ALTER TABLE projects ADD COLUMN default_workflow_id TEXT",
+            [],
+        )?;
+    }
+    tx.pragma_update(None, "user_version", 12)?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -1199,6 +1231,18 @@ mod tests {
         )?;
         assert_eq!(role_id.as_deref(), Some("implementer"));
         assert_eq!(iter_status, "active");
+
+        // Verify v12 column `projects.default_workflow_id` is available and nullable.
+        conn.execute(
+            "UPDATE projects SET default_workflow_id = 'standard_dev' WHERE id = 'p1'",
+            [],
+        )?;
+        let wf_id: Option<String> = conn.query_row(
+            "SELECT default_workflow_id FROM projects WHERE id = 'p1'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(wf_id.as_deref(), Some("standard_dev"));
         Ok(())
     }
 }

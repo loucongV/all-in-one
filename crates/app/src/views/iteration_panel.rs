@@ -6,8 +6,8 @@
 //! approval/rejection gate bar whenever a stage pauses in `WaitingGate`.
 
 use aio_workbench::{
-    GateMode, IterationState, IterationStatus, StageStatus, builtin_iteration_templates,
-    iteration_template_by_id, list_iteration_artifacts,
+    GateMode, IterationState, IterationStatus, StageStatus, iteration_template_by_id,
+    list_iteration_artifacts,
 };
 use gpui::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -68,8 +68,13 @@ impl AioApp {
             IterationStatus::Completed => ("已完成", BadgeTone::Green),
             IterationStatus::Paused => ("已暂停", BadgeTone::Neutral),
         };
-        let template_name = iteration_template_by_id(&iter.template_id)
-            .map(|t| t.name.to_owned())
+        let template_name = self
+            .service
+            .resolve_workflow_for_project(project_id.as_deref(), &iter.template_id)
+            .map(|w| w.meta.name)
+            .or_else(|| {
+                iteration_template_by_id(&iter.template_id).map(|t| t.name.to_owned())
+            })
             .unwrap_or_else(|| iter.template_id.clone());
         let sid_disable = iter_sid.clone();
         let waiting_stage = (iter.status == IterationStatus::WaitingGate)
@@ -545,6 +550,11 @@ impl AioApp {
 
     fn render_iteration_empty_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let sid = self.selected_session_id.clone();
+        let project_id = sid
+            .as_deref()
+            .and_then(|id| self.service.session_record(id))
+            .map(|r| r.project_id);
+        let workflows = self.service.list_workflows_for_project(project_id.as_deref());
         div()
             .flex_1()
             .id("iteration-empty-scroll")
@@ -557,11 +567,11 @@ impl AioApp {
                 div()
                     .text_size(text_caption())
                     .text_color(c(TEXT_SECONDARY))
-                    .child("当前会话尚未开启迭代编排。选择一个模板即可升级为多角色协作流程："),
+                    .child("当前会话尚未绑定协作流程。选择一套流程即可按阶段编排多角色协作："),
             )
             .when_some(sid, |col, session_id| {
-                col.children(builtin_iteration_templates().iter().map(|tpl| {
-                    let tid = tpl.id;
+                col.children(workflows.into_iter().map(|wf| {
+                    let tid = wf.meta.id.clone();
                     let sid_c = session_id.clone();
                     div()
                         .id(SharedString::from(format!("iter-empty-tpl-{tid}")))
@@ -576,21 +586,23 @@ impl AioApp {
                         .flex_col()
                         .gap_1()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.enable_iteration_for_session(sid_c.clone(), tid, cx);
+                            this.enable_iteration_for_session(sid_c.clone(), &tid, cx);
                         }))
                         .child(
                             div()
                                 .text_size(text_caption())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(c(TEXT_PRIMARY))
-                                .child(tpl.name),
+                                .child(wf.meta.name),
                         )
-                        .child(
-                            div()
-                                .text_size(text_micro())
-                                .text_color(c(TEXT_MUTED))
-                                .child(tpl.description),
-                        )
+                        .when(!wf.meta.description.is_empty(), |c_box| {
+                            c_box.child(
+                                div()
+                                    .text_size(text_micro())
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(wf.meta.description),
+                            )
+                        })
                 }))
             })
     }

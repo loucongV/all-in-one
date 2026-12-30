@@ -3,6 +3,7 @@ mod appearance;
 mod cli_picker;
 mod extensions;
 pub(crate) mod roles;
+pub(crate) mod workflows;
 
 pub use extensions::ExtensionsEditorState;
 
@@ -181,6 +182,8 @@ impl AioApp {
                         });
                     } else if section == SettingsSection::Extensions {
                         this.open_extensions_settings(cx);
+                    } else if section == SettingsSection::RolesAndWorkflows {
+                        this.sync_team_settings_scope(cx);
                     }
                     cx.notify();
                 }))
@@ -233,8 +236,14 @@ impl AioApp {
                     .child(nav_item(
                         "settings-nav-extensions",
                         IconName::Sparkles,
-                        "MCP、Skills 与角色",
+                        "MCP 与 Skills",
                         SettingsSection::Extensions,
+                    ))
+                    .child(nav_item(
+                        "settings-nav-roles-workflows",
+                        IconName::ListTree,
+                        "角色与流程",
+                        SettingsSection::RolesAndWorkflows,
                     ))
                     .child(nav_item(
                         "settings-nav-remote",
@@ -286,14 +295,17 @@ impl AioApp {
         let page = match self.settings_section {
             SettingsSection::Agent => self.render_agent_settings_page(cx),
             SettingsSection::Extensions => self.render_extensions_settings_page(cx),
+            SettingsSection::RolesAndWorkflows => {
+                self.render_roles_and_workflows_settings_page(cx)
+            }
             SettingsSection::Remote => self.render_remote_settings_page(cx),
             SettingsSection::Terminal => self.terminal_options(cx),
             SettingsSection::Appearance => self.render_appearance_settings_page(cx),
             SettingsSection::Shortcuts => self.render_shortcuts_settings_page(cx),
         };
 
-        let is_full_bleed = self.settings_section == SettingsSection::Extensions
-            && self.extensions.is_role_studio_open();
+        let is_full_bleed = self.settings_section == SettingsSection::RolesAndWorkflows
+            && self.extensions.is_team_studio_open();
 
         div()
             .flex_1()

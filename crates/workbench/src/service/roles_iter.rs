@@ -15,6 +15,11 @@ use crate::iteration::{
 };
 use crate::models::{SessionRecord, SessionStatus, TimelineItem, WorkbenchEvent};
 use crate::remote::is_internal_project_id;
+use crate::workflows::{
+    WorkflowDefinition, WorkflowMeta, delete_workflow, ensure_builtin_workflows_seeded,
+    list_workflows, list_workflows_in_scope, load_workflow, reset_builtin_workflow,
+    sanitize_workflow_id, save_workflow,
+};
 use crate::roles::{
     BUILTIN_ROLE_COORDINATOR, RoleDefinition, RoleImportReport, RoleMeta, RoleScope,
     build_role_prompt_block, delete_role, delete_role_topic_memory, ensure_builtin_roles_seeded,
@@ -39,6 +44,10 @@ impl WorkbenchService {
         self.app_data_root.join("roles")
     }
 
+    pub fn global_workflows_dir(&self) -> PathBuf {
+        self.app_data_root.join("workflows")
+    }
+
     pub fn iterations_root_dir(&self) -> PathBuf {
         self.app_data_root.join("iterations")
     }
@@ -50,6 +59,140 @@ impl WorkbenchService {
         let proj = self.get_project(project_id)?;
         let host_root = proj.env.to_host_path(&proj.root_path);
         Some(host_root.join(".aio").join("roles"))
+    }
+
+    pub fn project_workflows_dir(&self, project_id: &str) -> Option<PathBuf> {
+        if is_internal_project_id(project_id) {
+            return None;
+        }
+        let proj = self.get_project(project_id)?;
+        let host_root = proj.env.to_host_path(&proj.root_path);
+        Some(host_root.join(".aio").join("workflows"))
+    }
+
+    pub fn invalidate_workflows_cache(&self) {
+        if let Ok(mut cache) = self.workflows_cache.write() {
+            cache.clear();
+        }
+    }
+
+    pub fn list_workflows_for_project(&self, project_id: Option<&str>) -> Vec<WorkflowDefinition> {
+        let key = project_id.map(str::to_owned);
+        if let Ok(cache) = self.workflows_cache.read()
+            && let Some(hit) = cache.get(&key)
+        {
+            return hit.clone();
+        }
+        let global = self.global_workflows_dir();
+        let proj_dir = project_id.and_then(|pid| self.project_workflows_dir(pid));
+        let loaded = list_workflows(&global, proj_dir.as_deref()).unwrap_or_default();
+        if let Ok(mut cache) = self.workflows_cache.write() {
+            cache.insert(key, loaded.clone());
+        }
+        loaded
+    }
+
+    pub fn list_workflows_by_scope(
+        &self,
+        project_id: Option<&str>,
+        scope: RoleScope,
+    ) -> Vec<WorkflowDefinition> {
+        let global = self.global_workflows_dir();
+        let proj_dir = project_id.and_then(|pid| self.project_workflows_dir(pid));
+        list_workflows_in_scope(&global, proj_dir.as_deref(), scope).unwrap_or_default()
+    }
+
+    pub fn resolve_workflow_for_project(
+        &self,
+        project_id: Option<&str>,
+        workflow_id: &str,
+    ) -> Option<WorkflowDefinition> {
+        let global = self.global_workflows_dir();
+        let proj_dir = project_id.and_then(|pid| self.project_workflows_dir(pid));
+        load_workflow(&global, proj_dir.as_deref(), workflow_id)
+            .ok()
+            .flatten()
+    }
+
+    pub fn save_workflow_definition(
+        &self,
+        project_id: Option<&str>,
+        scope: RoleScope,
+        meta: WorkflowMeta,
+    ) -> Result<WorkflowDefinition> {
+        let global = self.global_workflows_dir();
+        let _ = ensure_builtin_workflows_seeded(&global);
+        let target_dir = match scope {
+            RoleScope::Global => global.clone(),
+            RoleScope::Project => project_id
+                .and_then(|pid| self.project_workflows_dir(pid))
+                .ok_or_else(|| anyhow!("请先选择一个代码项目以保存项目级流程"))?,
+        };
+        let saved = save_workflow(&target_dir, scope, meta, &global)?;
+        self.invalidate_workflows_cache();
+        let _ = self.events_tx.send(WorkbenchEvent::ProjectsChanged);
+        Ok(saved)
+    }
+
+    pub fn delete_workflow_definition(
+        &self,
+        project_id: Option<&str>,
+        scope: RoleScope,
+        workflow_id: &str,
+    ) -> Result<()> {
+        let global = self.global_workflows_dir();
+        let target_dir = match scope {
+            RoleScope::Global => global,
+            RoleScope::Project => project_id
+                .and_then(|pid| self.project_workflows_dir(pid))
+                .ok_or_else(|| anyhow!("未找到当前项目流程目录"))?,
+        };
+        delete_workflow(&target_dir, scope, workflow_id)?;
+        self.invalidate_workflows_cache();
+        let _ = self.events_tx.send(WorkbenchEvent::ProjectsChanged);
+        Ok(())
+    }
+
+    pub fn reset_builtin_workflow_definition(
+        &self,
+        workflow_id: &str,
+    ) -> Result<WorkflowDefinition> {
+        let global = self.global_workflows_dir();
+        let restored = reset_builtin_workflow(&global, workflow_id)?;
+        self.invalidate_workflows_cache();
+        let _ = self.events_tx.send(WorkbenchEvent::ProjectsChanged);
+        Ok(restored)
+    }
+
+    /// Binds or clears a project's default workflow template (`None` = lightweight session).
+    pub fn set_project_default_workflow(
+        &self,
+        project_id: &str,
+        workflow_id: Option<String>,
+    ) -> Result<()> {
+        let normalized = match workflow_id {
+            Some(raw) if !raw.trim().is_empty() => {
+                let id = sanitize_workflow_id(&raw)?;
+                if self
+                    .resolve_workflow_for_project(Some(project_id), &id)
+                    .is_none()
+                {
+                    bail!("未找到流程 `{id}`");
+                }
+                Some(id)
+            }
+            _ => None,
+        };
+        self.repo
+            .update_project_default_workflow(project_id, normalized.as_deref())?;
+        {
+            let mut projects = self.projects.write().unwrap();
+            if let Some(p) = projects.iter_mut().find(|p| p.id == project_id) {
+                p.default_workflow_id = normalized;
+            }
+        }
+        let _ = self.events_tx.send(WorkbenchEvent::ProjectsChanged);
+        Ok(())
     }
 
     pub fn invalidate_roles_cache(&self) {
@@ -581,12 +724,28 @@ impl WorkbenchService {
         } else {
             goal
         };
-        let iter = IterationState::new_from_template(
-            session_id,
-            template_id,
-            effective_goal,
-            &artifacts_dir,
-        )?;
+        let resolved_wf =
+            self.resolve_workflow_for_project(Some(&snap.record.project_id), template_id);
+        let (iter, orchestrator_role_id) = match resolved_wf {
+            Some(wf) => (
+                IterationState::new_from_workflow(
+                    session_id,
+                    &wf.meta,
+                    effective_goal,
+                    &artifacts_dir,
+                )?,
+                wf.meta.orchestrator_role_id,
+            ),
+            None => (
+                IterationState::new_from_template(
+                    session_id,
+                    template_id,
+                    effective_goal,
+                    &artifacts_dir,
+                )?,
+                BUILTIN_ROLE_COORDINATOR.to_owned(),
+            ),
+        };
         self.repo.upsert_iteration(&iter)?;
         self.iterations
             .write()
@@ -594,7 +753,7 @@ impl WorkbenchService {
             .insert(session_id.to_owned(), iter.clone());
 
         if snap.record.role_id.is_none() {
-            let _ = self.set_session_role(session_id, Some(BUILTIN_ROLE_COORDINATOR.to_owned()));
+            let _ = self.set_session_role(session_id, Some(orchestrator_role_id));
         }
         let _ = self.events_tx.send(WorkbenchEvent::SessionsChanged);
         Ok(iter)

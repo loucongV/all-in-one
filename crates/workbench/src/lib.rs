@@ -34,6 +34,7 @@ pub mod terminal;
 pub mod todo;
 pub mod vault;
 pub mod wiki;
+pub mod workflows;
 
 pub use aio_agent::AgentKind;
 pub use installer::{
@@ -89,6 +90,12 @@ pub use vault::{
     VaultTerminalBinding, VaultTerminalContext, extract_command_variables,
     format_vault_entry_for_agent, format_vault_ref_badge, parse_tags,
     rank_terminal_secret_candidates, render_command_template, score_vault_entry,
+};
+pub use workflows::{
+    BUILTIN_WORKFLOW_IDS, WorkflowDefinition, WorkflowMeta, WorkflowStageDef,
+    builtin_workflow_seed, delete_workflow, ensure_builtin_workflows_seeded,
+    is_builtin_workflow_id, list_workflows, list_workflows_in_scope, load_workflow,
+    reset_builtin_workflow, sanitize_workflow_id, save_workflow,
 };
 pub use wiki::{
     WIKI_PROJECT_ID, WikiAiTaskKind, WikiDocument, WikiDocumentSummary, WikiLinkRef, WikiSearchHit,

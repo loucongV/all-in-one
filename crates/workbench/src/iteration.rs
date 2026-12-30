@@ -292,6 +292,49 @@ pub enum StageAdvanceOutcome {
 }
 
 impl IterationState {
+    pub fn new_from_workflow(
+        session_id: impl Into<String>,
+        workflow: &crate::workflows::WorkflowMeta,
+        goal: impl Into<String>,
+        artifacts_dir: &Path,
+    ) -> Result<Self> {
+        if workflow.stages.is_empty() {
+            bail!("流程 `{}` 未配置任何阶段", workflow.id);
+        }
+        let now = chrono::Utc::now().to_rfc3339();
+        let stages = workflow
+            .stages
+            .iter()
+            .map(|spec| IterationStageState {
+                id: spec.id.clone(),
+                title: spec.title.clone(),
+                role_id: spec.role_id.clone(),
+                gate_mode: spec.gate_mode,
+                max_reworks: spec.max_reworks,
+                rework_count: 0,
+                status: StageStatus::Pending,
+                sub_session_id: None,
+                default_artifact: spec.default_artifact.clone(),
+                artifact_files: Vec::new(),
+                summary: None,
+                last_feedback: None,
+                started_at: None,
+                finished_at: None,
+            })
+            .collect();
+        Ok(Self {
+            session_id: session_id.into(),
+            template_id: workflow.id.clone(),
+            goal: goal.into(),
+            status: IterationStatus::Active,
+            active_stage_index: 0,
+            stages,
+            artifacts_dir: artifacts_dir.to_string_lossy().into_owned(),
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
     pub fn new_from_template(
         session_id: impl Into<String>,
         template_id: &str,

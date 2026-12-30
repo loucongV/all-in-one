@@ -198,6 +198,7 @@ mod tests {
             root_path: "/tmp/demo".into(),
             env: aio_platform::ExecutionEnv::Local,
             sort_order: 0,
+            default_workflow_id: None,
             created_at: now.clone(),
             updated_at: now.clone(),
         };

@@ -53,7 +53,6 @@ pub enum ExtensionsSubTab {
     #[default]
     Mcp,
     Skills,
-    Roles,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -87,6 +86,10 @@ pub(super) enum PendingDelete {
     Skill(String),
     Role {
         role_id: String,
+        scope: aio_workbench::RoleScope,
+    },
+    Workflow {
+        workflow_id: String,
         scope: aio_workbench::RoleScope,
     },
 }
@@ -148,9 +151,13 @@ pub struct ExtensionsEditorState {
     skill_body_input: Entity<TextareaState>,
     skill_preview_cache: MarkdownTextViewCache,
 
-    // Role studio (full-page in-place editor under Settings → 角色)
+    // Dedicated「角色与流程」settings state (decoupled from MCP/Skills)
+    pub(super) team_tab: super::workflows::TeamSubTab,
+    pub(super) team_scope: ExtensionScope,
     pub(super) role_studio: Option<super::roles::RoleFormState>,
     pub(super) role_inputs: super::roles::RoleEditorInputs,
+    pub(super) workflow_studio: Option<super::workflows::WorkflowFormState>,
+    pub(super) workflow_inputs: super::workflows::WorkflowEditorInputs,
 }
 
 impl ExtensionsEditorState {
@@ -216,13 +223,19 @@ impl ExtensionsEditorState {
                     .placeholder("# 技能说明\n\n写明执行步骤、约束与验收方式…")
             }),
             skill_preview_cache: MarkdownTextViewCache::default(),
+            team_tab: super::workflows::TeamSubTab::Workflows,
+            team_scope: ExtensionScope::Global,
             role_studio: None,
             role_inputs: super::roles::RoleEditorInputs::new(highlighter_factory, window, cx),
+            workflow_studio: None,
+            workflow_inputs: super::workflows::WorkflowEditorInputs::new(window, cx),
         }
     }
 
-    pub fn is_role_studio_open(&self) -> bool {
-        self.tab == ExtensionsSubTab::Roles && self.role_studio.is_some()
+    pub fn is_team_studio_open(&self) -> bool {
+        (self.team_tab == super::workflows::TeamSubTab::Roles && self.role_studio.is_some())
+            || (self.team_tab == super::workflows::TeamSubTab::Workflows
+                && self.workflow_studio.is_some())
     }
 
     pub fn close_editor(&mut self) {
@@ -2781,14 +2794,10 @@ impl AioApp {
         &self,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.extensions.is_role_studio_open() {
-            return self.render_role_studio_page(cx);
-        }
         let env = self.extensions.env.clone();
         let tab = self.extensions.tab;
         let mcp_count = self.extensions.snapshot.mcp_servers.len();
         let skill_count = self.extensions.snapshot.skills.len();
-        let role_count = self.visible_roles_in_extensions().len();
 
         let mut env_options: Vec<(ExecutionEnv, String)> =
             vec![(ExecutionEnv::Local, ExecutionEnv::current_local_label())];
@@ -2826,17 +2835,6 @@ impl AioApp {
                         cx.notify();
                     }))
                     .child(format!("Skills ({skill_count})")),
-            )
-            .child(
-                segmented_item("ext-tab-roles", tab == ExtensionsSubTab::Roles)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.extensions.tab = ExtensionsSubTab::Roles;
-                        this.extensions.editor = None;
-                        this.extensions.pending_delete = None;
-                        this.extensions.error = None;
-                        cx.notify();
-                    }))
-                    .child(format!("角色 ({role_count})")),
             );
 
         let error_msg = self
@@ -2869,7 +2867,7 @@ impl AioApp {
                             .line_height(crate::theme::lh_title())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(TEXT_PRIMARY))
-                            .child("MCP、Skills 与角色"),
+                            .child("MCP 与 Skills"),
                     )
                     .when(env_options.len() > 1, |d| {
                         d.child(segmented_track().children(env_options.into_iter().map(
@@ -2924,9 +2922,6 @@ impl AioApp {
                                             this.open_new_skill_form(window, cx);
                                         })),
                                 )
-                            })
-                            .when(tab == ExtensionsSubTab::Roles, |bar| {
-                                bar.child(self.render_roles_toolbar_actions(cx))
                             }),
                     ),
             )
@@ -2967,7 +2962,6 @@ impl AioApp {
             .child(match tab {
                 ExtensionsSubTab::Mcp => self.render_mcp_list_card(cx).into_any_element(),
                 ExtensionsSubTab::Skills => self.render_skills_list_card(cx).into_any_element(),
-                ExtensionsSubTab::Roles => self.render_roles_list_card(cx).into_any_element(),
             })
             .into_any_element()
     }

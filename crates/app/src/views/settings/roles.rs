@@ -28,7 +28,8 @@ use gpui_component::{
     menu::{DropdownMenu as _, PopupMenuItem},
 };
 
-use super::extensions::{ExtensionsSubTab, PendingDelete};
+use super::extensions::PendingDelete;
+use super::workflows::TeamSubTab;
 use super::{row_divider, setting_row};
 use crate::app_view::{AioApp, DomainTab, SettingsSection};
 use crate::theme::{
@@ -196,18 +197,20 @@ pub(crate) fn role_mode_label(mode: &str) -> &'static str {
 }
 
 impl AioApp {
-    /// Opens Settings → Extensions directly onto the `角色` sub-tab.
+    /// Opens Settings → 角色与流程 directly onto the `角色` sub-tab.
     pub fn open_roles_settings(&mut self, cx: &mut Context<Self>) {
         self.close_modal(cx);
-        self.settings_section = SettingsSection::Extensions;
+        self.settings_section = SettingsSection::RolesAndWorkflows;
         self.transition_domain_to(DomainTab::Settings, cx);
-        self.open_extensions_settings(cx);
-        self.extensions.tab = ExtensionsSubTab::Roles;
+        self.sync_team_settings_scope(cx);
+        self.extensions.team_tab = TeamSubTab::Roles;
+        self.extensions.role_studio = None;
+        self.extensions.workflow_studio = None;
         cx.notify();
     }
 
     pub(super) fn extensions_role_scope(&self) -> (Option<String>, RoleScope) {
-        match &self.extensions.scope {
+        match &self.extensions.team_scope {
             ExtensionScope::Global => (None, RoleScope::Global),
             ExtensionScope::Project { project_id, .. } => {
                 (Some(project_id.clone()), RoleScope::Project)

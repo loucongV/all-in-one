@@ -1365,6 +1365,20 @@ impl AioApp {
                                                     .into_any_element()
                                                 } else {
                                                     let sid_iter = subbar_sid.clone();
+                                                    let workflows_for_pop: Vec<(String, String, String)> = self
+                                                        .service
+                                                        .list_workflows_for_project(Some(
+                                                            &snap.record.project_id,
+                                                        ))
+                                                        .into_iter()
+                                                        .map(|w| {
+                                                            (
+                                                                w.meta.id,
+                                                                w.meta.name,
+                                                                w.meta.description,
+                                                            )
+                                                        })
+                                                        .collect();
                                                     let weak_iter = cx.entity().downgrade();
                                                     Popover::new("subbar-iteration-enable-pop")
                                                         .anchor(Anchor::TopRight)
@@ -1376,7 +1390,7 @@ impl AioApp {
                                                                 .compact()
                                                                 .h(px(26.0))
                                                                 .px_2()
-                                                                .tooltip("将当前会话升级为多阶段角色迭代编排")
+                                                                .tooltip("将当前会话升级为多阶段角色流程编排")
                                                                 .child(
                                                                     div()
                                                                         .flex()
@@ -1397,23 +1411,23 @@ impl AioApp {
                                                                                 TEXT_SECONDARY,
                                                                             )),
                                                                         )
-                                                                        .child("迭代"),
+                                                                        .child("流程"),
                                                                 ),
                                                         )
                                                         .content(move |_, _, cx| {
                                                             let pop = cx.entity();
                                                             let mut panel = crate::ui::menu_panel()
-                                                                .w(px(288.0))
+                                                                .w(px(296.0))
                                                                 .p_2()
                                                                 .gap_1()
                                                                 .child(
                                                                     crate::ui::menu_section_header(
-                                                                        "开启多角色迭代编排",
+                                                                        "选择并开启协作流程",
                                                                         None,
                                                                     ),
                                                                 );
-                                                            for tpl in aio_workbench::builtin_iteration_templates() {
-                                                                let tid = tpl.id;
+                                                            for (tid, tname, tdesc) in &workflows_for_pop {
+                                                                let tid_c = tid.clone();
                                                                 let sid_c = sid_iter.clone();
                                                                 let weak_c = weak_iter.clone();
                                                                 let pop_c = pop.clone();
@@ -1451,7 +1465,7 @@ impl AioApp {
                                                                                         |app, cx| {
                                                                                             app.enable_iteration_for_session(
                                                                                                 sid_c.clone(),
-                                                                                                tid,
+                                                                                                &tid_c,
                                                                                                 cx,
                                                                                             );
                                                                                         },
@@ -1463,14 +1477,16 @@ impl AioApp {
                                                                                 .text_size(crate::theme::text_caption())
                                                                                 .font_weight(gpui::FontWeight::MEDIUM)
                                                                                 .text_color(c(TEXT_PRIMARY))
-                                                                                .child(tpl.name),
+                                                                                .child(tname.clone()),
                                                                         )
-                                                                        .child(
-                                                                            div()
-                                                                                .text_size(crate::theme::text_micro())
-                                                                                .text_color(c(TEXT_MUTED))
-                                                                                .child(tpl.description),
-                                                                        ),
+                                                                        .when(!tdesc.is_empty(), |col| {
+                                                                            col.child(
+                                                                                div()
+                                                                                    .text_size(crate::theme::text_micro())
+                                                                                    .text_color(c(TEXT_MUTED))
+                                                                                    .child(tdesc.clone()),
+                                                                            )
+                                                                        }),
                                                                 );
                                                             }
                                                             panel

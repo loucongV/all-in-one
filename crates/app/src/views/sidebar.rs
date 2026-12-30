@@ -68,6 +68,8 @@ impl gpui::Render for DraggedProject {
 pub struct ProjectMenuTarget {
     pub project_id: String,
     pub root_path: String,
+    pub default_workflow_id: Option<String>,
+    pub available_workflows: Vec<(String, String)>,
     pub can_move_top: bool,
     pub can_move_up: bool,
     pub can_move_down: bool,
@@ -247,9 +249,17 @@ impl AioApp {
                         let proj_name_drag = proj.name.clone();
                         let pid_empty_new = proj.id.clone();
                         let can_drag = !is_filtering && visible_projects_count > 1;
+                        let available_workflows: Vec<(String, String)> = self
+                            .service
+                            .list_workflows_for_project(Some(&proj.id))
+                            .into_iter()
+                            .map(|w| (w.meta.id, w.meta.name))
+                            .collect();
                         let menu_target = ProjectMenuTarget {
                             project_id: proj.id.clone(),
                             root_path: proj.root_path.clone(),
+                            default_workflow_id: proj.default_workflow_id.clone(),
+                            available_workflows,
                             can_move_top: !is_filtering && row_idx > 1,
                             can_move_up: !is_filtering && row_idx > 0,
                             can_move_down: !is_filtering && row_idx + 1 < visible_projects_count,
@@ -1181,9 +1191,11 @@ fn build_project_menu_panel(
 ) -> gpui::Div {
     let pid = target.project_id;
     let root_path = target.root_path;
+    let default_wf = target.default_workflow_id;
+    let workflows = target.available_workflows;
 
-    menu_panel()
-        .min_w(px(216.0))
+    let mut panel = menu_panel()
+        .min_w(px(232.0))
         .child(
             menu_item_row(SharedString::from(format!("{prefix}-new-{pid}")), false)
                 .on_click(menu_action_handler(&weak_app, &dismiss, {
@@ -1203,6 +1215,61 @@ fn build_project_menu_panel(
                     }
                 }))
                 .child(menu_label(IconName::FolderOpen, TEXT_SECONDARY, "打开工作区")),
+        )
+        .child(menu_divider())
+        .child(crate::ui::menu_section_header("默认流程", None))
+        .child(
+            menu_item_row(
+                SharedString::from(format!("{prefix}-wf-none-{pid}")),
+                default_wf.is_none(),
+            )
+            .justify_between()
+            .on_click(menu_action_handler(&weak_app, &dismiss, {
+                let pid = pid.clone();
+                move |this, _, cx| {
+                    this.set_project_default_workflow_ui(pid.clone(), None, cx);
+                }
+            }))
+            .child(menu_label(IconName::Circle, TEXT_MUTED, "无（轻量会话）"))
+            .when(default_wf.is_none(), |r| {
+                r.child(icon(IconName::Check, 12.0).text_color(c(ACCENT_BLUE)))
+            }),
+        );
+
+    for (wf_id, wf_name) in workflows {
+        let active = default_wf.as_deref() == Some(wf_id.as_str());
+        let pid_c = pid.clone();
+        let wf_c = wf_id.clone();
+        panel = panel.child(
+            menu_item_row(
+                SharedString::from(format!("{prefix}-wf-{wf_id}-{pid}")),
+                active,
+            )
+            .justify_between()
+            .on_click(menu_action_handler(&weak_app, &dismiss, move |this, _, cx| {
+                this.set_project_default_workflow_ui(pid_c.clone(), Some(wf_c.clone()), cx);
+            }))
+            .child(menu_label(
+                IconName::ListTree,
+                if active { ACCENT_BLUE } else { TEXT_SECONDARY },
+                wf_name,
+            ))
+            .when(active, |r| {
+                r.child(icon(IconName::Check, 12.0).text_color(c(ACCENT_BLUE)))
+            }),
+        );
+    }
+
+    panel
+        .child(
+            menu_item_row(SharedString::from(format!("{prefix}-wf-manage-{pid}")), false)
+                .on_click(menu_action_handler(&weak_app, &dismiss, {
+                    let pid = pid.clone();
+                    move |this, _, cx| {
+                        this.open_workflows_settings(Some(pid.clone()), cx);
+                    }
+                }))
+                .child(menu_label(IconName::Settings, TEXT_MUTED, "管理流程与角色…")),
         )
         .child(menu_divider())
         .when(target.can_move_up, |panel| {

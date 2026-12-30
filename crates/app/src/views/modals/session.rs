@@ -90,6 +90,11 @@ impl AioApp {
             );
         }
 
+        let workflows = self.service.list_workflows_for_project(Some(project_id));
+        let proj_default_wf = self
+            .service
+            .get_project(project_id)
+            .and_then(|p| p.default_workflow_id);
         let mut iter_row = div().flex().flex_wrap().items_center().gap_1p5().child(
             chip(
                 SharedString::from("new-sess-iter-none"),
@@ -102,21 +107,34 @@ impl AioApp {
                 cx.notify();
             })),
         );
-        for tpl in aio_workbench::builtin_iteration_templates() {
-            let tid = tpl.id;
-            let active = cur_tpl.as_deref() == Some(tid);
+        for wf in workflows {
+            let tid = wf.meta.id.clone();
+            let orch_role_id = wf.meta.orchestrator_role_id.clone();
+            let active = cur_tpl.as_deref() == Some(tid.as_str());
+            let is_default = proj_default_wf.as_deref() == Some(tid.as_str());
+            let label = if is_default {
+                format!("{} (默认)", wf.meta.name)
+            } else {
+                wf.meta.name.clone()
+            };
+            let pid_for_role = project_id.to_owned();
             iter_row = iter_row.child(
                 chip(
                     SharedString::from(format!("new-sess-iter-{tid}")),
                     active,
                     None,
-                    tpl.name.to_owned(),
+                    label,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.new_session_iter_template = Some(tid.to_owned());
-                    if this.new_session_role_id.is_none() {
-                        this.new_session_role_id =
-                            Some(aio_workbench::BUILTIN_ROLE_COORDINATOR.to_owned());
+                    this.new_session_iter_template = Some(tid.clone());
+                    this.new_session_role_id = Some(orch_role_id.clone());
+                    if let Some(role) = this
+                        .service
+                        .resolve_role_for_project(Some(&pid_for_role), &orch_role_id)
+                        && let Some(a) = role.meta.agent
+                        && this.service.is_agent_enabled(a)
+                    {
+                        this.session_agent = a;
                     }
                     cx.notify();
                 })),
@@ -132,16 +150,16 @@ impl AioApp {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(field_label("角色", Some("可选 · 自动联动智能体与权限"), false))
-                    .child(role_row),
+                    .child(field_label("协作流程", Some("自动带出对应编排者角色"), false))
+                    .child(iter_row),
             )
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(field_label("协作模式", Some("可随时在会话内开启或退出"), false))
-                    .child(iter_row),
+                    .child(field_label("角色", Some("可选 · 自动联动智能体与权限"), false))
+                    .child(role_row),
             )
     }
 

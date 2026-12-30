@@ -2451,6 +2451,26 @@ impl AioApp {
         self.new_session_role_id = None;
         self.new_session_iter_template = None;
         self.session_agent = self.service.agent_settings().default;
+        // Inherit the project's bound default workflow + its designated orchestrator role.
+        if let Some(wf_id) = self
+            .service
+            .get_project(&project_id)
+            .and_then(|p| p.default_workflow_id)
+            && let Some(wf) = self
+                .service
+                .resolve_workflow_for_project(Some(&project_id), &wf_id)
+        {
+            self.new_session_iter_template = Some(wf.meta.id.clone());
+            self.new_session_role_id = Some(wf.meta.orchestrator_role_id.clone());
+            if let Some(role) = self
+                .service
+                .resolve_role_for_project(Some(&project_id), &wf.meta.orchestrator_role_id)
+                && let Some(pref_agent) = role.meta.agent
+                && self.service.is_agent_enabled(pref_agent)
+            {
+                self.session_agent = pref_agent;
+            }
+        }
         for kind in self.service.agent_settings().enabled() {
             self.service
                 .refresh_agent(kind, Some(project_id.clone()), false);
@@ -3370,13 +3390,23 @@ impl AioApp {
             .session_snapshot(&session_id)
             .map(|s| s.record.title)
             .unwrap_or_default();
+        let pid_for_name = self
+            .service
+            .session_record(&session_id)
+            .map(|r| r.project_id);
         match self.service.enable_iteration(&session_id, template_id, goal) {
             Ok(iter) => {
                 self.collapsed_iteration_parents.remove(&session_id);
                 self.open_inspector_tab(InspectorTab::Iteration, cx);
-                let tpl_name = aio_workbench::iteration_template_by_id(&iter.template_id)
-                    .map(|t| t.name)
-                    .unwrap_or(&iter.template_id);
+                let tpl_name = self
+                    .service
+                    .resolve_workflow_for_project(pid_for_name.as_deref(), &iter.template_id)
+                    .map(|w| w.meta.name)
+                    .or_else(|| {
+                        aio_workbench::iteration_template_by_id(&iter.template_id)
+                            .map(|t| t.name.to_owned())
+                    })
+                    .unwrap_or_else(|| iter.template_id.clone());
                 self.show_toast(format!("已开启迭代编排（{tpl_name}）"), cx);
             }
             Err(err) => {

@@ -50,7 +50,7 @@ impl WorkbenchRepo {
     pub fn list_projects(&self) -> Result<Vec<ProjectRecord>> {
         self.db.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, name, root_path, env_json, sort_order, created_at, updated_at
+                "SELECT id, name, root_path, env_json, sort_order, default_workflow_id, created_at, updated_at
                  FROM projects ORDER BY sort_order ASC, updated_at DESC, id ASC",
             )?;
             let rows = stmt.query_map([], |row| {
@@ -68,8 +68,9 @@ impl WorkbenchRepo {
                     root_path: row.get(2)?,
                     env,
                     sort_order: row.get(4)?,
-                    created_at: row.get(5)?,
-                    updated_at: row.get(6)?,
+                    default_workflow_id: row.get(5)?,
+                    created_at: row.get(6)?,
+                    updated_at: row.get(7)?,
                 })
             })?;
             let mut out = Vec::new();
@@ -84,13 +85,14 @@ impl WorkbenchRepo {
         let env_json = serde_json::to_string(&project.env)?;
         self.db.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO projects (id, name, root_path, env_json, sort_order, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "INSERT INTO projects (id, name, root_path, env_json, sort_order, default_workflow_id, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(id) DO UPDATE SET
                    name = excluded.name,
                    root_path = excluded.root_path,
                    env_json = excluded.env_json,
                    sort_order = excluded.sort_order,
+                   default_workflow_id = excluded.default_workflow_id,
                    updated_at = excluded.updated_at",
                 params![
                     project.id,
@@ -98,9 +100,25 @@ impl WorkbenchRepo {
                     project.root_path,
                     env_json,
                     project.sort_order,
+                    project.default_workflow_id,
                     project.created_at,
                     project.updated_at
                 ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn update_project_default_workflow(
+        &self,
+        project_id: &str,
+        workflow_id: Option<&str>,
+    ) -> Result<()> {
+        let now = chrono::Utc::now().to_rfc3339();
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE projects SET default_workflow_id = ?1, updated_at = ?2 WHERE id = ?3",
+                params![workflow_id, now, project_id],
             )?;
             Ok(())
         })
