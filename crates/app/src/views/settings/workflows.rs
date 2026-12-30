@@ -490,9 +490,10 @@ impl AioApp {
         }
         let canvas_focus = cx.focus_handle();
         let initial_zoom = match stages.len() {
-            0..=2 => 0.96,
-            3 => 0.84,
-            _ => 0.72,
+            0..=2 => 0.90,
+            3 => 0.74,
+            4 => 0.64,
+            _ => 0.54,
         };
         self.extensions.error = None;
         self.extensions.workflow_studio = Some(WorkflowFormState {
@@ -556,7 +557,7 @@ impl AioApp {
 
             let (shift_x, shift_y) = match f.layout_dir {
                 WorkflowLayoutDir::Horizontal => (304.0_f32, 0.0_f32),
-                WorkflowLayoutDir::Vertical => (0.0_f32, 166.0_f32),
+                WorkflowLayoutDir::Vertical => (0.0_f32, 180.0_f32),
             };
 
             // Choose the link to split: explicit link (from clicking `+`), or the last link into End.

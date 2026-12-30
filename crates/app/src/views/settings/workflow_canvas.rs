@@ -49,11 +49,11 @@ use crate::ui::{
 use crate::views::modals::form_input;
 
 const NODE_W: f32 = 232.0;
-const NODE_H: f32 = 104.0;
-const END_W: f32 = 198.0;
-const END_H: f32 = 74.0;
+const NODE_H: f32 = 118.0;
+const END_W: f32 = 210.0;
+const END_H: f32 = 80.0;
 const H_STRIDE: f32 = 304.0;
-const V_STRIDE: f32 = 166.0;
+const V_STRIDE: f32 = 180.0;
 const MIN_ZOOM: f32 = 0.45;
 const MAX_ZOOM: f32 = 1.60;
 const DRAG_THRESHOLD_PX: f32 = 4.0;
@@ -2142,13 +2142,15 @@ impl AioApp {
 
         let card_radius = px((12.0 * z).clamp(7.0, 16.0));
         let card_px = px(13.0 * z);
-        let card_py = px(10.0 * z);
-        let card_footer_py = px(7.0 * z);
-        let icon_box_sz = px((28.0 * z).clamp(18.0, 40.0));
-        let icon_sz = (13.5 * z).clamp(9.5, 19.0);
-        let title_sz = px((13.0 * z).clamp(9.0, 18.0));
-        let micro_sz = px((11.0 * z).clamp(8.0, 14.5));
-        let dot_sz = px((6.0 * z).clamp(4.5, 8.5));
+        let card_py = px(9.0 * z);
+        let card_footer_py = px(6.5 * z);
+        let icon_box_sz = px((28.0 * z).clamp(16.0, 40.0));
+        let icon_sz = (13.5 * z).clamp(8.5, 19.0);
+        let title_sz = px((13.0 * z).clamp(7.0, 19.0));
+        let title_lh = px((17.5 * z).clamp(9.5, 25.0));
+        let micro_sz = px((10.8 * z).clamp(6.5, 15.0));
+        let micro_lh = px((14.5 * z).clamp(8.5, 20.0));
+        let dot_sz = px((6.0 * z).clamp(4.0, 8.5));
 
         let wf_title = {
             let v = self
@@ -2298,6 +2300,7 @@ impl AioApp {
                                                 div()
                                                     .truncate()
                                                     .text_size(title_sz)
+                                                    .line_height(title_lh)
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(c(TEXT_PRIMARY))
                                                     .child(wf_title),
@@ -2306,6 +2309,7 @@ impl AioApp {
                                                 div()
                                                     .truncate()
                                                     .text_size(micro_sz)
+                                                    .line_height(micro_lh)
                                                     .text_color(c(TEXT_MUTED))
                                                     .child(format!("编排者 · {orch_name}")),
                                             ),
@@ -2332,6 +2336,7 @@ impl AioApp {
                                             .child(
                                                 div()
                                                     .text_size(micro_sz)
+                                                    .line_height(micro_lh)
                                                     .text_color(c(TEXT_SECONDARY))
                                                     .child(if form.loop_enabled {
                                                         "多轮 Loop 编排"
@@ -2344,6 +2349,7 @@ impl AioApp {
                                         div()
                                             .font_family("JetBrains Mono")
                                             .text_size(micro_sz)
+                                            .line_height(micro_lh)
                                             .text_color(c(TEXT_MUTED))
                                             .child(format!("{} stages", form.stages.len())),
                                     ),
@@ -2574,6 +2580,7 @@ impl AioApp {
                                                         div()
                                                             .truncate()
                                                             .text_size(title_sz)
+                                                            .line_height(title_lh)
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(c(TEXT_PRIMARY))
                                                             .child(st_title),
@@ -2590,7 +2597,7 @@ impl AioApp {
                                                                     row.child(agent_icon(
                                                                         a,
                                                                         (11.0 * z)
-                                                                            .clamp(8.5, 14.5),
+                                                                            .clamp(7.5, 14.5),
                                                                     ))
                                                                 },
                                                             )
@@ -2598,6 +2605,7 @@ impl AioApp {
                                                                 div()
                                                                     .truncate()
                                                                     .text_size(micro_sz)
+                                                                    .line_height(micro_lh)
                                                                     .text_color(c(TEXT_MUTED))
                                                                     .child(meta_line),
                                                             ),
@@ -2689,6 +2697,7 @@ impl AioApp {
                                             .child(
                                                 div()
                                                     .text_size(micro_sz)
+                                                    .line_height(micro_lh)
                                                     .text_color(c(if is_manual {
                                                         ACCENT_AMBER
                                                     } else {
@@ -2707,6 +2716,7 @@ impl AioApp {
                                             .truncate()
                                             .font_family("JetBrains Mono")
                                             .text_size(micro_sz)
+                                            .line_height(micro_lh)
                                             .text_color(c(TEXT_MUTED))
                                             .child(if st_artifact.is_empty() {
                                                 "auto.md".to_owned()
@@ -3030,6 +3040,7 @@ impl AioApp {
                                         div()
                                             .truncate()
                                             .text_size(title_sz)
+                                            .line_height(title_lh)
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(c(TEXT_PRIMARY))
                                             .child(if form.loop_enabled {
@@ -3042,11 +3053,12 @@ impl AioApp {
                                         div()
                                             .truncate()
                                             .text_size(micro_sz)
+                                            .line_height(micro_lh)
                                             .text_color(c(TEXT_MUTED))
                                             .child(if form.loop_enabled {
-                                                "拖顶部端口改 Loop 入口"
+                                                "拖端口改 Loop 入口"
                                             } else {
-                                                "拖端口开启多轮 Loop"
+                                                "拖端口开启 Loop"
                                             }),
                                     ),
                             ),
