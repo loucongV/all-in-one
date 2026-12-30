@@ -387,8 +387,19 @@ impl CodeWorkbenchView {
             .and_then(|ws| super::strip_workspace_prefix(path, &ws.root()))
             .unwrap_or_else(|| super::format_clean_host_path(path));
         let runtime = self.runtime.clone();
+        let weak_code = cx.entity().downgrade();
+        let on_fullscreen: crate::views::ppt_viewer::PptFullscreenCallback =
+            std::sync::Arc::new(move |snapshot, _window, cx| {
+                if let Some(code_view) = weak_code.upgrade() {
+                    code_view.update(cx, |_view, cx| {
+                        cx.emit(super::CodeWorkbenchEvent::OpenPptFullscreen(
+                            snapshot.host_path,
+                        ));
+                    });
+                }
+            });
         let viewer = cx.new(|cx| {
-            crate::views::ppt_viewer::PptViewerView::new(
+            let mut view = crate::views::ppt_viewer::PptViewerView::new(
                 host_path,
                 title,
                 display_path,
@@ -396,10 +407,32 @@ impl CodeWorkbenchView {
                 false,
                 None,
                 cx,
-            )
+            );
+            view.set_on_fullscreen(Some(on_fullscreen));
+            view
         });
         self.ppt_viewers.insert(path.to_path_buf(), viewer.clone());
         viewer
+    }
+
+    pub fn ppt_viewer_snapshot(
+        &self,
+        path: &Path,
+        cx: &gpui::App,
+    ) -> Option<crate::views::ppt_viewer::PptViewerSnapshot> {
+        self.ppt_viewers
+            .get(path)
+            .map(|viewer| viewer.read(cx).snapshot())
+    }
+
+    pub fn sync_ppt_viewer_snapshot(
+        &mut self,
+        snapshot: &crate::views::ppt_viewer::PptViewerSnapshot,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(viewer) = self.ppt_viewers.get(&snapshot.host_path).cloned() {
+            viewer.update(cx, |view, cx| view.apply_snapshot(snapshot, cx));
+        }
     }
 
     pub fn open_file(

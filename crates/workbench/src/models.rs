@@ -431,6 +431,10 @@ pub enum PreviewContent {
         path: String,
         host_path: PathBuf,
     },
+    Ppt {
+        path: String,
+        host_path: PathBuf,
+    },
     Error {
         path: String,
         message: String,

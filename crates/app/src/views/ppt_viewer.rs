@@ -8,7 +8,7 @@
 //!   LibreOffice engines, required automatically for legacy `.ppt` decks.
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -47,6 +47,23 @@ const NOTES_DRAWER_HEIGHT: f32 = 128.0;
 const DEFAULT_ASPECT_RATIO: f32 = 16.0 / 9.0;
 
 pub type PptCloseCallback = Arc<dyn Fn(&mut Window, &mut App) + Send + Sync>;
+pub type PptFullscreenCallback = Arc<dyn Fn(PptViewerSnapshot, &mut Window, &mut App) + Send + Sync>;
+
+/// Lightweight state snapshot shared between embedded (Inspector split / Code Workbench tab)
+/// and fullscreen modal PPT viewers so entering/exiting fullscreen preserves the exact active
+/// slide, render mode, and already-parsed deck/HD slides without re-parsing.
+#[derive(Clone)]
+pub struct PptViewerSnapshot {
+    pub host_path: PathBuf,
+    pub display_title: String,
+    pub display_path: String,
+    pub mode: PptRenderMode,
+    pub deck: Option<Arc<PptDeck>>,
+    pub hd_slides: Vec<PathBuf>,
+    pub active_slide: usize,
+    pub show_thumbnails: bool,
+    pub show_notes: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PptRenderMode {
@@ -91,6 +108,8 @@ pub struct PptViewerView {
     /// images are deterministically dropped from GPU/RAM when the viewer closes or reloads.
     image_cache: Entity<RetainAllImageCache>,
     show_header_title: bool,
+    is_fullscreen: bool,
+    on_fullscreen: Option<PptFullscreenCallback>,
     on_close: Option<PptCloseCallback>,
 }
 
@@ -135,10 +154,127 @@ impl PptViewerView {
             hd_seq: 0,
             image_cache: RetainAllImageCache::new(cx),
             show_header_title,
+            is_fullscreen: false,
+            on_fullscreen: None,
             on_close,
         };
         view.reload(cx);
         view
+    }
+
+    /// Creates a fullscreen modal viewer seeded from an existing split/tab snapshot so
+    /// switching into fullscreen opens immediately on the same slide without re-parsing.
+    pub fn from_snapshot(
+        snapshot: PptViewerSnapshot,
+        runtime: tokio::runtime::Handle,
+        show_header_title: bool,
+        is_fullscreen: bool,
+        on_close: Option<PptCloseCallback>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let format = ppt_format_of(&snapshot.host_path).unwrap_or(PptFormat::Pptx);
+        let effective_mode = match format {
+            PptFormat::LegacyPpt => PptRenderMode::HighFidelity,
+            PptFormat::Pptx => snapshot.mode,
+        };
+        let needs_pptx_parse = format == PptFormat::Pptx && snapshot.deck.is_none();
+        let needs_hd_render =
+            effective_mode == PptRenderMode::HighFidelity && snapshot.hd_slides.is_empty();
+        let mut view = Self {
+            host_path: snapshot.host_path,
+            display_title: snapshot.display_title,
+            display_path: snapshot.display_path,
+            format,
+            runtime,
+            mode: effective_mode,
+            deck: snapshot.deck,
+            parse_loading: false,
+            parse_error: None,
+            hd_slides: snapshot.hd_slides,
+            hd_loading: false,
+            hd_error: None,
+            active_slide: snapshot.active_slide,
+            zoom_percent: None,
+            show_thumbnails: snapshot.show_thumbnails,
+            show_notes: snapshot.show_notes,
+            thumb_rail_width: THUMBNAIL_RAIL_DEFAULT_WIDTH,
+            resizing_rail: None,
+            viewer_width: Rc::new(Cell::new(0.0)),
+            stage_bounds: Rc::new(Cell::new((920.0, 560.0))),
+            thumb_scroll: ScrollHandle::new(),
+            load_seq: 0,
+            hd_seq: 0,
+            image_cache: RetainAllImageCache::new(cx),
+            show_header_title,
+            is_fullscreen,
+            on_fullscreen: None,
+            on_close,
+        };
+        if needs_pptx_parse {
+            view.start_pptx_parse(cx);
+        }
+        if needs_hd_render {
+            view.start_hd_render(cx);
+        }
+        view
+    }
+
+    pub fn host_path(&self) -> &Path {
+        &self.host_path
+    }
+
+    pub fn set_on_fullscreen(&mut self, cb: Option<PptFullscreenCallback>) {
+        self.on_fullscreen = cb;
+    }
+
+    pub fn set_fullscreen_mode(&mut self, is_fullscreen: bool) {
+        self.is_fullscreen = is_fullscreen;
+    }
+
+    pub fn snapshot(&self) -> PptViewerSnapshot {
+        PptViewerSnapshot {
+            host_path: self.host_path.clone(),
+            display_title: self.display_title.clone(),
+            display_path: self.display_path.clone(),
+            mode: self.mode,
+            deck: self.deck.clone(),
+            hd_slides: self.hd_slides.clone(),
+            active_slide: self.active_slide,
+            show_thumbnails: self.show_thumbnails,
+            show_notes: self.show_notes,
+        }
+    }
+
+    pub fn apply_snapshot(&mut self, snapshot: &PptViewerSnapshot, cx: &mut Context<Self>) {
+        if self.host_path != snapshot.host_path {
+            return;
+        }
+        if self.deck.is_none() && snapshot.deck.is_some() {
+            self.deck = snapshot.deck.clone();
+            self.parse_loading = false;
+            self.parse_error = None;
+        }
+        if self.hd_slides.is_empty() && !snapshot.hd_slides.is_empty() {
+            self.hd_slides = snapshot.hd_slides.clone();
+            self.hd_loading = false;
+            self.hd_error = None;
+        }
+        self.mode = match self.format {
+            PptFormat::LegacyPpt => PptRenderMode::HighFidelity,
+            PptFormat::Pptx => snapshot.mode,
+        };
+        self.show_thumbnails = snapshot.show_thumbnails;
+        self.show_notes = snapshot.show_notes;
+        let count = self.slide_count();
+        self.active_slide = if count > 0 {
+            snapshot.active_slide.min(count - 1)
+        } else {
+            snapshot.active_slide
+        };
+        if self.mode == PptRenderMode::HighFidelity && self.hd_slides.is_empty() && !self.hd_loading {
+            self.start_hd_render(cx);
+        }
+        cx.notify();
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
@@ -392,6 +528,8 @@ impl PptViewerView {
         };
         let open_path = self.clean_host_path();
         let hd_tip = "调用本机 Office / WPS / LibreOffice 渲染原版页面，准确显示图表与公式";
+        let on_fullscreen = self.on_fullscreen.clone();
+        let is_fullscreen = self.is_fullscreen;
         let on_close = self.on_close.clone();
 
         div()
@@ -665,6 +803,34 @@ impl PptViewerView {
                             })),
                     )
                     .child(div().w_px().h(px(14.0)).bg(c(BORDER_SUBTLE)))
+                    .when_some((!is_fullscreen).then_some(on_fullscreen).flatten(), |d, expand_cb| {
+                        d.child(
+                            div()
+                                .id("ppt-fullscreen-expand")
+                                .h(px(26.0))
+                                .px_2()
+                                .rounded(px(RADIUS_SM))
+                                .cursor_pointer()
+                                .bg(c(BG_CARD))
+                                .border_1()
+                                .border_color(c(BORDER_SUBTLE))
+                                .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
+                                .tooltip(tip("全屏放大查看"))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_size(text_caption())
+                                .text_color(c(TEXT_SECONDARY))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let snap = this.snapshot();
+                                    expand_cb(snap, window, cx);
+                                }))
+                                .child(
+                                    icon(IconName::Maximize2, 12.0).text_color(c(TEXT_SECONDARY)),
+                                )
+                                .child("全屏"),
+                        )
+                    })
                     .child(
                         toolbar_icon_btn(
                             "ppt-open-external",
@@ -678,18 +844,47 @@ impl PptViewerView {
                         }),
                     )
                     .when_some(on_close, |d, close_cb| {
-                        d.child(
-                            toolbar_icon_btn(
-                                "ppt-modal-close",
-                                IconName::X,
-                                false,
-                                false,
-                                "关闭预览 (Esc)",
+                        if is_fullscreen {
+                            d.child(
+                                div()
+                                    .id("ppt-modal-exit-fullscreen")
+                                    .h(px(26.0))
+                                    .px_2()
+                                    .rounded(px(RADIUS_SM))
+                                    .cursor_pointer()
+                                    .bg(c(BG_CARD))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .hover(|s| s.bg(c(BG_HOVER)).border_color(c(BORDER_STRONG)))
+                                    .tooltip(tip("退出全屏预览 (Esc)"))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .text_size(text_caption())
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .on_click(move |_, window, cx| {
+                                        close_cb(window, cx);
+                                    })
+                                    .child(
+                                        icon(IconName::Minimize2, 12.0)
+                                            .text_color(c(TEXT_SECONDARY)),
+                                    )
+                                    .child("退出全屏"),
                             )
-                            .on_click(move |_, window, cx| {
-                                close_cb(window, cx);
-                            }),
-                        )
+                        } else {
+                            d.child(
+                                toolbar_icon_btn(
+                                    "ppt-modal-close",
+                                    IconName::X,
+                                    false,
+                                    false,
+                                    "关闭预览 (Esc)",
+                                )
+                                .on_click(move |_, window, cx| {
+                                    close_cb(window, cx);
+                                }),
+                            )
+                        }
                     }),
             )
     }

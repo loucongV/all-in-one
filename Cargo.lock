@@ -277,6 +277,7 @@ dependencies = [
  "gpui-component",
  "gpui-kit-assets",
  "gpui_platform",
+ "image",
  "lsp-types",
  "markdown",
  "mermaid-rs-renderer",

@@ -63,10 +63,8 @@ impl AioApp {
                 if let Some(viewer) = self.ppt_preview_viewer.clone() {
                     div()
                         .id("aio-ppt-preview-modal")
-                        .w(gpui::relative(0.92))
-                        .h(gpui::relative(0.88))
-                        .max_w(px(1360.0))
-                        .max_h(px(900.0))
+                        .w(gpui::relative(0.98))
+                        .h(gpui::relative(0.96))
                         .rounded_xl()
                         .bg(c(BG_PANEL))
                         .border_1()

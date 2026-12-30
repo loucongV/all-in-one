@@ -16,7 +16,7 @@ pub(crate) use preview::resolve_attachment_host_path_for_env;
 pub(crate) use types::default_meta_commands;
 use code_split::code_agent_split_bounds;
 use keystrokes::ComposerHistoryState;
-use types::PreviewHighlightProvider;
+use types::{PreviewHighlightProvider, SessionDraftStore};
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -210,6 +210,9 @@ pub struct AioApp {
 
     pub(crate) main_slot: ConversationSlotState,
     pub(crate) bot_slot: ConversationSlotState,
+    pub(crate) session_drafts: SessionDraftStore,
+    pub(crate) staged_new_session_code_refs: Vec<CodeSnippetRef>,
+    pub(crate) staged_new_session_context_refs: Vec<PendingContextRef>,
     pub project_browser: Entity<crate::views::dir_browser_view::DirBrowserView>,
     pub project_name_input: Entity<InputState>,
     pub session_title_input: Entity<InputState>,
@@ -309,6 +312,7 @@ pub struct AioApp {
     pub resizing: Option<ResizeTarget>,
     pub inspector_tab: InspectorTab,
     pub preview: Option<PreviewContent>,
+    pub inspector_ppt_viewer: Option<Entity<crate::views::ppt_viewer::PptViewerView>>,
     pub ppt_preview_viewer: Option<Entity<crate::views::ppt_viewer::PptViewerView>>,
     pub mermaid_preview_viewer: Option<Entity<crate::views::mermaid::MermaidModalView>>,
     #[cfg(target_os = "windows")]
@@ -383,6 +387,11 @@ impl AioApp {
                 }
                 CodeWorkbenchEvent::QuoteCodePromptSession(snippet) => {
                     this.quote_code_prompt_session(snippet.clone(), window, cx);
+                }
+                CodeWorkbenchEvent::OpenPptFullscreen(host_path) => {
+                    if let Some(snapshot) = this.code.read(cx).ppt_viewer_snapshot(host_path, cx) {
+                        this.open_ppt_fullscreen_from_snapshot(snapshot, cx);
+                    }
                 }
             },
         );
@@ -1160,10 +1169,13 @@ impl AioApp {
                 .unwrap_or(RightPaneSize::Preview.default_width())
                 .max(280.),
             selected_project_id,
-            selected_session_id,
+            selected_session_id: selected_session_id.clone(),
             expanded_projects,
             main_slot,
             bot_slot,
+            session_drafts: SessionDraftStore::new(selected_session_id),
+            staged_new_session_code_refs: Vec::new(),
+            staged_new_session_context_refs: Vec::new(),
             project_browser,
             project_name_input,
             session_title_input,
@@ -1267,6 +1279,7 @@ impl AioApp {
             resizing: None,
             inspector_tab: InspectorTab::Changes,
             preview: None,
+            inspector_ppt_viewer: None,
             ppt_preview_viewer: None,
             mermaid_preview_viewer: None,
             #[cfg(target_os = "windows")]
@@ -1541,10 +1554,25 @@ impl AioApp {
 
     pub fn close_modal(&mut self, cx: &mut Context<Self>) {
         let closing_mermaid = matches!(self.active_modal, Some(ActiveModal::MermaidPreview { .. }));
+        let closing_new_session = matches!(self.active_modal, Some(ActiveModal::NewSession { .. }));
+        if let Some(modal_ppt) = self.ppt_preview_viewer.take() {
+            let snap = modal_ppt.read(cx).snapshot();
+            if let Some(inspector_ppt) = self.inspector_ppt_viewer.clone()
+                && inspector_ppt.read(cx).host_path() == snap.host_path.as_path()
+            {
+                inspector_ppt.update(cx, |v, cx| v.apply_snapshot(&snap, cx));
+            }
+            self.code.update(cx, |code_view, cx| {
+                code_view.sync_ppt_viewer_snapshot(&snap, cx);
+            });
+        }
+        if closing_new_session {
+            self.staged_new_session_code_refs.clear();
+            self.staged_new_session_context_refs.clear();
+        }
         self.editor.close_picker();
         self.extensions.close_editor();
         self.active_modal = None;
-        self.ppt_preview_viewer = None;
         self.mermaid_preview_viewer = None;
         self.modal_error = None;
         if closing_mermaid {
@@ -1794,7 +1822,116 @@ impl AioApp {
             });
             return;
         }
+        if self.domain == DomainTab::Agent
+            && slot == crate::views::agent_stage::TimelineSlot::Main
+        {
+            self.open_ppt_in_inspector(host_path, path, cx);
+            return;
+        }
         self.open_ppt_preview_host(host_path, path, cx);
+    }
+
+    /// Opens a PPT / PPTX deck in the right-side Agent Inspector split pane by default
+    /// (left: Agent conversation, right: interactive PPT preview with thumbnail rail and
+    /// a toolbar button to expand into fullscreen).
+    pub fn open_ppt_in_inspector(
+        &mut self,
+        host_path: PathBuf,
+        display_path: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_machine_load_popover(cx);
+        self.preview_load_seq = self.preview_load_seq.wrapping_add(1);
+        self.close_other_right_splits(RightSplitSlot::Inspector, cx);
+        self.inspector_open = true;
+        self.inspector_tab = InspectorTab::Preview;
+        self.preview_raw = false;
+        self.preview_target_range = None;
+        if let Ok(mut guard) = self.preview_highlight_lines.write() {
+            *guard = None;
+        }
+
+        let reuse_existing = self
+            .inspector_ppt_viewer
+            .as_ref()
+            .is_some_and(|v| v.read(cx).host_path() == host_path.as_path());
+        if !reuse_existing {
+            let title = host_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| "PPT 预览".to_owned());
+            let runtime = self.service.runtime().clone();
+            let weak_app = cx.entity().downgrade();
+            let on_fullscreen: crate::views::ppt_viewer::PptFullscreenCallback =
+                Arc::new(move |snapshot, _window, cx| {
+                    if let Some(app) = weak_app.upgrade() {
+                        app.update(cx, |this, cx| {
+                            this.open_ppt_fullscreen_from_snapshot(snapshot, cx);
+                        });
+                    }
+                });
+            let viewer_path = host_path.clone();
+            let viewer_display = display_path.clone();
+            let viewer = cx.new(|cx| {
+                let mut view = crate::views::ppt_viewer::PptViewerView::new(
+                    viewer_path,
+                    title,
+                    viewer_display,
+                    runtime,
+                    false,
+                    None,
+                    cx,
+                );
+                view.set_on_fullscreen(Some(on_fullscreen));
+                view
+            });
+            self.inspector_ppt_viewer = Some(viewer);
+        }
+
+        self.preview = Some(PreviewContent::Ppt {
+            path: display_path,
+            host_path,
+        });
+        cx.notify();
+    }
+
+    /// Expands an embedded PPT viewer (Inspector split or Code Workbench tab) into the
+    /// full-viewport modal viewer while preserving its active slide, render mode, and parsed deck.
+    pub fn open_ppt_fullscreen_from_snapshot(
+        &mut self,
+        snapshot: crate::views::ppt_viewer::PptViewerSnapshot,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_machine_load_popover(cx);
+        let host_path = snapshot.host_path.clone();
+        let title = snapshot.display_title.clone();
+        let display_path = snapshot.display_path.clone();
+        let runtime = self.service.runtime().clone();
+        let weak_app = cx.entity().downgrade();
+        let on_close: crate::views::ppt_viewer::PptCloseCallback =
+            Arc::new(move |_window, cx| {
+                if let Some(app) = weak_app.upgrade() {
+                    app.update(cx, |this, cx| this.close_modal(cx));
+                }
+            });
+        let viewer = cx.new(|cx| {
+            crate::views::ppt_viewer::PptViewerView::from_snapshot(
+                snapshot,
+                runtime,
+                true,
+                true,
+                Some(on_close),
+                cx,
+            )
+        });
+        self.ppt_preview_viewer = Some(viewer);
+        self.active_modal = Some(ActiveModal::PptPreview {
+            host_path,
+            title,
+            display_path,
+        });
+        cx.notify();
     }
 
     pub fn open_ppt_preview_host(
@@ -1821,7 +1958,7 @@ impl AioApp {
         let viewer_title = title.clone();
         let viewer_display = display_path.clone();
         let viewer = cx.new(|cx| {
-            crate::views::ppt_viewer::PptViewerView::new(
+            let mut view = crate::views::ppt_viewer::PptViewerView::new(
                 viewer_path,
                 viewer_title,
                 viewer_display,
@@ -1829,7 +1966,9 @@ impl AioApp {
                 true,
                 Some(on_close),
                 cx,
-            )
+            );
+            view.set_fullscreen_mode(true);
+            view
         });
         self.ppt_preview_viewer = Some(viewer);
         self.active_modal = Some(ActiveModal::PptPreview {
@@ -2706,6 +2845,19 @@ impl AioApp {
                         app.selected_project_id = Some(project_id);
                         app.close_terminal_dock(cx);
                         app.set_selected_session_id(Some(rec.id), cx);
+                        for snippet in std::mem::take(&mut app.staged_new_session_code_refs) {
+                            app.push_pending_code_ref(snippet);
+                        }
+                        for ctx_ref in std::mem::take(&mut app.staged_new_session_context_refs) {
+                            if !app
+                                .main_slot
+                                .pending_context_refs
+                                .iter()
+                                .any(|existing| existing.same_target(&ctx_ref))
+                            {
+                                app.main_slot.pending_context_refs.push(ctx_ref);
+                            }
+                        }
                         app.code_split_awaiting_session = false;
                         app.refresh_current_agent(false);
                         app.save_ui_prefs();
@@ -2772,6 +2924,9 @@ impl AioApp {
             self.expanded_projects.remove(&project_id);
             if self.selected_project_id.as_deref() == Some(&project_id) {
                 self.close_terminal_dock(cx);
+                if let Some(old_sid) = self.selected_session_id.clone() {
+                    self.discard_session_draft(&old_sid);
+                }
                 self.selected_project_id = self
                     .service
                     .list_projects()
@@ -2996,8 +3151,59 @@ impl AioApp {
         }
     }
 
-    /// Single source of truth for updating the active session ID and keeping child views synchronized.
+    /// Applies any queued per-session draft text into `main_slot.input` as soon as a `&mut Window`
+    /// is available (called at the start of `render`, keystroke dispatch, prompt submit, and
+    /// click-triggered session switches so stale text from another session can never be seen or sent).
+    pub(crate) fn flush_pending_main_composer_text(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(text) = self.session_drafts.take_pending_text() {
+            self.main_slot.input.update(cx, |st, cx| {
+                st.set_value(text, window, cx);
+            });
+        }
+    }
+
+    /// Discards any cached/live composer draft belonging to a deleted session so it is never
+    /// saved back or carried into the next selected session.
+    pub(crate) fn discard_session_draft(&mut self, sid: &str) {
+        if self.session_drafts.discard_session(sid) {
+            self.main_slot.clear_pending_attachments();
+            self.pending_code_refs.clear();
+            self.main_slot.history.reset();
+            self.main_slot.slash_selection.reset();
+            self.main_slot.at_mentions_cache.borrow_mut().take();
+        }
+    }
+
+    /// Single source of truth for updating the active session ID and keeping child views
+    /// and per-session composer drafts synchronized.
     pub(crate) fn set_selected_session_id(&mut self, sid: Option<String>, cx: &mut Context<Self>) {
+        let input_entity = self.main_slot.input.clone();
+        let main_slot = &mut self.main_slot;
+        let pending_code_refs = &mut self.pending_code_refs;
+        if let Some(restored) = self.session_drafts.switch_session(
+            sid.clone(),
+            || input_entity.read(cx).value().to_string(),
+            || {
+                (
+                    std::mem::take(&mut main_slot.pending_images),
+                    std::mem::take(&mut main_slot.pending_vault_refs),
+                    std::mem::take(&mut main_slot.pending_context_refs),
+                    std::mem::take(pending_code_refs),
+                )
+            },
+        ) {
+            main_slot.history.reset();
+            main_slot.slash_selection.reset();
+            main_slot.at_mentions_cache.borrow_mut().take();
+            main_slot.pending_images = restored.pending_images;
+            main_slot.pending_vault_refs = restored.pending_vault_refs;
+            main_slot.pending_context_refs = restored.pending_context_refs;
+            *pending_code_refs = restored.pending_code_refs;
+        }
         self.selected_session_id = sid.clone();
         self.terminal.update(cx, |view, _| {
             view.set_active_session_id(sid);
@@ -3093,6 +3299,7 @@ impl AioApp {
         cx: &mut Context<Self>,
     ) {
         let svc = Arc::clone(&self.service);
+        self.discard_session_draft(&sid);
         if self.selected_session_id.as_deref() == Some(&sid) {
             self.close_terminal_dock(cx);
             self.set_selected_session_id(None, cx);
@@ -3138,6 +3345,7 @@ impl AioApp {
 
 impl Render for AioApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.flush_pending_main_composer_text(window, cx);
         // Sync GPUI's window rem baseline strictly to the fixed logical root (or explicit user
         // preference) — never rescale fonts automatically by screen resolution or window width.
         let effective_rem = self.effective_ui_font_size();

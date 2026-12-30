@@ -371,6 +371,7 @@ impl AioApp {
         {
             self.main_slot.pending_context_refs.push(term_ref);
         }
+        self.flush_pending_main_composer_text(window, cx);
         self.main_slot.input.update(cx, |st, cx| {
             st.focus(window, cx);
         });
@@ -444,7 +445,24 @@ impl AioApp {
     ) {
         self.reveal_quote_target_composer(cx);
         if let Some(payload) = payload {
-            self.apply_terminal_quote_payload(&payload, window, cx);
+            if let Some(host) = payload.ssh_host.clone() {
+                let host_ref = crate::views::agent_stage::PendingContextRef::Host(host);
+                if !self
+                    .staged_new_session_context_refs
+                    .iter()
+                    .any(|existing| existing.same_target(&host_ref))
+                {
+                    self.staged_new_session_context_refs.push(host_ref);
+                }
+            }
+            let term_ref = crate::views::agent_stage::PendingContextRef::Terminal(payload);
+            if !self
+                .staged_new_session_context_refs
+                .iter()
+                .any(|existing| existing.same_target(&term_ref))
+            {
+                self.staged_new_session_context_refs.push(term_ref);
+            }
         }
         self.open_new_session_modal_for_terminal_split(window, cx);
         self.show_toast("已暂存终端引用，新建会话后自动带入", cx);

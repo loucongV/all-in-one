@@ -73,8 +73,9 @@ impl AioApp {
             });
             return;
         }
-        // In Agent / Bot / Inspector conversations, clicking a `.pptx` / `.ppt` link opens the
-        // full-featured PPT Preview modal directly instead of loading binary bytes into text preview.
+        // In Agent conversations, clicking a `.pptx` / `.ppt` link opens the interactive PPT
+        // viewer in the right-side Inspector split pane by default (with a fullscreen expand
+        // button in its toolbar). Outside Agent domain, fall back to the fullscreen modal.
         if !is_diff && aio_code::is_ppt_path_str(&clean) {
             let env = self.current_project_env();
             let resolved_str = if is_absolute_any_os_path(&clean) {
@@ -85,9 +86,14 @@ impl AioApp {
                 clean.clone()
             };
             let host_path = resolve_attachment_host_path_for_env(&env, &resolved_str);
-            self.open_ppt_preview_host(host_path, resolved_str, cx);
+            if self.domain == DomainTab::Agent {
+                self.open_ppt_in_inspector(host_path, resolved_str, cx);
+            } else {
+                self.open_ppt_preview_host(host_path, resolved_str, cx);
+            }
             return;
         }
+        self.inspector_ppt_viewer = None;
         self.preview_load_seq = self.preview_load_seq.wrapping_add(1);
         let seq = self.preview_load_seq;
 

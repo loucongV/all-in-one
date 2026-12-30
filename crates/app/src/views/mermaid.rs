@@ -13,11 +13,11 @@ use std::time::{Duration, Instant};
 
 use aio_workbench::UiThemeMode;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, CursorStyle, DispatchPhase, FontWeight, Global,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, ParentElement, Render, RenderImage, ScrollEvent, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage as _, SvgRenderer, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, ClipboardEntry, ClipboardItem, Context, CursorStyle, DispatchPhase,
+    FontWeight, Global, Image, ImageFormat, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Render, RenderImage,
+    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, StyledImage as _, SvgRenderer,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::ActiveTheme as _;
 use mermaid_rs_renderer::{
@@ -63,6 +63,12 @@ const TILE_DEBOUNCE_MS: u64 = 90;
 const SVG_TEXT_CULL_MARGIN_X: f32 = 600.0;
 const SVG_TEXT_CULL_MARGIN_Y: f32 = 400.0;
 const FIT_MAX_HEIGHT_PX: f32 = 640.0;
+/// Maximum physical edge length (px) when rasterizing an SVG for "Copy as Image".
+const MAX_COPY_IMAGE_EDGE_PX: f32 = 2400.0;
+/// Maximum physical pixel area when rasterizing an SVG for "Copy as Image" (~16 MiB RGBA).
+const MAX_COPY_IMAGE_PIXELS: f32 = 4_000_000.0;
+/// Minimum target longest edge (px) so small vector icons paste clearly into chat/docs.
+const MIN_COPY_ICON_TARGET_EDGE_PX: f32 = 320.0;
 const ZOOMED_MAX_VIEWPORT_H_PX: f32 = 640.0;
 const MIN_VIEWPORT_H_PX: f32 = 120.0;
 const DEFAULT_VIEWPORT_W_PX: f32 = 760.0;
@@ -227,6 +233,7 @@ struct MermaidViewState {
     /// Active left-button press/drag session on the canvas.
     drag: Option<MermaidDragState>,
     copied_until: Option<Instant>,
+    copied_as_image: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2036,6 +2043,7 @@ pub fn prepare_mermaid_modal(
         st.show_source = false;
         st.drag = None;
         st.copied_until = None;
+        st.copied_as_image = false;
         st.svg_light_canvas = svg_light_canvas;
         st.last_natural_w = natural_w;
         st.last_natural_h = natural_h;
@@ -2165,6 +2173,159 @@ fn resolve_canvas_is_light(
         VectorDiagramSourceKind::Mermaid => mode == UiThemeMode::Light,
         VectorDiagramSourceKind::Svg => svg_light_canvas.unwrap_or(mode == UiThemeMode::Light),
     }
+}
+
+/// Computes the `scale_factor` passed to `gpui::SvgRenderer::render_single_frame` for copying
+/// an SVG as a crisp PNG image (accounting for GPUI's internal `2.0` raster scale).
+fn compute_copy_image_raster_scale(natural_w: f32, natural_h: f32) -> f32 {
+    let nw = natural_w.max(1.0);
+    let nh = natural_h.max(1.0);
+    let max_dim = nw.max(nh);
+    let desired_px_scale = if max_dim < 160.0 {
+        (MIN_COPY_ICON_TARGET_EDGE_PX / max_dim).clamp(2.0, 4.0)
+    } else {
+        2.0
+    };
+    let edge_cap = MAX_COPY_IMAGE_EDGE_PX / max_dim;
+    let area_cap = (MAX_COPY_IMAGE_PIXELS / (nw * nh)).sqrt();
+    let effective_px_scale = desired_px_scale.min(edge_cap).min(area_cap).clamp(0.25, 4.0);
+    (effective_px_scale / GPUI_SVG_INTERNAL_SCALE).max(0.125)
+}
+
+/// Converts GPUI `RenderImage`'s straight BGRA8 bytes into straight RGBA8 composited onto
+/// `bg_rgb` so copied PNGs match the visible light/dark canvas (WYSIWYG) and stay legible when
+/// pasted into dark/light chat apps, Word, or PowerPoint.
+fn bgra_to_composited_rgba(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    bg_rgb: (u8, u8, u8),
+) -> Option<Vec<u8>> {
+    let expected = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    if bgra.len() != expected || width == 0 || height == 0 {
+        return None;
+    }
+    let (bg_r, bg_g, bg_b) = bg_rgb;
+    let mut rgba = Vec::with_capacity(expected);
+    for px in bgra.as_chunks::<4>().0 {
+        let b = px[0] as u16;
+        let g = px[1] as u16;
+        let r = px[2] as u16;
+        let a = px[3] as u16;
+        let inv_a = 255 - a;
+        let out_r = ((r * a + bg_r as u16 * inv_a + 127) / 255) as u8;
+        let out_g = ((g * a + bg_g as u16 * inv_a + 127) / 255) as u8;
+        let out_b = ((b * a + bg_b as u16 * inv_a + 127) / 255) as u8;
+        rgba.extend_from_slice(&[out_r, out_g, out_b, 255]);
+    }
+    Some(rgba)
+}
+
+fn encode_rgba_to_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    use image::ImageEncoder as _;
+    use image::codecs::png::PngEncoder;
+
+    let mut png_bytes = Vec::new();
+    PngEncoder::new(&mut png_bytes)
+        .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
+        .map_err(|err| format!("PNG 编码失败: {err}"))?;
+    Ok(png_bytes)
+}
+
+struct RasterizedCopyImage {
+    png_bytes: Vec<u8>,
+    width: u32,
+    height: u32,
+    rgba_pixels: Vec<u8>,
+    bg_rgb: (u8, u8, u8),
+}
+
+fn rasterize_svg_for_clipboard(
+    svg_source: &str,
+    canvas_is_light: bool,
+    svg_renderer: &SvgRenderer,
+) -> Result<RasterizedCopyImage, String> {
+    let compiled = prepare_raw_svg(svg_source)?;
+    let raster_scale = compute_copy_image_raster_scale(compiled.width, compiled.height);
+    let rendered = svg_renderer
+        .render_single_frame(compiled.svg.as_bytes(), raster_scale)
+        .map_err(|err| format!("SVG 光栅化失败: {err}"))?;
+    let size = rendered.size(0);
+    let width = u32::try_from(size.width.0).unwrap_or(0);
+    let height = u32::try_from(size.height.0).unwrap_or(0);
+    let bgra = rendered
+        .as_bytes(0)
+        .ok_or_else(|| "SVG 渲染帧为空".to_owned())?;
+    let bg_rgb = if canvas_is_light {
+        (0xFF, 0xFF, 0xFF)
+    } else {
+        (0x16, 0x18, 0x1D)
+    };
+    let rgba_pixels = bgra_to_composited_rgba(bgra, width, height, bg_rgb)
+        .ok_or_else(|| format!("SVG 像素缓冲无效 ({width}x{height})"))?;
+    let png_bytes = encode_rgba_to_png(&rgba_pixels, width, height)?;
+    Ok(RasterizedCopyImage {
+        png_bytes,
+        width,
+        height,
+        rgba_pixels,
+        bg_rgb,
+    })
+}
+
+fn spawn_copy_svg_as_image<V: 'static>(
+    state_key: u64,
+    svg_source: String,
+    canvas_is_light: bool,
+    svg_renderer: SvgRenderer,
+    cx: &mut Context<V>,
+) {
+    cx.spawn(async move |this, cx| {
+        let result = cx
+            .background_executor()
+            .spawn(async move {
+                let img = rasterize_svg_for_clipboard(&svg_source, canvas_is_light, &svg_renderer)?;
+                let wrote_native = aio_platform::file_share::try_copy_png_image_to_native_clipboard(
+                    &img.png_bytes,
+                    img.width,
+                    img.height,
+                    &img.rgba_pixels,
+                    img.bg_rgb,
+                )
+                .map_err(|err| format!("写入剪贴板失败: {err}"))?;
+                Ok::<_, String>((wrote_native, img.png_bytes))
+            })
+            .await;
+
+        let Ok((wrote_native, png_bytes)) = result else {
+            if let Err(err) = result {
+                tracing::warn!(%err, "failed to copy SVG as image");
+            }
+            return;
+        };
+
+        let _ = this.update(cx, |_, cx| {
+            if !wrote_native {
+                cx.write_to_clipboard(ClipboardItem {
+                    entries: vec![ClipboardEntry::Image(Image::from_bytes(
+                        ImageFormat::Png,
+                        png_bytes,
+                    ))],
+                });
+            }
+            update_view_state(state_key, |st| {
+                st.copied_until = Some(Instant::now() + Duration::from_secs(2));
+                st.copied_as_image = true;
+            });
+            cx.notify();
+        });
+
+        cx.background_executor()
+            .timer(Duration::from_secs(2))
+            .await;
+        let _ = this.update(cx, |_, cx| cx.notify());
+    })
+    .detach();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2778,20 +2939,36 @@ fn render_vector_card<V: 'static>(
         None => "适应".to_owned(),
         Some(z) => format!("{}%", (z * 100.0).round() as i32),
     };
-    let (brand_icon, brand_name, src_tooltip, copy_tooltip) = match kind {
+    let copy_as_image = kind == VectorDiagramSourceKind::Svg && !showing_source;
+    let (brand_icon, brand_name, src_tooltip, copy_tooltip, copy_idle_label) = match kind {
         VectorDiagramSourceKind::Mermaid => (
             IconName::GitBranch,
             "Mermaid",
             "查看 Mermaid 源码",
             "复制 Mermaid 源码",
+            "复制",
+        ),
+        VectorDiagramSourceKind::Svg if copy_as_image => (
+            IconName::Image,
+            "SVG",
+            "查看 SVG 源码",
+            "复制为高清 PNG 图片到剪贴板（可直接粘贴到微信、文档、PPT 等）",
+            "复制图片",
         ),
         VectorDiagramSourceKind::Svg => (
             IconName::Image,
             "SVG",
             "查看 SVG 源码",
             "复制 SVG 源码",
+            "复制源码",
         ),
     };
+    let copy_done_label = if view_state.copied_as_image {
+        "已复制图片"
+    } else {
+        "已复制"
+    };
+    let copy_svg_renderer = svg_renderer.clone();
     let dim_label = (kind == VectorDiagramSourceKind::Svg)
         .then(|| natural_dims.map(|(w, h)| format!("{} × {}", w.round() as i32, h.round() as i32)))
         .flatten();
@@ -3103,7 +3280,7 @@ fn render_vector_card<V: 'static>(
                                     .child(if view_state.show_source { "图表" } else { "源码" }),
                             )
                         })
-                        // Copy source button
+                        // Copy button (SVG diagram mode copies rasterized PNG image; source/Mermaid copies text)
                         .child(
                             div()
                                 .id(SharedString::from(format!("{id_prefix}-copy")))
@@ -3123,12 +3300,23 @@ fn render_vector_card<V: 'static>(
                                 })
                                 .tooltip(tip(copy_tooltip))
                                 .on_click(cx.listener(move |_, _, _, cx| {
+                                    if copy_as_image {
+                                        spawn_copy_svg_as_image(
+                                            state_key,
+                                            copy_text.clone(),
+                                            canvas_is_light,
+                                            copy_svg_renderer.clone(),
+                                            cx,
+                                        );
+                                        return;
+                                    }
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         copy_text.clone(),
                                     ));
                                     update_view_state(state_key, |st| {
                                         st.copied_until =
                                             Some(Instant::now() + Duration::from_secs(2));
+                                        st.copied_as_image = false;
                                     });
                                     cx.spawn(async move |this, cx| {
                                         cx.background_executor()
@@ -3154,7 +3342,11 @@ fn render_vector_card<V: 'static>(
                                         c(TEXT_SECONDARY)
                                     }),
                                 )
-                                .child(if is_copied { "已复制" } else { "复制" }),
+                                .child(if is_copied {
+                                    copy_done_label
+                                } else {
+                                    copy_idle_label
+                                }),
                         ),
                 ),
         )
@@ -3221,20 +3413,36 @@ fn render_vector_modal<V: 'static>(
         Some(z) => format!("{}%", (z * 100.0).round() as i32),
     };
     let dim_label = natural_dims.map(|(w, h)| format!("{} × {}", w.round() as i32, h.round() as i32));
-    let (brand_icon, modal_title, src_tooltip, copy_tooltip) = match kind {
+    let copy_as_image = kind == VectorDiagramSourceKind::Svg && !showing_source;
+    let (brand_icon, modal_title, src_tooltip, copy_tooltip, copy_idle_label) = match kind {
         VectorDiagramSourceKind::Mermaid => (
             IconName::GitBranch,
             "Mermaid 图表预览",
             "查看 Mermaid 源码",
             "复制 Mermaid 源码",
+            "复制",
+        ),
+        VectorDiagramSourceKind::Svg if copy_as_image => (
+            IconName::Image,
+            "SVG 矢量图预览",
+            "查看 SVG 源码",
+            "复制为高清 PNG 图片到剪贴板（可直接粘贴到微信、文档、PPT 等）",
+            "复制图片",
         ),
         VectorDiagramSourceKind::Svg => (
             IconName::Image,
             "SVG 矢量图预览",
             "查看 SVG 源码",
             "复制 SVG 源码",
+            "复制源码",
         ),
     };
+    let copy_done_label = if view_state.copied_as_image {
+        "已复制图片"
+    } else {
+        "已复制"
+    };
+    let copy_svg_renderer = svg_renderer.clone();
 
     div()
         .id(id_prefix.clone())
@@ -3520,12 +3728,23 @@ fn render_vector_modal<V: 'static>(
                                 })
                                 .tooltip(tip(copy_tooltip))
                                 .on_click(cx.listener(move |_, _, _, cx| {
+                                    if copy_as_image {
+                                        spawn_copy_svg_as_image(
+                                            state_key,
+                                            copy_text.clone(),
+                                            canvas_is_light,
+                                            copy_svg_renderer.clone(),
+                                            cx,
+                                        );
+                                        return;
+                                    }
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         copy_text.clone(),
                                     ));
                                     update_view_state(state_key, |st| {
                                         st.copied_until =
                                             Some(Instant::now() + Duration::from_secs(2));
+                                        st.copied_as_image = false;
                                     });
                                     cx.spawn(async move |this, cx| {
                                         cx.background_executor()
@@ -3551,7 +3770,11 @@ fn render_vector_modal<V: 'static>(
                                         c(TEXT_SECONDARY)
                                     }),
                                 )
-                                .child(if is_copied { "已复制" } else { "复制" }),
+                                .child(if is_copied {
+                                    copy_done_label
+                                } else {
+                                    copy_idle_label
+                                }),
                         )
                         .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(c(BORDER_SUBTLE)))
                         .child(
@@ -3955,5 +4178,28 @@ mod tests {
         assert!((eff.1 - (-50.0)).abs() < 1e-3);
         assert!((eff.2 - 200.0).abs() < 1e-3);
         assert!((eff.3 - 200.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn copy_svg_image_helpers_scale_composite_and_encode_valid_png() {
+        // Normal diagram -> 2x HiDPI (1.0 passed to GPUI which multiplies by 2.0).
+        let scale_normal = compute_copy_image_raster_scale(800.0, 450.0);
+        assert!((scale_normal - 1.0).abs() < 1e-3);
+
+        // Tiny icon -> upscaled cleanly (4x = 2.0 passed to GPUI).
+        let scale_icon = compute_copy_image_raster_scale(48.0, 48.0);
+        assert!((scale_icon - 2.0).abs() < 1e-3);
+
+        // Giant diagram -> capped within MAX_COPY_IMAGE_EDGE_PX.
+        let scale_giant = compute_copy_image_raster_scale(4800.0, 1200.0);
+        assert!(scale_giant * GPUI_SVG_INTERNAL_SCALE * 4800.0 <= MAX_COPY_IMAGE_EDGE_PX + 1.0);
+
+        // Straight BGRA [B=255, G=0, R=0, A=255] (blue) + transparent pixel over white backdrop.
+        let bgra = [255, 0, 0, 255, 0, 0, 0, 0];
+        let rgba = bgra_to_composited_rgba(&bgra, 2, 1, (255, 255, 255)).unwrap();
+        assert_eq!(rgba, vec![0, 0, 255, 255, 255, 255, 255, 255]);
+
+        let png = encode_rgba_to_png(&rgba, 2, 1).expect("png bytes");
+        assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
     }
 }

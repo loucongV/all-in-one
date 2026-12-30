@@ -196,6 +196,7 @@ pub enum CodeWorkbenchEvent {
     },
     QuoteCodeToNewSession(CodeSnippetRef),
     QuoteCodePromptSession(CodeSnippetRef),
+    OpenPptFullscreen(PathBuf),
 }
 
 /// Actions returned from `CodeWorkbenchView::handle_keystroke` to `AioApp`.

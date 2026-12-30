@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use aio_agent::SlashCommandInfo;
@@ -5,8 +6,113 @@ use aio_workbench::VaultEntry;
 use gpui::{Entity, Subscription};
 use gpui_base::input::{LineDecoration, LineDecorationProvider};
 
-use crate::views::agent_stage::AtMentionSuggestion;
+use crate::views::agent_stage::{AtMentionSuggestion, PendingContextRef};
+use crate::views::code::CodeSnippetRef;
 use crate::views::commands::CommandDialog;
+
+/// Unsent per-session composer draft (text + attached images/refs) isolated across session switches.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SessionComposerDraft {
+    pub text: String,
+    pub pending_images: Vec<String>,
+    pub pending_vault_refs: Vec<VaultEntry>,
+    pub pending_context_refs: Vec<PendingContextRef>,
+    pub pending_code_refs: Vec<CodeSnippetRef>,
+}
+
+impl SessionComposerDraft {
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+            && self.pending_images.is_empty()
+            && self.pending_vault_refs.is_empty()
+            && self.pending_context_refs.is_empty()
+            && self.pending_code_refs.is_empty()
+    }
+}
+
+/// Manages per-session composer draft isolation for `TimelineSlot::Main` so switching between
+/// Agent / Wiki / Worktree sessions never leaks unsent text or attachments into another session.
+#[derive(Debug, Default)]
+pub(crate) struct SessionDraftStore {
+    active_session_id: Option<String>,
+    drafts: HashMap<String, SessionComposerDraft>,
+    /// Deferred text waiting to be applied into `TextareaState::set_value` as soon as a `&mut Window`
+    /// is available (e.g., on async session creation before the next `render` or keystroke).
+    pending_text: Option<String>,
+}
+
+impl SessionDraftStore {
+    pub fn new(initial_session_id: Option<String>) -> Self {
+        Self {
+            active_session_id: initial_session_id,
+            drafts: HashMap::new(),
+            pending_text: None,
+        }
+    }
+
+    /// Switches the active composer owner from the current session to `next_sid`.
+    /// Returns `Some(restored_draft)` when the active session actually changed and the caller
+    /// should replace its live attachments with `restored_draft` (text is queued in `pending_text`
+    /// for synchronous flush via [`Self::take_pending_text`]).
+    pub fn switch_session(
+        &mut self,
+        next_sid: Option<String>,
+        read_live_text: impl FnOnce() -> String,
+        take_live_attachments: impl FnOnce() -> (
+            Vec<String>,
+            Vec<VaultEntry>,
+            Vec<PendingContextRef>,
+            Vec<CodeSnippetRef>,
+        ),
+    ) -> Option<SessionComposerDraft> {
+        if self.active_session_id == next_sid {
+            return None;
+        }
+        let outgoing_text = self.pending_text.take().unwrap_or_else(read_live_text);
+        let (pending_images, pending_vault_refs, pending_context_refs, pending_code_refs) =
+            take_live_attachments();
+        let outgoing = SessionComposerDraft {
+            text: outgoing_text,
+            pending_images,
+            pending_vault_refs,
+            pending_context_refs,
+            pending_code_refs,
+        };
+        if let Some(old_sid) = self.active_session_id.take() {
+            if outgoing.is_empty() {
+                self.drafts.remove(&old_sid);
+            } else {
+                self.drafts.insert(old_sid, outgoing);
+            }
+        }
+
+        let mut incoming = next_sid
+            .as_deref()
+            .and_then(|id| self.drafts.remove(id))
+            .unwrap_or_default();
+        self.pending_text = Some(std::mem::take(&mut incoming.text));
+        self.active_session_id = next_sid;
+        Some(incoming)
+    }
+
+    pub fn take_pending_text(&mut self) -> Option<String> {
+        self.pending_text.take()
+    }
+
+    /// Discards any saved draft for `sid`. Returns `true` when `sid` was the currently active
+    /// composer owner so the caller should clear live attachments immediately and queue an empty
+    /// text flush without saving the deleted session's content back.
+    pub fn discard_session(&mut self, sid: &str) -> bool {
+        self.drafts.remove(sid);
+        if self.active_session_id.as_deref() == Some(sid) {
+            self.active_session_id = None;
+            self.pending_text = Some(String::new());
+            true
+        } else {
+            false
+        }
+    }
+}
 
 /// Mutually exclusive working-directory choice in the New Session modal.
 /// Prevents stale `ReuseWorktree` selections from surviving after switching back to `ProjectRoot`.
@@ -370,5 +476,99 @@ pub fn command_text(name: &str) -> String {
         name.to_owned()
     } else {
         format!("/{name}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_draft_store_isolates_drafts_across_session_switches() {
+        let mut store = SessionDraftStore::new(Some("s1".into()));
+
+        // User types in s1 and attaches an image, then switches to s2.
+        let restored_s2 = store
+            .switch_session(
+                Some("s2".into()),
+                || "草稿A".into(),
+                || (vec!["img_a.png".into()], vec![], vec![], vec![]),
+            )
+            .expect("switch s1 -> s2");
+        assert!(restored_s2.pending_images.is_empty());
+        assert_eq!(store.take_pending_text().as_deref(), Some(""));
+
+        // User types in s2, then switches back to s1.
+        let restored_s1 = store
+            .switch_session(
+                Some("s1".into()),
+                || "草稿B".into(),
+                || (vec![], vec![], vec![], vec![]),
+            )
+            .expect("switch s2 -> s1");
+        assert_eq!(restored_s1.pending_images, vec!["img_a.png".to_string()]);
+        assert_eq!(store.take_pending_text().as_deref(), Some("草稿A"));
+
+        // Switching back to s2 restores "草稿B".
+        let restored_s2_again = store
+            .switch_session(
+                Some("s2".into()),
+                || "草稿A".into(),
+                || (vec!["img_a.png".into()], vec![], vec![], vec![]),
+            )
+            .expect("switch s1 -> s2 again");
+        assert!(restored_s2_again.pending_images.is_empty());
+        assert_eq!(store.take_pending_text().as_deref(), Some("草稿B"));
+    }
+
+    #[test]
+    fn rapid_switches_before_window_flush_never_leak_stale_textarea_value() {
+        let mut store = SessionDraftStore::new(Some("s1".into()));
+
+        // Switch s1 -> s2 (do NOT flush yet: live TextareaState still visually holds "草稿A").
+        let _ = store.switch_session(
+            Some("s2".into()),
+            || "草稿A".into(),
+            || (vec![], vec![], vec![], vec![]),
+        );
+        // Immediately switch s2 -> s3 before render flushes TextareaState.
+        // Because `pending_text` is `Some("")` for s2, s2 must NOT inherit "草稿A" from live widget!
+        let _ = store.switch_session(
+            Some("s3".into()),
+            || "草稿A".into(),
+            || (vec![], vec![], vec![], vec![]),
+        );
+        assert_eq!(store.take_pending_text().as_deref(), Some(""));
+
+        // Switching back to s2 must still be empty, and s1 must still have "草稿A".
+        let _ = store.switch_session(
+            Some("s2".into()),
+            || "".into(),
+            || (vec![], vec![], vec![], vec![]),
+        );
+        assert_eq!(store.take_pending_text().as_deref(), Some(""));
+
+        let _ = store.switch_session(
+            Some("s1".into()),
+            || "".into(),
+            || (vec![], vec![], vec![], vec![]),
+        );
+        assert_eq!(store.take_pending_text().as_deref(), Some("草稿A"));
+    }
+
+    #[test]
+    fn discarding_active_session_drops_draft_without_leaking_to_next_session() {
+        let mut store = SessionDraftStore::new(Some("s1".into()));
+        assert!(store.discard_session("s1"));
+        assert_eq!(store.take_pending_text().as_deref(), Some(""));
+
+        // Subsequent switch to s2 does not resurrect s1's deleted draft.
+        let _ = store.switch_session(
+            Some("s2".into()),
+            || "should-not-be-saved".into(),
+            || (vec![], vec![], vec![], vec![]),
+        );
+        assert_eq!(store.take_pending_text().as_deref(), Some(""));
+        assert!(!store.drafts.contains_key("s1"));
     }
 }

@@ -37,7 +37,7 @@ impl AioApp {
             .or_else(|| self.service.create_wiki_session(None, None).ok().map(|r| r.id));
 
         self.wiki_session_id = target_sid.clone();
-        self.selected_session_id = target_sid.clone();
+        self.set_selected_session_id(target_sid.clone(), cx);
         self.close_terminal_dock(cx);
         self.refresh_current_agent(false);
         if let Some(sid) = target_sid {
@@ -53,7 +53,7 @@ impl AioApp {
         self.wiki_composer_mode = None;
         self.at_file_cache = None;
         self.selected_project_id = self.agent_last_project_id.clone();
-        self.selected_session_id = self.agent_last_session_id.clone();
+        self.set_selected_session_id(self.agent_last_session_id.clone(), cx);
         self.refresh_current_agent(false);
         cx.notify();
     }
@@ -77,7 +77,8 @@ impl AioApp {
     ) {
         self.wiki_session_id = Some(sid.clone());
         self.selected_project_id = Some(WIKI_PROJECT_ID.to_owned());
-        self.selected_session_id = Some(sid.clone());
+        self.set_selected_session_id(Some(sid.clone()), cx);
+        self.flush_pending_main_composer_text(window, cx);
         self.scroll_timeline_to_bottom(cx);
         self.refresh_current_agent(false);
         self.connect_session(sid, cx);
@@ -95,7 +96,8 @@ impl AioApp {
             Ok(rec) => {
                 self.wiki_session_id = Some(rec.id.clone());
                 self.selected_project_id = Some(WIKI_PROJECT_ID.to_owned());
-                self.selected_session_id = Some(rec.id.clone());
+                self.set_selected_session_id(Some(rec.id.clone()), cx);
+                self.flush_pending_main_composer_text(window, cx);
                 self.scroll_timeline_to_bottom(cx);
                 self.refresh_current_agent(false);
                 self.connect_session(rec.id, cx);
@@ -115,11 +117,12 @@ impl AioApp {
             .into_iter()
             .find(|s| !s.archived && s.id != sid)
             .map(|s| s.id);
+        self.discard_session_draft(&sid);
         if self.wiki_session_id.as_deref() == Some(sid.as_str()) {
             self.wiki_session_id = remaining_next.clone();
         }
         if self.selected_session_id.as_deref() == Some(sid.as_str()) {
-            self.selected_session_id = remaining_next.clone();
+            self.set_selected_session_id(remaining_next.clone(), cx);
             self.refresh_current_agent(false);
             if let Some(next_id) = remaining_next {
                 self.scroll_timeline_to_bottom(cx);
@@ -190,7 +193,7 @@ impl AioApp {
             if let Ok(rec) = self.service.create_wiki_session(None, None) {
                 self.wiki_session_id = Some(rec.id.clone());
                 self.selected_project_id = Some(WIKI_PROJECT_ID.to_owned());
-                self.selected_session_id = Some(rec.id.clone());
+                self.set_selected_session_id(Some(rec.id.clone()), cx);
                 self.refresh_current_agent(false);
                 self.connect_session(rec.id, cx);
             }
@@ -264,7 +267,7 @@ impl AioApp {
         let rec = self.service.create_wiki_session(None, None).ok()?;
         self.wiki_session_id = Some(rec.id.clone());
         self.selected_project_id = Some(WIKI_PROJECT_ID.to_owned());
-        self.selected_session_id = Some(rec.id.clone());
+        self.set_selected_session_id(Some(rec.id.clone()), cx);
         self.refresh_current_agent(false);
         self.connect_session(rec.id.clone(), cx);
         Some(rec.id)

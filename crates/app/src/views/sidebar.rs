@@ -575,10 +575,11 @@ impl AioApp {
                                                 .items_center()
                                                 .justify_between()
                                                 .gap_1p5()
-                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                .on_click(cx.listener(move |this, _, window, cx| {
                                                     this.selected_project_id =
                                                         Some(pid_sess.clone());
                                                     this.select_session(sid.clone(), cx);
+                                                    this.flush_pending_main_composer_text(window, cx);
                                                 }))
                                                 .on_mouse_down(
                                                     MouseButton::Right,

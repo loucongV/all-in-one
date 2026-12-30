@@ -38,7 +38,8 @@ impl AioApp {
                         true,
                         !*is_diff && (is_markdown_path(path) || is_svg_path(path)),
                     ),
-                    Some(PreviewContent::Image { path, .. }) => {
+                    Some(PreviewContent::Image { path, .. })
+                    | Some(PreviewContent::Ppt { path, .. }) => {
                         (file_basename(path), Some(path.clone()), false, false)
                     }
                     _ => ("文件 / 图片预览".to_string(), None, false, false),
@@ -154,12 +155,16 @@ impl AioApp {
                                                 sid,
                                                 path.clone(),
                                                 self.preview_target_range.map(|(s, _)| s),
+                                                true,
                                             )),
+                                            Some(PreviewContent::Ppt { path, .. }) => {
+                                                Some((sid, path.clone(), None, false))
+                                            }
                                             _ => None,
                                         }
                                     })
                                     .flatten(),
-                                |d, (sid_code, file_path, start_line)| {
+                                |d, (sid_code, file_path, start_line, show_diff_btn)| {
                                     let norm_preview = file_path.replace('\\', "/");
                                     let is_changed = self.changed_files.iter().any(|cf| {
                                         let norm_cf = cf.path.replace('\\', "/");
@@ -168,53 +173,55 @@ impl AioApp {
                                     });
                                     let sid_diff = sid_code.clone();
                                     let file_diff = file_path.clone();
-                                    d.child(
-                                        div()
-                                            .id("preview-open-diff-in-code")
-                                            .h(px(22.0))
-                                            .px_2()
-                                            .rounded_sm()
-                                            .cursor_pointer()
-                                            .bg(if is_changed {
-                                                c(ACCENT_BLUE_BG)
-                                            } else {
-                                                c(BG_PANEL)
-                                            })
-                                            .hover(|s| {
-                                                s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY))
-                                            })
-                                            .tooltip(tip(
-                                                "直接跳转到 IDEA 并排代码对比并定位到该处变更",
-                                            ))
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .text_size(crate::theme::text_caption())
-                                            .text_color(if is_changed {
-                                                c(ACCENT_BLUE)
-                                            } else {
-                                                c(TEXT_SECONDARY)
-                                            })
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.open_session_diff_in_code(
-                                                    &sid_diff,
-                                                    file_diff.clone(),
-                                                    start_line,
-                                                    window,
-                                                    cx,
-                                                );
-                                            }))
-                                            .child(
-                                                icon(IconName::FileDiff, 11.5).text_color(
-                                                    if is_changed {
-                                                        c(ACCENT_BLUE)
-                                                    } else {
-                                                        c(TEXT_SECONDARY)
-                                                    },
-                                                ),
-                                            )
-                                            .child("对比变更"),
-                                    )
+                                    d.when(show_diff_btn, |d| {
+                                        d.child(
+                                            div()
+                                                .id("preview-open-diff-in-code")
+                                                .h(px(22.0))
+                                                .px_2()
+                                                .rounded_sm()
+                                                .cursor_pointer()
+                                                .bg(if is_changed {
+                                                    c(ACCENT_BLUE_BG)
+                                                } else {
+                                                    c(BG_PANEL)
+                                                })
+                                                .hover(|s| {
+                                                    s.bg(c(BG_HOVER)).text_color(c(TEXT_PRIMARY))
+                                                })
+                                                .tooltip(tip(
+                                                    "直接跳转到 IDEA 并排代码对比并定位到该处变更",
+                                                ))
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .text_size(crate::theme::text_caption())
+                                                .text_color(if is_changed {
+                                                    c(ACCENT_BLUE)
+                                                } else {
+                                                    c(TEXT_SECONDARY)
+                                                })
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.open_session_diff_in_code(
+                                                        &sid_diff,
+                                                        file_diff.clone(),
+                                                        start_line,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(
+                                                    icon(IconName::FileDiff, 11.5).text_color(
+                                                        if is_changed {
+                                                            c(ACCENT_BLUE)
+                                                        } else {
+                                                            c(TEXT_SECONDARY)
+                                                        },
+                                                    ),
+                                                )
+                                                .child("对比变更"),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .id("preview-open-in-code")
@@ -328,7 +335,14 @@ impl AioApp {
                                         .rounded_sm()
                                         .cursor_pointer()
                                         .hover(|s| s.bg(c(BG_HOVER)))
-                                        .tooltip(tip("复制全文内容"))
+                                        .tooltip(tip(match &self.preview {
+                                            Some(PreviewContent::Text {
+                                                path,
+                                                is_diff: false,
+                                                ..
+                                            }) if is_svg_path(path) => "复制 SVG 源码",
+                                            _ => "复制全文内容",
+                                        }))
                                         .flex()
                                         .items_center()
                                         .gap_1()
@@ -427,6 +441,20 @@ impl AioApp {
             }
         }
 
+        // Full-height interactive PPT viewer inside the right-side Inspector split pane
+        if matches!(&self.preview, Some(PreviewContent::Ppt { .. }))
+            && let Some(viewer) = self.inspector_ppt_viewer.clone()
+        {
+            return div()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .w_full()
+                .overflow_hidden()
+                .child(viewer)
+                .into_any_element();
+        }
+
         // Full-height interactive SVG canvas (no outer document scroll fighting 2D pan/zoom)
         if let Some(PreviewContent::Text {
             path,
@@ -467,6 +495,13 @@ impl AioApp {
                             .border_1()
                             .border_color(c(BORDER_SUBTLE)),
                     )
+                    .into_any_element(),
+                Some(PreviewContent::Ppt { path, .. }) => div()
+                    .py_8()
+                    .text_size(crate::theme::text_caption())
+                    .line_height(crate::theme::lh_caption())
+                    .text_color(c(TEXT_MUTED))
+                    .child(format!("正在准备 PPT 预览：{path}"))
                     .into_any_element(),
                 Some(PreviewContent::Text {
                     path,

@@ -266,6 +266,168 @@ fn encode_file_uri(path: &Path) -> String {
     encoded
 }
 
+/// Encodes straight RGBA8 pixels into a standard bottom-up 32-bit Windows `CF_DIB`
+/// (`BITMAPINFOHEADER` + BGRA pixels) with alpha composited over `bg_rgb` so Win32 apps that
+/// ignore the alpha channel (WeChat, Paint, Word, PowerPoint, QQ) never show black backgrounds.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn encode_cf_dib_payload(
+    width: u32,
+    height: u32,
+    rgba_pixels: &[u8],
+    bg_rgb: (u8, u8, u8),
+) -> Result<Vec<u8>> {
+    if width == 0 || height == 0 {
+        bail!("图像尺寸非法: {width}x{height}");
+    }
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| anyhow::anyhow!("图像尺寸溢出: {width}x{height}"))?;
+    if rgba_pixels.len() != expected {
+        bail!(
+            "RGBA 像素长度不匹配: 期望 {expected} 字节，实际 {} 字节",
+            rgba_pixels.len()
+        );
+    }
+    const HEADER_LEN: usize = 40;
+    let img_bytes = u32::try_from(expected).context("图像体积超过 DIB 上限")?;
+    let mut out = Vec::with_capacity(HEADER_LEN + expected);
+    // Win32 `BITMAPINFOHEADER` (40 bytes, positive biHeight = bottom-up scanlines, BI_RGB = 0).
+    out.extend_from_slice(&(HEADER_LEN as u32).to_le_bytes()); // biSize
+    out.extend_from_slice(&(width as i32).to_le_bytes()); // biWidth
+    out.extend_from_slice(&(height as i32).to_le_bytes()); // biHeight
+    out.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
+    out.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
+    out.extend_from_slice(&0u32.to_le_bytes()); // biCompression = BI_RGB
+    out.extend_from_slice(&img_bytes.to_le_bytes()); // biSizeImage
+    out.extend_from_slice(&0i32.to_le_bytes()); // biXPelsPerMeter
+    out.extend_from_slice(&0i32.to_le_bytes()); // biYPelsPerMeter
+    out.extend_from_slice(&0u32.to_le_bytes()); // biClrUsed
+    out.extend_from_slice(&0u32.to_le_bytes()); // biClrImportant
+
+    let row_stride = (width as usize) * 4;
+    let (bg_r, bg_g, bg_b) = bg_rgb;
+    for y in (0..height as usize).rev() {
+        let row = &rgba_pixels[y * row_stride..(y + 1) * row_stride];
+        for px in row.as_chunks::<4>().0 {
+            let a = px[3] as u16;
+            let inv_a = 255 - a;
+            let r = ((px[0] as u16 * a + bg_r as u16 * inv_a + 127) / 255) as u8;
+            let g = ((px[1] as u16 * a + bg_g as u16 * inv_a + 127) / 255) as u8;
+            let b = ((px[2] as u16 * a + bg_b as u16 * inv_a + 127) / 255) as u8;
+            out.extend_from_slice(&[b, g, r, 0xFF]);
+        }
+    }
+    Ok(out)
+}
+
+/// Copies a rasterized PNG image to the native OS clipboard when platform-specific multi-format
+/// writing is needed.
+///
+/// - On Windows: writes BOTH registered `"PNG"` (for Electron/Chromium/Lark/Notion) AND `CF_DIB`
+///   (for WeChat, Paint, Office, QQ) in a single clipboard transaction and returns `Ok(true)`.
+/// - On macOS / Linux: returns `Ok(false)` so the caller delegates to GPUI's native
+///   `ClipboardEntry::Image(ImageFormat::Png)` clipboard path.
+pub fn try_copy_png_image_to_native_clipboard(
+    png_bytes: &[u8],
+    width: u32,
+    height: u32,
+    rgba_pixels: &[u8],
+    bg_rgb: (u8, u8, u8),
+) -> Result<bool> {
+    #[cfg(target_os = "windows")]
+    {
+        write_windows_png_and_dib_clipboard(png_bytes, width, height, rgba_pixels, bg_rgb)?;
+        Ok(true)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (png_bytes, width, height, rgba_pixels, bg_rgb);
+        Ok(false)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn write_windows_png_and_dib_clipboard(
+    png_bytes: &[u8],
+    width: u32,
+    height: u32,
+    rgba_pixels: &[u8],
+    bg_rgb: (u8, u8, u8),
+) -> Result<()> {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{
+        GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock,
+    };
+    use windows::Win32::System::Ole::CF_DIB;
+
+    let dib_payload = encode_cf_dib_payload(width, height, rgba_pixels, bg_rgb)?;
+    let png_format = unsafe { RegisterClipboardFormatW(windows::core::w!("PNG")) };
+
+    let mut opened = false;
+    let mut last_err = None;
+    for attempt in 0..5 {
+        match unsafe { OpenClipboard(None) } {
+            Ok(()) => {
+                opened = true;
+                break;
+            }
+            Err(err) => {
+                last_err = Some(err);
+                if attempt < 4 {
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+            }
+        }
+    }
+    if !opened {
+        if let Some(err) = last_err {
+            return Err(err).context("无法打开 Windows 剪贴板（可能正被其他程序占用）");
+        }
+        bail!("无法打开 Windows 剪贴板");
+    }
+    struct ClipGuard;
+    impl Drop for ClipGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseClipboard();
+            }
+        }
+    }
+    let _guard = ClipGuard;
+
+    let set_bytes = |format: u32, data: &[u8]| -> Result<()> {
+        unsafe {
+            let hglobal: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, data.len())
+                .context("分配剪贴板图像内存失败")?;
+            let ptr = GlobalLock(hglobal);
+            if ptr.is_null() {
+                let _ = GlobalFree(Some(hglobal));
+                bail!("锁定剪贴板图像内存失败");
+            }
+            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
+            let _ = GlobalUnlock(hglobal);
+            if let Err(err) = SetClipboardData(format, Some(HANDLE(hglobal.0))) {
+                let _ = GlobalFree(Some(hglobal));
+                return Err(err).context("写入剪贴板图像数据失败");
+            }
+        }
+        Ok(())
+    };
+
+    unsafe {
+        EmptyClipboard().context("清空 Windows 剪贴板失败")?;
+    }
+    if png_format != 0 && !png_bytes.is_empty() {
+        set_bytes(png_format, png_bytes)?;
+    }
+    set_bytes(CF_DIB.0 as u32, &dib_payload)?;
+    Ok(())
+}
+
 /// Copies a real on-disk file (or folder) to the OS clipboard as a native file reference so
 /// users can press `Ctrl+V` / `Cmd+V` directly inside WeChat, DingTalk, Finder, or Explorer.
 pub fn copy_file_to_os_clipboard(path: &Path, is_dir: bool) -> Result<()> {
@@ -590,5 +752,37 @@ mod tests {
 
         let staged2 = stage_file_preserving_name(&src, &meta, &stage_root).unwrap();
         assert_eq!(staged1, staged2);
+    }
+
+    #[test]
+    fn encodes_bottom_up_cf_dib_with_alpha_composited_over_backdrop() {
+        // 2x2 image: top-left opaque red, top-right transparent,
+        // bottom-left 50% blue, bottom-right opaque green.
+        let rgba = [
+            255, 0, 0, 255, 0, 0, 0, 0, // row 0 (top)
+            0, 0, 255, 128, 0, 255, 0, 255, // row 1 (bottom)
+        ];
+        let dib = encode_cf_dib_payload(2, 2, &rgba, (255, 255, 255)).unwrap();
+        assert_eq!(dib.len(), 40 + 2 * 2 * 4);
+        assert_eq!(&dib[0..4], &40u32.to_le_bytes()); // biSize
+        assert_eq!(&dib[4..8], &2i32.to_le_bytes()); // biWidth
+        assert_eq!(&dib[8..12], &2i32.to_le_bytes()); // biHeight (bottom-up)
+        assert_eq!(&dib[14..16], &32u16.to_le_bytes()); // biBitCount
+        // First written row in bottom-up DIB is row 1: [50% blue over white, opaque green]
+        let row_bottom = &dib[40..48];
+        // 50% blue (0,0,255,128) over white (255,255,255) -> r=127, g=127, b=255 -> BGRA [255,127,127,255]
+        assert_eq!(row_bottom[0], 255);
+        assert!((row_bottom[1] as i16 - 127).abs() <= 1);
+        assert!((row_bottom[2] as i16 - 127).abs() <= 1);
+        assert_eq!(row_bottom[3], 255);
+        // Opaque green -> BGRA [0, 255, 0, 255]
+        assert_eq!(&row_bottom[4..8], &[0, 255, 0, 255]);
+        // Second written row is row 0: [opaque red, fully transparent -> white]
+        let row_top = &dib[48..56];
+        assert_eq!(&row_top[0..4], &[0, 0, 255, 255]);
+        assert_eq!(&row_top[4..8], &[255, 255, 255, 255]);
+
+        assert!(encode_cf_dib_payload(0, 2, &[], (255, 255, 255)).is_err());
+        assert!(encode_cf_dib_payload(2, 2, &[0; 4], (255, 255, 255)).is_err());
     }
 }

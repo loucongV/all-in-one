@@ -16,6 +16,7 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.flush_pending_main_composer_text(window, cx);
         // Global Ctrl+Shift+K opens/toggles the Quick Vault Picker from ANY domain (including focused terminals).
         if keystroke.key == "escape" && self.sidebar_context_menu.is_some() {
             self.sidebar_context_menu = None;

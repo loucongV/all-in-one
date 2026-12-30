@@ -83,13 +83,13 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let label = self.push_pending_code_ref(snippet);
         let session_title = self
             .service
             .session_snapshot(&session_id)
             .map(|s| s.record.title)
             .unwrap_or_else(|| "目标会话".to_string());
         self.select_session(session_id, cx);
+        let label = self.push_pending_code_ref(snippet);
         self.code_split_awaiting_session = false;
         self.open_code_agent_split_exclusive(cx);
         self.scroll_timeline_to_bottom(cx);
@@ -103,7 +103,16 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let label = self.push_pending_code_ref(snippet);
+        let label = snippet.chip_label();
+        if let Some(existing) = self
+            .staged_new_session_code_refs
+            .iter_mut()
+            .find(|r| r.same_range(&snippet))
+        {
+            *existing = snippet;
+        } else {
+            self.staged_new_session_code_refs.push(snippet);
+        }
         self.open_code_agent_split_exclusive(cx);
         self.code_split_awaiting_session = true;
         self.open_new_session_modal_for_code_split(window, cx);

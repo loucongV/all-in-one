@@ -55,6 +55,9 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if slot == TimelineSlot::Main {
+            self.flush_pending_main_composer_text(window, cx);
+        }
         let text = self.composer_input_for(slot).read(cx).value().trim().to_string();
         if text.is_empty()
             && self.pending_images_for(slot).is_empty()
@@ -82,6 +85,9 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if slot == TimelineSlot::Main {
+            self.flush_pending_main_composer_text(window, cx);
+        }
         let text = self.composer_input_for(slot).read(cx).value().trim().to_string();
         let is_wiki_domain = slot == TimelineSlot::Main && self.domain == DomainTab::Vault;
         let has_wiki_pill = is_wiki_domain && self.wiki_composer_mode.is_some();
@@ -343,6 +349,9 @@ impl AioApp {
             return;
         };
 
+        if slot == TimelineSlot::Main {
+            self.flush_pending_main_composer_text(window, cx);
+        }
         let existing_draft = self.composer_input_for(slot).read(cx).value().to_string();
         let recalled_text = if existing_draft.trim().is_empty() {
             item.text.clone()
@@ -553,6 +562,9 @@ impl AioApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if slot == TimelineSlot::Main {
+            self.flush_pending_main_composer_text(window, cx);
+        }
         self.composer_input_for(slot).clone().update(cx, |st, cx| {
             st.focus(window, cx);
         });

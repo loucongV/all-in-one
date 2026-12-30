@@ -411,6 +411,7 @@ impl AioApp {
             self.expanded_projects.insert(rec.project_id);
         }
         self.select_session(rec.id, cx);
+        self.flush_pending_main_composer_text(window, cx);
         cx.notify();
     }
 
@@ -444,6 +445,7 @@ impl AioApp {
         }
         self.close_terminal_dock(cx);
         self.set_selected_session_id(Some(session_id), cx);
+        self.flush_pending_main_composer_text(window, cx);
 
         let fresh_items: Vec<TodoItem> = items
             .into_iter()
