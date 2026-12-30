@@ -1,34 +1,45 @@
-//! Railway-inspired Visual Workflow Canvas + Right Property Inspector.
+//! Railway-inspired Interactive 2D Workflow Canvas + Right Property Inspector.
 //!
-//! Design language:
-//! - Whisper-quiet dark/light dot-matrix canvas with true 2D camera panning (mouse wheel,
-//!   trackpad 2D scroll, click-drag pan) and zero negative-overflow clipping.
-//! - Calm architectural service-style stage cards (1px hairline border, clean 3-line hierarchy,
-//!   monochrome/single-dot accents, Railway-style bottom status strip, zero clipped port dots).
-//! - Smooth dashed cubic-bezier connectors (`PathBuilder::cubic_bezier_to` + `dash_array`) for
-//!   forward links, explicit rework return loops, and the outer multi-round business Loop arch,
-//!   with opaque `BG_CANVAS` pill masks so wires never slice through text.
+//! Interaction & visual design:
+//! - True world-space 2D coordinate system (`world <-> viewport` transform shared by pan,
+//!   cursor-anchored mouse wheel zoom, free node dragging, magnetic port wire-dragging, and
+//!   one-click auto-layout / fit-to-view).
+//! - Drag empty canvas (or middle-click) to pan; scroll wheel to zoom smoothly anchored at the
+//!   pointer (`45% ~ 160%`).
+//! - Drag any card body freely across the 2D canvas with all cubic-bezier connectors dynamically
+//!   following in real time; click a card to inspect/edit its properties on the right.
+//! - Drag directly from a stage's bottom/right port handle to an earlier/current stage to wire a
+//!   rework return Loop, or drag from `本轮验收`'s top/right port handle to `编排者`/any stage to
+//!   wire the outer multi-round business Loop; click `×` on any Loop pill to disconnect inline.
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use aio_workbench::{GateMode, RoleDefinition, RoleKind, RoleScope};
 use gpui::{
-    AnyElement, AppContext as _, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels, Point,
-    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, fill, hsla,
-    point, prelude::FluentBuilder as _, px, size,
+    AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, ScrollEvent,
+    SharedString, StatefulInteractiveElement, Styled, canvas, div, fill, hsla, point,
+    prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::Sizable as _;
 use gpui_component::menu::PopupMenuItem;
 use gpui_component::switch::Switch;
 
 use super::roles::{role_color_token, role_mode_label};
-use super::workflows::{WorkflowFormState, WorkflowLayoutDir, WorkflowSelection};
+use super::workflows::{
+    CANVAS_KEY_END, CANVAS_KEY_ORCHESTRATOR, CanvasInteraction, CanvasNodeId, WorkflowFormState,
+    WorkflowLayoutDir, WorkflowSelection, WorkflowStageDraft, WireSourceKind,
+};
 use crate::app_view::AioApp;
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED_BG, ACCENT_RED_BORDER,
-    ACCENT_RED_TEXT, BG_CANVAS, BG_CARD, BG_FLOAT, BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG,
-    BORDER_SUBTLE, IconName, RADIUS_MD, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-    agent_icon, c, compact_button, compact_danger_button, compact_primary_button, icon,
-    is_light_theme, matched_dropdown_menu, text_caption, text_micro, text_ui, tip,
+    ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_GREEN, ACCENT_RED,
+    ACCENT_RED_BG, ACCENT_RED_BORDER, ACCENT_RED_TEXT, BG_CANVAS, BG_CARD, BG_FLOAT, BG_HOVER,
+    BG_INPUT, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, RADIUS_MD, SUBBAR_HEIGHT,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, agent_icon, c, compact_button, compact_danger_button,
+    compact_primary_button, icon, is_light_theme, matched_dropdown_menu, text_caption, text_micro,
+    text_ui, tip,
 };
 use crate::ui::{
     BadgeTone, badge, card_shadow, icon_action_trigger, popover_shadow, segmented_item,
@@ -36,42 +47,47 @@ use crate::ui::{
 };
 use crate::views::modals::form_input;
 
-const H_NODE_W: f32 = 232.0;
-const H_EDGE_W: f32 = 72.0;
-const H_END_W: f32 = 186.0;
-const CANVAS_PAD_X: f32 = 56.0;
-const CANVAS_PAD_Y: f32 = 44.0;
-const MIN_ZOOM: f32 = 0.55;
-const MAX_ZOOM: f32 = 1.50;
+const NODE_W: f32 = 232.0;
+const NODE_H: f32 = 104.0;
+const END_W: f32 = 198.0;
+const END_H: f32 = 74.0;
+const H_STRIDE: f32 = 304.0;
+const V_STRIDE: f32 = 166.0;
+const MIN_ZOOM: f32 = 0.45;
+const MAX_ZOOM: f32 = 1.60;
+const DRAG_THRESHOLD_PX: f32 = 4.0;
+const SNAP_PAD_WORLD: f32 = 20.0;
 
-#[derive(Clone)]
-struct DraggedStageNode {
-    index: usize,
-    title: String,
-    dot_color: u32,
+#[derive(Debug, Clone)]
+struct NodeRect {
+    id: CanvasNodeId,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
 }
 
-impl gpui::Render for DraggedStageNode {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_3()
-            .py_2()
-            .rounded_lg()
-            .bg(c(BG_FLOAT))
-            .border_1()
-            .border_color(c(ACCENT_BLUE))
-            .shadow(popover_shadow())
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(div().size(px(7.0)).rounded_full().bg(c(self.dot_color)))
-            .child(
-                div()
-                    .text_size(text_caption())
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(c(TEXT_PRIMARY))
-                    .child(format!("{:02} {}", self.index + 1, self.title)),
-            )
+impl NodeRect {
+    fn left_port(&self) -> (f32, f32) {
+        (self.x, self.y + self.h * 0.5)
+    }
+    fn right_port(&self) -> (f32, f32) {
+        (self.x + self.w, self.y + self.h * 0.5)
+    }
+    fn top_port(&self) -> (f32, f32) {
+        (self.x + self.w * 0.5, self.y)
+    }
+    fn bottom_port(&self) -> (f32, f32) {
+        (self.x + self.w * 0.5, self.y + self.h)
+    }
+    fn center(&self) -> (f32, f32) {
+        (self.x + self.w * 0.5, self.y + self.h * 0.5)
+    }
+    fn contains_padded(&self, wx: f32, wy: f32, pad: f32) -> bool {
+        wx >= self.x - pad
+            && wx <= self.x + self.w + pad
+            && wy >= self.y - pad
+            && wy <= self.y + self.h + pad
     }
 }
 
@@ -81,6 +97,195 @@ fn role_kind_icon(kind: RoleKind) -> IconName {
         RoleKind::Worker => IconName::Code,
         RoleKind::Reviewer => IconName::ShieldCheck,
     }
+}
+
+/// Computes crisp default world-space node coordinates for either Horizontal or Vertical layout.
+pub(super) fn compute_auto_layout_positions(
+    stages: &[WorkflowStageDraft],
+    dir: WorkflowLayoutDir,
+    out: &mut BTreeMap<String, (f32, f32)>,
+) {
+    out.clear();
+    match dir {
+        WorkflowLayoutDir::Horizontal => {
+            let y0 = 112.0_f32;
+            out.insert(CANVAS_KEY_ORCHESTRATOR.to_owned(), (24.0, y0));
+            for (idx, st) in stages.iter().enumerate() {
+                out.insert(st.id.clone(), (24.0 + (idx + 1) as f32 * H_STRIDE, y0));
+            }
+            out.insert(
+                CANVAS_KEY_END.to_owned(),
+                (
+                    24.0 + (stages.len() + 1) as f32 * H_STRIDE,
+                    y0 + (NODE_H - END_H) * 0.5,
+                ),
+            );
+        }
+        WorkflowLayoutDir::Vertical => {
+            let x0 = 180.0_f32;
+            out.insert(CANVAS_KEY_ORCHESTRATOR.to_owned(), (x0, 76.0));
+            for (idx, st) in stages.iter().enumerate() {
+                out.insert(st.id.clone(), (x0, 76.0 + (idx + 1) as f32 * V_STRIDE));
+            }
+            out.insert(
+                CANVAS_KEY_END.to_owned(),
+                (
+                    x0 + (NODE_W - END_W) * 0.5,
+                    76.0 + (stages.len() + 1) as f32 * V_STRIDE,
+                ),
+            );
+        }
+    }
+}
+
+fn node_key(form: &WorkflowFormState, id: CanvasNodeId) -> Option<String> {
+    match id {
+        CanvasNodeId::Orchestrator => Some(CANVAS_KEY_ORCHESTRATOR.to_owned()),
+        CanvasNodeId::Stage(idx) => form.stages.get(idx).map(|s| s.id.clone()),
+        CanvasNodeId::End => Some(CANVAS_KEY_END.to_owned()),
+    }
+}
+
+fn collect_node_rects(form: &WorkflowFormState) -> Vec<NodeRect> {
+    let mut fallback = BTreeMap::new();
+    compute_auto_layout_positions(&form.stages, form.layout_dir, &mut fallback);
+
+    let mut rects = Vec::with_capacity(form.stages.len() + 2);
+    let orch_pos = form
+        .node_positions
+        .get(CANVAS_KEY_ORCHESTRATOR)
+        .or_else(|| fallback.get(CANVAS_KEY_ORCHESTRATOR))
+        .copied()
+        .unwrap_or((24.0, 112.0));
+    rects.push(NodeRect {
+        id: CanvasNodeId::Orchestrator,
+        x: orch_pos.0,
+        y: orch_pos.1,
+        w: NODE_W,
+        h: NODE_H,
+    });
+    for (idx, st) in form.stages.iter().enumerate() {
+        let pos = form
+            .node_positions
+            .get(&st.id)
+            .or_else(|| fallback.get(&st.id))
+            .copied()
+            .unwrap_or((24.0 + (idx + 1) as f32 * H_STRIDE, 112.0));
+        rects.push(NodeRect {
+            id: CanvasNodeId::Stage(idx),
+            x: pos.0,
+            y: pos.1,
+            w: NODE_W,
+            h: NODE_H,
+        });
+    }
+    let end_pos = form
+        .node_positions
+        .get(CANVAS_KEY_END)
+        .or_else(|| fallback.get(CANVAS_KEY_END))
+        .copied()
+        .unwrap_or((24.0 + (form.stages.len() + 1) as f32 * H_STRIDE, 127.0));
+    rects.push(NodeRect {
+        id: CanvasNodeId::End,
+        x: end_pos.0,
+        y: end_pos.1,
+        w: END_W,
+        h: END_H,
+    });
+    rects
+}
+
+fn find_rect(rects: &[NodeRect], id: CanvasNodeId) -> Option<&NodeRect> {
+    rects.iter().find(|r| r.id == id)
+}
+
+fn screen_to_world(
+    screen_x: f32,
+    screen_y: f32,
+    viewport_origin: (f32, f32),
+    pan: (f32, f32),
+    zoom: f32,
+) -> (f32, f32) {
+    let z = zoom.max(0.1);
+    (
+        (screen_x - viewport_origin.0 - pan.0) / z,
+        (screen_y - viewport_origin.1 - pan.1) / z,
+    )
+}
+
+fn world_to_vp(wx: f32, wy: f32, pan: (f32, f32), zoom: f32) -> (f32, f32) {
+    (pan.0 + wx * zoom, pan.1 + wy * zoom)
+}
+
+/// Validates whether dropping a connection wire from `source` onto `target` is allowed.
+fn is_valid_wire_target(source: WireSourceKind, target: CanvasNodeId) -> bool {
+    match source {
+        WireSourceKind::StageRework { from_idx } => {
+            matches!(target, CanvasNodeId::Stage(t) if t <= from_idx)
+        }
+        WireSourceKind::OuterLoop => {
+            matches!(target, CanvasNodeId::Orchestrator | CanvasNodeId::Stage(_))
+        }
+    }
+}
+
+/// Hit-tests nodes in world space (exact hit first, then generous magnetic snap halo).
+fn hit_test_node(rects: &[NodeRect], wx: f32, wy: f32) -> Option<CanvasNodeId> {
+    if let Some(exact) = rects.iter().find(|r| r.contains_padded(wx, wy, 0.0)) {
+        return Some(exact.id);
+    }
+    rects
+        .iter()
+        .filter(|r| r.contains_padded(wx, wy, SNAP_PAD_WORLD))
+        .min_by(|a, b| {
+            let (ax, ay) = a.center();
+            let (bx, by) = b.center();
+            let da = (ax - wx).powi(2) + (ay - wy).powi(2);
+            let db = (bx - wx).powi(2) + (by - wy).powi(2);
+            da.total_cmp(&db)
+        })
+        .map(|r| r.id)
+}
+
+/// Computes camera `(zoom, pan_offset)` that frames all nodes + loop arches comfortably inside
+/// `(viewport_w, viewport_h)`.
+fn compute_fit_camera(
+    rects: &[NodeRect],
+    has_outer_loop: bool,
+    rework_lanes: usize,
+    viewport_size: (f32, f32),
+) -> (f32, (f32, f32)) {
+    if rects.is_empty() {
+        return (1.0, (40.0, 40.0));
+    }
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for r in rects {
+        min_x = min_x.min(r.x);
+        min_y = min_y.min(r.y);
+        max_x = max_x.max(r.x + r.w);
+        max_y = max_y.max(r.y + r.h);
+    }
+    if has_outer_loop {
+        min_y -= 74.0;
+    }
+    if rework_lanes > 0 {
+        max_y += (rework_lanes as f32) * 46.0 + 36.0;
+    }
+    let content_w = (max_x - min_x).max(200.0);
+    let content_h = (max_y - min_y).max(140.0);
+    let vw = viewport_size.0.max(320.0);
+    let vh = viewport_size.1.max(240.0);
+    let pad_x = 64.0_f32;
+    let pad_y = 68.0_f32;
+    let zoom = ((vw - pad_x * 2.0) / content_w)
+        .min((vh - pad_y * 2.0) / content_h)
+        .clamp(MIN_ZOOM, 1.05);
+    let pan_x = (vw - content_w * zoom) * 0.5 - min_x * zoom;
+    let pan_y = (vh - content_h * zoom) * 0.5 - min_y * zoom;
+    (zoom, (pan_x, pan_y))
 }
 
 /// Only explicit `rework_target_stage_id` (with `max_reworks > 0`) renders a return curve on the
@@ -98,11 +303,53 @@ fn explicit_rework_target(form: &WorkflowFormState, stage_idx: usize) -> Option<
     (pos <= stage_idx).then_some(pos)
 }
 
-/// Whisper-quiet Railway-style dot matrix that moves and scales seamlessly with camera pan & zoom.
+/// Evaluates a cubic Bezier curve at parameter `t in [0, 1]`.
+fn cubic_bezier_pt(
+    p0: (f32, f32),
+    c0: (f32, f32),
+    c1: (f32, f32),
+    p1: (f32, f32),
+    t: f32,
+) -> (f32, f32) {
+    let u = 1.0 - t;
+    let tt = t * t;
+    let uu = u * u;
+    let uuu = uu * u;
+    let ttt = tt * t;
+    let x = uuu * p0.0 + 3.0 * uu * t * c0.0 + 3.0 * u * tt * c1.0 + ttt * p1.0;
+    let y = uuu * p0.1 + 3.0 * uu * t * c0.1 + 3.0 * u * tt * c1.1 + ttt * p1.1;
+    (x, y)
+}
+
+/// Builds a filled directional arrowhead triangle at `tip_pt` pointing along unit vector `(ux, uy)`.
+fn build_arrowhead(tip_pt: (f32, f32), dir: (f32, f32), len: f32, half_w: f32) -> PathBuilder {
+    let norm = (dir.0 * dir.0 + dir.1 * dir.1).sqrt().max(0.001);
+    let ux = dir.0 / norm;
+    let uy = dir.1 / norm;
+    let px_n = -uy;
+    let py_n = ux;
+    let base_x = tip_pt.0 - ux * len;
+    let base_y = tip_pt.1 - uy * len;
+    let mut arrow = PathBuilder::fill();
+    arrow.move_to(point(px(tip_pt.0), px(tip_pt.1)));
+    arrow.line_to(point(
+        px(base_x + px_n * half_w),
+        px(base_y + py_n * half_w),
+    ));
+    arrow.line_to(point(
+        px(base_x - px_n * half_w),
+        px(base_y - py_n * half_w),
+    ));
+    arrow.close();
+    arrow
+}
+
+/// Whisper-quiet Railway-style dot matrix that tracks camera pan & zoom and records real viewport
+/// bounds for exact screen-to-world mouse mapping.
 fn render_dot_grid_background(
     pan: (f32, f32),
     zoom: f32,
-    viewport_origin: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
+    viewport_bounds: Rc<Cell<(f32, f32, f32, f32)>>,
 ) -> AnyElement {
     let dot_color = if is_light_theme() {
         hsla(220.0 / 360.0, 0.10, 0.64, 0.24)
@@ -111,13 +358,18 @@ fn render_dot_grid_background(
     };
     canvas(
         move |bounds, _, _| {
-            viewport_origin.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
+            viewport_bounds.set((
+                f32::from(bounds.origin.x),
+                f32::from(bounds.origin.y),
+                f32::from(bounds.size.width),
+                f32::from(bounds.size.height),
+            ));
         },
         move |bounds, _, window, _| {
-            let spacing = (22.0_f32 * zoom).clamp(12.0, 38.0);
+            let spacing = (22.0_f32 * zoom).clamp(11.0, 38.0);
             let dot_sz = px((1.5 * zoom).clamp(1.0, 2.5));
-            let ox = (CANVAS_PAD_X + pan.0).rem_euclid(spacing);
-            let oy = (CANVAS_PAD_Y + pan.1).rem_euclid(spacing);
+            let ox = pan.0.rem_euclid(spacing);
+            let oy = pan.1.rem_euclid(spacing);
             let w: f32 = bounds.size.width.into();
             let h: f32 = bounds.size.height.into();
             let bx: f32 = bounds.origin.x.into();
@@ -140,423 +392,520 @@ fn render_dot_grid_background(
     .into_any_element()
 }
 
-/// Calm Railway-style dashed forward connector with an opaque `+` insert node on hover/rest.
-fn render_flow_edge(
-    edge_id: SharedString,
-    horizontal: bool,
-    zoom: f32,
+#[derive(Clone)]
+struct ForwardEdgeSpec {
+    p0: (f32, f32),
+    c0: (f32, f32),
+    c1: (f32, f32),
+    p1: (f32, f32),
+    mid_vp: (f32, f32),
+    arrow_dir: (f32, f32),
     is_manual_gate: bool,
     insert_index: usize,
-    cx: &mut Context<AioApp>,
-) -> AnyElement {
-    let wire_color = if is_manual_gate {
-        hsla(38.0 / 360.0, 0.72, 0.56, 0.55)
-    } else if is_light_theme() {
-        hsla(220.0 / 360.0, 0.12, 0.52, 0.55)
-    } else {
-        hsla(220.0 / 360.0, 0.14, 0.58, 0.32)
-    };
-    let edge_w = if horizontal { H_EDGE_W * zoom } else { 44.0 * zoom };
-    let edge_h = if horizontal { 44.0 * zoom } else { 58.0 * zoom };
-    let btn_sz = (22.0 * zoom).clamp(16.0, 28.0);
-    let dash = (4.0 * zoom).clamp(2.5, 6.0);
-
-    let wire = canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let bx: f32 = bounds.origin.x.into();
-            let by: f32 = bounds.origin.y.into();
-            let bw: f32 = bounds.size.width.into();
-            let bh: f32 = bounds.size.height.into();
-            let head_len = (6.5 * zoom).clamp(4.5, 9.0);
-            let head_half = (3.8 * zoom).clamp(2.6, 5.5);
-
-            let mut stroke = PathBuilder::stroke(px((1.5 * zoom).clamp(1.1, 2.2)))
-                .dash_array(&[px(dash), px(dash)]);
-            let mut arrow = PathBuilder::fill();
-            if horizontal {
-                let cy = by + bh * 0.5;
-                let x0 = bx + 2.0;
-                let x1 = bx + bw - head_len;
-                stroke.move_to(point(px(x0), px(cy)));
-                stroke.line_to(point(px(x1), px(cy)));
-                arrow.move_to(point(px(bx + bw - 1.0), px(cy)));
-                arrow.line_to(point(px(x1 - 1.0), px(cy - head_half)));
-                arrow.line_to(point(px(x1 - 1.0), px(cy + head_half)));
-                arrow.close();
-            } else {
-                let cx_mid = bx + bw * 0.5;
-                let y0 = by + 2.0;
-                let y1 = by + bh - head_len;
-                stroke.move_to(point(px(cx_mid), px(y0)));
-                stroke.line_to(point(px(cx_mid), px(y1)));
-                arrow.move_to(point(px(cx_mid), px(by + bh - 1.0)));
-                arrow.line_to(point(px(cx_mid - head_half), px(y1 - 1.0)));
-                arrow.line_to(point(px(cx_mid + head_half), px(y1 - 1.0)));
-                arrow.close();
-            }
-            if let Ok(path) = stroke.build() {
-                window.paint_path(path, wire_color);
-            }
-            if let Ok(head) = arrow.build() {
-                window.paint_path(head, wire_color);
-            }
-        },
-    )
-    .size_full();
-
-    div()
-        .relative()
-        .flex_shrink_0()
-        .w(px(edge_w))
-        .h(px(edge_h))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(div().absolute().inset_0().child(wire))
-        // Opaque BG_CANVAS circle cleanly masks the dashed wire behind the `+` button
-        .child(
-            div()
-                .id(edge_id)
-                .relative()
-                .size(px(btn_sz))
-                .rounded_full()
-                .bg(c(BG_CANVAS))
-                .border_1()
-                .border_color(c(if is_manual_gate {
-                    BORDER_STRONG
-                } else {
-                    BORDER_SUBTLE
-                }))
-                .cursor_pointer()
-                .hover(|s| {
-                    s.bg(c(BG_CARD))
-                        .border_color(c(ACCENT_BLUE))
-                        .text_color(c(ACCENT_BLUE))
-                })
-                .tooltip(tip(if is_manual_gate {
-                    "人工确认闸门 · 点击在此处插入阶段"
-                } else {
-                    "点击在此处插入新阶段"
-                }))
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.insert_workflow_stage_at(insert_index, window, cx);
-                }))
-                .child(icon(IconName::Plus, (11.0 * zoom).clamp(8.5, 14.0)).text_color(c(TEXT_MUTED))),
-        )
-        .into_any_element()
 }
 
-/// Smooth dashed cubic-bezier arch above the horizontal row representing the outer multi-round
-/// business iteration Loop (`本轮验收` ──↺──▶ `编排者` or configured entry stage).
-fn render_outer_loop_band(
-    total_w: f32,
-    entry_x: f32,
-    end_x: f32,
-    zoom: f32,
-    entry_label: String,
-    highlighted: bool,
-    cx: &mut Context<AioApp>,
-) -> AnyElement {
-    let band_h = 74.0_f32 * zoom;
-    let stroke_color = if highlighted {
-        c(ACCENT_BLUE)
-    } else if is_light_theme() {
-        hsla(217.0 / 360.0, 0.70, 0.50, 0.45)
-    } else {
-        hsla(217.0 / 360.0, 0.78, 0.64, 0.36)
-    };
-
-    let arc_canvas = canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let bx: f32 = bounds.origin.x.into();
-            let by: f32 = bounds.origin.y.into();
-            let y_bot = by + band_h;
-            let y_arch = by + 22.0 * zoom;
-            let x_from = bx + end_x;
-            let x_to = bx + entry_x;
-            let r = (24.0_f32 * zoom).min((x_from - x_to).abs() * 0.25);
-
-            let mut stroke = PathBuilder::stroke(px(
-                (if highlighted { 1.8 } else { 1.4 } * zoom).clamp(1.1, 2.4),
-            ))
-            .dash_array(&[px(5.0 * zoom), px(4.0 * zoom)]);
-            stroke.move_to(point(px(x_from), px(y_bot - 2.0)));
-            stroke.line_to(point(px(x_from), px(y_arch + r)));
-            stroke.cubic_bezier_to(
-                point(px(x_from - r), px(y_arch)),
-                point(px(x_from), px(y_arch + r * 0.35)),
-                point(px(x_from - r * 0.35), px(y_arch)),
-            );
-            stroke.line_to(point(px(x_to + r), px(y_arch)));
-            stroke.cubic_bezier_to(
-                point(px(x_to), px(y_arch + r)),
-                point(px(x_to + r * 0.35), px(y_arch)),
-                point(px(x_to), px(y_arch + r * 0.35)),
-            );
-            stroke.line_to(point(px(x_to), px(y_bot - 8.0 * zoom)));
-
-            let mut arrow = PathBuilder::fill();
-            arrow.move_to(point(px(x_to), px(y_bot - 1.0)));
-            arrow.line_to(point(px(x_to - 4.0 * zoom), px(y_bot - 9.0 * zoom)));
-            arrow.line_to(point(px(x_to + 4.0 * zoom), px(y_bot - 9.0 * zoom)));
-            arrow.close();
-
-            if let Ok(path) = stroke.build() {
-                window.paint_path(path, stroke_color);
-            }
-            if let Ok(head) = arrow.build() {
-                window.paint_path(head, stroke_color);
-            }
-        },
-    )
-    .size_full();
-
-    div()
-        .relative()
-        .w(px(total_w))
-        .h(px(band_h))
-        .flex_shrink_0()
-        .child(div().absolute().inset_0().child(arc_canvas))
-        .child(
-            div()
-                .absolute()
-                .top(px(9.0 * zoom))
-                .left(px(entry_x))
-                .w(px((end_x - entry_x).max(160.0 * zoom)))
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .id("wf-canvas-outer-loop-pill")
-                        .h(px((26.0 * zoom).clamp(20.0, 32.0)))
-                        .px(px(12.0 * zoom))
-                        .rounded_full()
-                        .bg(c(BG_CANVAS))
-                        .border_1()
-                        .border_color(c(if highlighted {
-                            ACCENT_BLUE
-                        } else {
-                            BORDER_STRONG
-                        }))
-                        .cursor_pointer()
-                        .hover(|s| s.border_color(c(ACCENT_BLUE)).bg(c(BG_CARD)))
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .text_size(px((11.0 * zoom).clamp(9.0, 14.0)))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(c(if highlighted {
-                            ACCENT_BLUE
-                        } else {
-                            TEXT_SECONDARY
-                        }))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(f) = this.extensions.workflow_studio.as_mut() {
-                                f.selection = WorkflowSelection::Orchestrator;
-                                cx.notify();
-                            }
-                        }))
-                        .child(
-                            icon(IconName::RefreshCw, (11.0 * zoom).clamp(9.0, 14.0))
-                                .text_color(c(ACCENT_BLUE)),
-                        )
-                        .child(format!("迭代闭环 Loop → {entry_label}")),
-                ),
-        )
-        .into_any_element()
-}
-
-struct ReworkArcSpec {
+#[derive(Clone)]
+struct ReworkCurveSpec {
     from_idx: usize,
-    from_x: f32,
-    to_x: f32,
+    from_bot: (f32, f32),
+    to_bot: (f32, f32),
+    y_lane: f32,
+    self_loop: bool,
+    pill_vp: (f32, f32),
     label: String,
-    lane: usize,
     highlighted: bool,
 }
 
-/// Renders refined, calm cubic-bezier dashed return curves beneath the horizontal stage row for
-/// explicit quality-gate rework loops. Opaque `BG_CANVAS` pills cleanly mask the wire behind text.
-fn render_rework_loops_band(
-    total_w: f32,
+#[derive(Clone)]
+struct OuterLoopSpec {
+    from_top: (f32, f32),
+    to_top: (f32, f32),
+    y_arch: f32,
+    pill_vp: (f32, f32),
+    label: String,
+    highlighted: bool,
+}
+
+/// Computes forward pipe cubic-bezier specs directly from live 2D node rects.
+fn build_forward_edges(
+    rects: &[NodeRect],
+    stages: &[WorkflowStageDraft],
+    pan: (f32, f32),
     zoom: f32,
-    arcs: Vec<ReworkArcSpec>,
-    cx: &mut Context<AioApp>,
+) -> Vec<ForwardEdgeSpec> {
+    let mut out = Vec::new();
+    for pair_idx in 0..rects.len().saturating_sub(1) {
+        let src = &rects[pair_idx];
+        let dst = &rects[pair_idx + 1];
+        let (scx, scy) = src.center();
+        let (dcx, dcy) = dst.center();
+        let vertical_pair = (dcy - scy) > 48.0 && (dcx - scx).abs() < src.w * 0.72;
+        let (p0_w, c0_w, c1_w, p1_w, arrow_dir) = if vertical_pair {
+            let p0 = src.bottom_port();
+            let p1 = dst.top_port();
+            let dy = ((p1.1 - p0.1).abs() * 0.48).clamp(26.0, 120.0);
+            (p0, (p0.0, p0.1 + dy), (p1.0, p1.1 - dy), p1, (0.0, 1.0))
+        } else {
+            let p0 = src.right_port();
+            let p1 = dst.left_port();
+            let dx = ((p1.0 - p0.0).abs() * 0.46).clamp(44.0, 150.0);
+            (p0, (p0.0 + dx, p0.1), (p1.0 - dx, p1.1), p1, (1.0, 0.0))
+        };
+        let p0 = world_to_vp(p0_w.0, p0_w.1, pan, zoom);
+        let c0 = world_to_vp(c0_w.0, c0_w.1, pan, zoom);
+        let c1 = world_to_vp(c1_w.0, c1_w.1, pan, zoom);
+        let p1 = world_to_vp(p1_w.0, p1_w.1, pan, zoom);
+        let mid_vp = cubic_bezier_pt(p0, c0, c1, p1, 0.5);
+        let is_manual_gate = pair_idx > 0
+            && stages
+                .get(pair_idx - 1)
+                .is_some_and(|s| s.gate_mode == GateMode::ManualGate);
+        out.push(ForwardEdgeSpec {
+            p0,
+            c0,
+            c1,
+            p1,
+            mid_vp,
+            arrow_dir,
+            is_manual_gate,
+            insert_index: pair_idx,
+        });
+    }
+    out
+}
+
+/// Computes all explicit rework return Loop curves directly from live 2D node rects.
+fn build_rework_curves(
+    form: &WorkflowFormState,
+    rects: &[NodeRect],
+    pan: (f32, f32),
+    zoom: f32,
+    cx: &Context<AioApp>,
+) -> Vec<ReworkCurveSpec> {
+    let mut out = Vec::new();
+    let max_bottom_w = rects
+        .iter()
+        .map(|r| r.y + r.h)
+        .fold(f32::NEG_INFINITY, f32::max);
+    for (idx, st) in form.stages.iter().enumerate() {
+        let Some(target_idx) = explicit_rework_target(form, idx) else {
+            continue;
+        };
+        let Some(src) = find_rect(rects, CanvasNodeId::Stage(idx)) else {
+            continue;
+        };
+        let Some(dst) = find_rect(rects, CanvasNodeId::Stage(target_idx)) else {
+            continue;
+        };
+        let lane = out.len();
+        let target_title = {
+            let v = form.stages[target_idx]
+                .title_input
+                .read(cx)
+                .value()
+                .trim()
+                .to_owned();
+            if v.is_empty() {
+                format!("阶段 {}", target_idx + 1)
+            } else {
+                v
+            }
+        };
+        let self_loop = idx == target_idx;
+        let offset = if self_loop {
+            0.0
+        } else {
+            (lane as f32) * 12.0
+        };
+        let from_w = if self_loop {
+            (src.x + src.w * 0.68, src.y + src.h)
+        } else {
+            (src.bottom_port().0 + offset, src.bottom_port().1)
+        };
+        let to_w = if self_loop {
+            (dst.x + dst.w * 0.32, dst.y + dst.h)
+        } else {
+            (dst.bottom_port().0 - offset, dst.bottom_port().1)
+        };
+        let y_lane_w = max_bottom_w + 40.0 + (lane as f32) * 44.0;
+        let from_bot = world_to_vp(from_w.0, from_w.1, pan, zoom);
+        let to_bot = world_to_vp(to_w.0, to_w.1, pan, zoom);
+        let (_, y_lane) = world_to_vp(0.0, y_lane_w, pan, zoom);
+        let pill_vp = ((from_bot.0 + to_bot.0) * 0.5, y_lane);
+        out.push(ReworkCurveSpec {
+            from_idx: idx,
+            from_bot,
+            to_bot,
+            y_lane,
+            self_loop,
+            pill_vp,
+            label: format!("打回 → {target_title} (≤{})", st.max_reworks),
+            highlighted: form.selection == WorkflowSelection::Stage(idx),
+        });
+    }
+    out
+}
+
+/// Computes the outer multi-round Loop arch directly from live 2D node rects.
+fn build_outer_loop(
+    form: &WorkflowFormState,
+    rects: &[NodeRect],
+    pan: (f32, f32),
+    zoom: f32,
+    cx: &Context<AioApp>,
+) -> Option<OuterLoopSpec> {
+    if !form.loop_enabled {
+        return None;
+    }
+    let end_rect = find_rect(rects, CanvasNodeId::End)?;
+    let (target_id, entry_label) = match form
+        .next_round_entry_stage_id
+        .as_deref()
+        .and_then(|eid| form.stages.iter().position(|s| s.id == eid))
+    {
+        Some(entry_idx) => {
+            let t = form.stages[entry_idx]
+                .title_input
+                .read(cx)
+                .value()
+                .trim()
+                .to_owned();
+            let lbl = if t.is_empty() {
+                format!("阶段 {}", entry_idx + 1)
+            } else {
+                t
+            };
+            (CanvasNodeId::Stage(entry_idx), lbl)
+        }
+        None => (CanvasNodeId::Orchestrator, "编排者 / 第 1 阶段".to_owned()),
+    };
+    let target_rect = find_rect(rects, target_id)?;
+    let min_top_w = rects.iter().map(|r| r.y).fold(f32::INFINITY, f32::min);
+    let y_arch_w = min_top_w - 54.0;
+    let from_top = world_to_vp(end_rect.top_port().0, end_rect.top_port().1, pan, zoom);
+    let to_top = world_to_vp(
+        target_rect.top_port().0,
+        target_rect.top_port().1,
+        pan,
+        zoom,
+    );
+    let (_, y_arch) = world_to_vp(0.0, y_arch_w, pan, zoom);
+    Some(OuterLoopSpec {
+        from_top,
+        to_top,
+        y_arch,
+        pill_vp: ((from_top.0 + to_top.0) * 0.5, y_arch),
+        label: format!("迭代闭环 Loop → {entry_label}"),
+        highlighted: form.selection == WorkflowSelection::Orchestrator,
+    })
+}
+
+/// Paints ALL static & dynamic edges (forward pipes, rework curves, outer Loop arch) in one
+/// unified full-viewport vector layer behind the node cards.
+fn render_edges_vector_layer(
+    forward_edges: Vec<ForwardEdgeSpec>,
+    rework_curves: Vec<ReworkCurveSpec>,
+    outer_loop: Option<OuterLoopSpec>,
+    zoom: f32,
 ) -> AnyElement {
-    let lane_h = 46.0_f32 * zoom;
-    let band_h = (arcs.len() as f32 * lane_h) + 22.0 * zoom;
-    let muted_amber = if is_light_theme() {
-        hsla(36.0 / 360.0, 0.62, 0.44, 0.46)
+    let default_pipe_color = if is_light_theme() {
+        hsla(220.0 / 360.0, 0.12, 0.50, 0.56)
     } else {
-        hsla(38.0 / 360.0, 0.65, 0.56, 0.34)
+        hsla(220.0 / 360.0, 0.14, 0.60, 0.36)
+    };
+    let manual_pipe_color = hsla(38.0 / 360.0, 0.72, 0.56, 0.56);
+    let muted_amber = if is_light_theme() {
+        hsla(36.0 / 360.0, 0.62, 0.44, 0.50)
+    } else {
+        hsla(38.0 / 360.0, 0.65, 0.56, 0.38)
     };
     let active_amber = c(ACCENT_AMBER);
-    let draw_specs: Vec<(f32, f32, usize, bool)> = arcs
-        .iter()
-        .map(|a| (a.from_x, a.to_x, a.lane, a.highlighted))
-        .collect();
+    let muted_blue = if is_light_theme() {
+        hsla(217.0 / 360.0, 0.70, 0.50, 0.48)
+    } else {
+        hsla(217.0 / 360.0, 0.78, 0.64, 0.40)
+    };
+    let active_blue = c(ACCENT_BLUE);
 
-    let arcs_canvas = canvas(
+    canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
             let bx: f32 = bounds.origin.x.into();
             let by: f32 = bounds.origin.y.into();
-            for &(from_x, to_x, lane, highlighted) in &draw_specs {
-                let col = if highlighted {
+            let dash = (4.5 * zoom).clamp(2.5, 7.0);
+            let gap = (4.0 * zoom).clamp(2.5, 6.5);
+            let head_len = (7.0 * zoom).clamp(4.5, 10.0);
+            let head_half = (4.0 * zoom).clamp(2.6, 5.8);
+
+            // 1. Forward pipeline bezier connectors
+            for edge in &forward_edges {
+                let col = if edge.is_manual_gate {
+                    manual_pipe_color
+                } else {
+                    default_pipe_color
+                };
+                let p0 = (bx + edge.p0.0, by + edge.p0.1);
+                let c0 = (bx + edge.c0.0, by + edge.c0.1);
+                let c1 = (bx + edge.c1.0, by + edge.c1.1);
+                let p1 = (bx + edge.p1.0, by + edge.p1.1);
+                let p1_trim = (
+                    p1.0 - edge.arrow_dir.0 * (head_len * 0.8),
+                    p1.1 - edge.arrow_dir.1 * (head_len * 0.8),
+                );
+                let mut stroke = PathBuilder::stroke(px((1.5 * zoom).clamp(1.1, 2.2)))
+                    .dash_array(&[px(dash), px(gap)]);
+                stroke.move_to(point(px(p0.0), px(p0.1)));
+                stroke.cubic_bezier_to(
+                    point(px(p1_trim.0), px(p1_trim.1)),
+                    point(px(c0.0), px(c0.1)),
+                    point(px(c1.0), px(c1.1)),
+                );
+                if let Ok(path) = stroke.build() {
+                    window.paint_path(path, col);
+                }
+                if let Ok(head) = build_arrowhead(p1, edge.arrow_dir, head_len, head_half).build() {
+                    window.paint_path(head, col);
+                }
+            }
+
+            // 2. Rework return Loop curves beneath nodes
+            for arc in &rework_curves {
+                let col = if arc.highlighted {
                     active_amber
                 } else {
                     muted_amber
                 };
-                let y_lane = by + 34.0 * zoom + (lane as f32 * lane_h);
-                let x_from = bx + from_x;
-                let x_to = bx + to_x;
+                let x_from = bx + arc.from_bot.0;
+                let y_from = by + arc.from_bot.1;
+                let x_to = bx + arc.to_bot.0;
+                let y_to = by + arc.to_bot.1;
+                let y_lane = by + arc.y_lane;
+                let dir_sign = if x_to <= x_from { -1.0_f32 } else { 1.0_f32 };
+                let r = (18.0 * zoom)
+                    .min((x_from - x_to).abs() * 0.35)
+                    .min((y_lane - y_from).max(8.0) * 0.5)
+                    .min((y_lane - y_to).max(8.0) * 0.5);
+
                 let mut stroke = PathBuilder::stroke(px(
-                    (if highlighted { 1.75 } else { 1.35 } * zoom).clamp(1.0, 2.3),
+                    (if arc.highlighted { 1.8 } else { 1.4 } * zoom).clamp(1.1, 2.4),
                 ))
-                .dash_array(&[px(4.5 * zoom), px(4.0 * zoom)]);
+                .dash_array(&[px(dash), px(gap)]);
+                stroke.move_to(point(px(x_from), px(y_from + 2.0)));
+                stroke.line_to(point(px(x_from), px(y_lane - r)));
+                stroke.cubic_bezier_to(
+                    point(px(x_from + dir_sign * r), px(y_lane)),
+                    point(px(x_from), px(y_lane - r * 0.35)),
+                    point(px(x_from + dir_sign * r * 0.35), px(y_lane)),
+                );
+                stroke.line_to(point(px(x_to - dir_sign * r), px(y_lane)));
+                stroke.cubic_bezier_to(
+                    point(px(x_to), px(y_lane - r)),
+                    point(px(x_to - dir_sign * r * 0.35), px(y_lane)),
+                    point(px(x_to), px(y_lane - r * 0.35)),
+                );
+                stroke.line_to(point(px(x_to), px(y_to + head_len * 0.9)));
 
-                if (x_from - x_to).abs() < 4.0 {
-                    let half = 42.0 * zoom;
-                    let r = 14.0 * zoom;
-                    stroke.move_to(point(px(x_from + half), px(by + 2.0)));
-                    stroke.line_to(point(px(x_from + half), px(y_lane - r)));
-                    stroke.cubic_bezier_to(
-                        point(px(x_from + half - r), px(y_lane)),
-                        point(px(x_from + half), px(y_lane - r * 0.35)),
-                        point(px(x_from + half - r * 0.35), px(y_lane)),
-                    );
-                    stroke.line_to(point(px(x_from - half + r), px(y_lane)));
-                    stroke.cubic_bezier_to(
-                        point(px(x_from - half), px(y_lane - r)),
-                        point(px(x_from - half + r * 0.35), px(y_lane)),
-                        point(px(x_from - half), px(y_lane - r * 0.35)),
-                    );
-                    stroke.line_to(point(px(x_from - half), px(by + 8.0 * zoom)));
+                if let Ok(path) = stroke.build() {
+                    window.paint_path(path, col);
+                }
+                if let Ok(head) =
+                    build_arrowhead((x_to, y_to + 1.0), (0.0, -1.0), head_len, head_half).build()
+                {
+                    window.paint_path(head, col);
+                }
+                let _ = arc.self_loop;
+            }
 
-                    let mut arrow = PathBuilder::fill();
-                    arrow.move_to(point(px(x_from - half), px(by + 1.0)));
-                    arrow.line_to(point(px(x_from - half - 3.8 * zoom), px(by + 8.5 * zoom)));
-                    arrow.line_to(point(px(x_from - half + 3.8 * zoom), px(by + 8.5 * zoom)));
-                    arrow.close();
-                    if let Ok(path) = stroke.build() {
-                        window.paint_path(path, col);
-                    }
-                    if let Ok(head) = arrow.build() {
-                        window.paint_path(head, col);
-                    }
+            // 3. Outer multi-round business Loop arch above nodes
+            if let Some(outer) = &outer_loop {
+                let col = if outer.highlighted {
+                    active_blue
                 } else {
-                    let offset = (lane as f32) * 14.0 * zoom;
-                    let x_start = x_from + offset;
-                    let x_end = x_to - offset;
-                    let r = (18.0_f32 * zoom).min((x_start - x_end).abs() * 0.25);
+                    muted_blue
+                };
+                let x_from = bx + outer.from_top.0;
+                let y_from = by + outer.from_top.1;
+                let x_to = bx + outer.to_top.0;
+                let y_to = by + outer.to_top.1;
+                let y_arch = by + outer.y_arch;
+                let dir_sign = if x_to <= x_from { -1.0_f32 } else { 1.0_f32 };
+                let r = (22.0 * zoom)
+                    .min((x_from - x_to).abs() * 0.35)
+                    .min((y_from - y_arch).max(8.0) * 0.5)
+                    .min((y_to - y_arch).max(8.0) * 0.5);
 
-                    stroke.move_to(point(px(x_start), px(by + 2.0)));
-                    stroke.line_to(point(px(x_start), px(y_lane - r)));
-                    stroke.cubic_bezier_to(
-                        point(px(x_start - r), px(y_lane)),
-                        point(px(x_start), px(y_lane - r * 0.35)),
-                        point(px(x_start - r * 0.35), px(y_lane)),
-                    );
-                    stroke.line_to(point(px(x_end + r), px(y_lane)));
-                    stroke.cubic_bezier_to(
-                        point(px(x_end), px(y_lane - r)),
-                        point(px(x_end + r * 0.35), px(y_lane)),
-                        point(px(x_end), px(y_lane - r * 0.35)),
-                    );
-                    stroke.line_to(point(px(x_end), px(by + 8.0 * zoom)));
+                let mut stroke = PathBuilder::stroke(px(
+                    (if outer.highlighted { 1.85 } else { 1.45 } * zoom).clamp(1.1, 2.5),
+                ))
+                .dash_array(&[px(dash * 1.1), px(gap)]);
+                stroke.move_to(point(px(x_from), px(y_from - 2.0)));
+                stroke.line_to(point(px(x_from), px(y_arch + r)));
+                stroke.cubic_bezier_to(
+                    point(px(x_from + dir_sign * r), px(y_arch)),
+                    point(px(x_from), px(y_arch + r * 0.35)),
+                    point(px(x_from + dir_sign * r * 0.35), px(y_arch)),
+                );
+                stroke.line_to(point(px(x_to - dir_sign * r), px(y_arch)));
+                stroke.cubic_bezier_to(
+                    point(px(x_to), px(y_arch + r)),
+                    point(px(x_to - dir_sign * r * 0.35), px(y_arch)),
+                    point(px(x_to), px(y_arch + r * 0.35)),
+                );
+                stroke.line_to(point(px(x_to), px(y_to - head_len * 0.9)));
 
-                    let mut arrow = PathBuilder::fill();
-                    arrow.move_to(point(px(x_end), px(by + 1.0)));
-                    arrow.line_to(point(px(x_end - 3.8 * zoom), px(by + 8.5 * zoom)));
-                    arrow.line_to(point(px(x_end + 3.8 * zoom), px(by + 8.5 * zoom)));
-                    arrow.close();
-                    if let Ok(path) = stroke.build() {
-                        window.paint_path(path, col);
-                    }
-                    if let Ok(head) = arrow.build() {
-                        window.paint_path(head, col);
-                    }
+                if let Ok(path) = stroke.build() {
+                    window.paint_path(path, col);
+                }
+                if let Ok(head) =
+                    build_arrowhead((x_to, y_to - 1.0), (0.0, 1.0), head_len, head_half).build()
+                {
+                    window.paint_path(head, col);
                 }
             }
         },
     )
-    .size_full();
+    .size_full()
+    .into_any_element()
+}
 
-    let mut container = div()
-        .relative()
-        .w(px(total_w))
-        .h(px(band_h))
-        .flex_shrink_0()
-        .child(div().absolute().inset_0().child(arcs_canvas));
+/// Topmost live rubber-band connection wire drawn while dragging from a port handle to a target.
+fn render_live_wire_overlay(
+    source: WireSourceKind,
+    p0_vp: (f32, f32),
+    p1_vp: (f32, f32),
+    valid_hover: Option<bool>,
+    zoom: f32,
+) -> AnyElement {
+    let wire_color: Hsla = match (source, valid_hover) {
+        (_, Some(false)) => c(ACCENT_RED),
+        (WireSourceKind::StageRework { .. }, _) => c(ACCENT_AMBER),
+        (WireSourceKind::OuterLoop, _) => c(ACCENT_BLUE),
+    };
+    let is_outer = matches!(source, WireSourceKind::OuterLoop);
 
-    for arc in arcs {
-        let span_left = arc.to_x.min(arc.from_x);
-        let span_w = (arc.from_x - arc.to_x).abs().max(150.0 * zoom);
-        let top_y = 22.0 * zoom + (arc.lane as f32 * lane_h);
-        let from_idx = arc.from_idx;
-        let highlighted = arc.highlighted;
-        container = container.child(
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let bx: f32 = bounds.origin.x.into();
+            let by: f32 = bounds.origin.y.into();
+            let p0 = (bx + p0_vp.0, by + p0_vp.1);
+            let p1 = (bx + p1_vp.0, by + p1_vp.1);
+            let dist = ((p1.0 - p0.0).powi(2) + (p1.1 - p0.1).powi(2)).sqrt();
+            let bend = (dist * 0.38).clamp(42.0 * zoom, 150.0 * zoom);
+            let (c0, c1) = if is_outer {
+                ((p0.0, p0.1 - bend), (p1.0, p1.1 - bend * 0.8))
+            } else {
+                ((p0.0, p0.1 + bend), (p1.0, p1.1 + bend * 0.8))
+            };
+            let mut stroke = PathBuilder::stroke(px((2.2 * zoom).clamp(1.6, 3.0)))
+                .dash_array(&[px(6.0 * zoom), px(4.0 * zoom)]);
+            stroke.move_to(point(px(p0.0), px(p0.1)));
+            stroke.cubic_bezier_to(
+                point(px(p1.0), px(p1.1)),
+                point(px(c0.0), px(c0.1)),
+                point(px(c1.0), px(c1.1)),
+            );
+            if let Ok(path) = stroke.build() {
+                window.paint_path(path, wire_color);
+            }
+            let tangent = (p1.0 - c1.0, p1.1 - c1.1);
+            if let Ok(head) = build_arrowhead(
+                p1,
+                if tangent.0.abs() + tangent.1.abs() > 1.0 {
+                    tangent
+                } else {
+                    (p1.0 - p0.0, p1.1 - p0.1)
+                },
+                (9.0 * zoom).clamp(6.5, 12.0),
+                (5.0 * zoom).clamp(3.6, 7.0),
+            )
+            .build()
+            {
+                window.paint_path(head, wire_color);
+            }
+        },
+    )
+    .size_full()
+    .into_any_element()
+}
+
+struct PortHandleSpec {
+    port_id: SharedString,
+    left_px: f32,
+    top_px: f32,
+    zoom: f32,
+    accent_color: u32,
+    filled: bool,
+    pulsing: bool,
+    tooltip_text: &'static str,
+    drag_source: Option<(WireSourceKind, (f32, f32))>,
+}
+
+/// Interactive circular connection port sitting cleanly straddling a card's edge (with generous
+/// invisible hit target so grabbing a port feels effortless like Railway / ReactFlow).
+fn render_port_handle(spec: PortHandleSpec, cx: &mut Context<AioApp>) -> AnyElement {
+    let hit_r = 11.0_f32;
+    let vis_sz = if spec.pulsing {
+        (12.0 * spec.zoom).clamp(9.0, 15.0)
+    } else {
+        (9.0 * spec.zoom).clamp(7.0, 12.0)
+    };
+    let draggable = spec.drag_source.is_some();
+    let accent_color = spec.accent_color;
+
+    div()
+        .id(spec.port_id)
+        .absolute()
+        .left(px(spec.left_px - hit_r))
+        .top(px(spec.top_px - hit_r))
+        .size(px(hit_r * 2.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(draggable, |el| el.cursor_crosshair())
+        .tooltip(tip(spec.tooltip_text))
+        .when_some(spec.drag_source, |el, (source, world_pt)| {
+            el.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                        f.interaction = Some(CanvasInteraction::ConnectingWire {
+                            source,
+                            source_world_pt: world_pt,
+                            cursor_world_pt: world_pt,
+                            hovered_target: None,
+                        });
+                        cx.notify();
+                    }
+                }),
+            )
+        })
+        .child(
             div()
-                .absolute()
-                .top(px(top_y))
-                .left(px(span_left))
-                .w(px(span_w))
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .id(SharedString::from(format!("wf-rework-pill-{from_idx}")))
-                        .h(px((24.0 * zoom).clamp(18.0, 30.0)))
-                        .px(px(10.0 * zoom))
-                        .rounded_full()
-                        .bg(c(BG_CANVAS))
-                        .border_1()
-                        .border_color(c(if highlighted {
-                            ACCENT_AMBER
-                        } else {
-                            BORDER_STRONG
-                        }))
-                        .cursor_pointer()
-                        .hover(|s| s.border_color(c(ACCENT_AMBER)).bg(c(BG_CARD)))
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_size(px((11.0 * zoom).clamp(9.0, 14.0)))
-                        .text_color(c(if highlighted {
-                            ACCENT_AMBER
-                        } else {
-                            TEXT_SECONDARY
-                        }))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(f) = this.extensions.workflow_studio.as_mut() {
-                                f.selection = WorkflowSelection::Stage(from_idx);
-                                cx.notify();
-                            }
-                        }))
-                        .child(
-                            icon(IconName::Undo2, (10.5 * zoom).clamp(8.5, 13.5)).text_color(c(
-                                if highlighted { ACCENT_AMBER } else { TEXT_MUTED },
-                            )),
-                        )
-                        .child(arc.label),
-                ),
-        );
-    }
-
-    container.into_any_element()
+                .size(px(vis_sz))
+                .rounded_full()
+                .bg(c(if spec.filled || spec.pulsing {
+                    accent_color
+                } else {
+                    BG_CANVAS
+                }))
+                .border_2()
+                .border_color(c(if spec.filled || spec.pulsing {
+                    accent_color
+                } else {
+                    BORDER_STRONG
+                }))
+                .when(draggable, |dot| {
+                    dot.hover(move |s| s.bg(c(accent_color)).border_color(c(accent_color)))
+                }),
+        )
+        .into_any_element()
 }
 
 impl AioApp {
-    /// Railway-inspired Workflow Studio: full-bleed dot-grid canvas with smooth 2D pan/scroll
-    /// on the left + clean docked Property Inspector on the right.
+    /// Railway-inspired Workflow Studio: full-bleed interactive 2D node-and-wire canvas on the
+    /// left + clean docked Property Inspector on the right.
     pub(super) fn render_workflow_studio_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(form) = self.extensions.workflow_studio.as_ref() else {
             return div().into_any_element();
@@ -586,9 +935,6 @@ impl AioApp {
         let error_msg = self.extensions.error.clone();
         let file_path = form.file_path.clone();
         let layout_dir = form.layout_dir;
-        let is_panned = form.pan_offset.0.abs() > 1.0
-            || form.pan_offset.1.abs() > 1.0
-            || (form.zoom - 1.0).abs() > 0.01;
 
         div()
             .flex_1()
@@ -662,48 +1008,39 @@ impl AioApp {
                                             "wf-layout-h",
                                             layout_dir == WorkflowLayoutDir::Horizontal,
                                         )
+                                        .tooltip(tip("自动整理为横向流程图并居中适配"))
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(f) = this.extensions.workflow_studio.as_mut()
-                                            {
-                                                f.layout_dir = WorkflowLayoutDir::Horizontal;
-                                                f.pan_offset = (0.0, 0.0);
-                                                cx.notify();
-                                            }
+                                            this.auto_arrange_workflow_canvas(
+                                                WorkflowLayoutDir::Horizontal,
+                                                cx,
+                                            );
                                         }))
-                                        .child("横向画布"),
+                                        .child("整理横向"),
                                     )
                                     .child(
                                         segmented_item(
                                             "wf-layout-v",
                                             layout_dir == WorkflowLayoutDir::Vertical,
                                         )
+                                        .tooltip(tip("自动整理为纵向流程图并居中适配"))
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(f) = this.extensions.workflow_studio.as_mut()
-                                            {
-                                                f.layout_dir = WorkflowLayoutDir::Vertical;
-                                                f.pan_offset = (0.0, 0.0);
-                                                cx.notify();
-                                            }
+                                            this.auto_arrange_workflow_canvas(
+                                                WorkflowLayoutDir::Vertical,
+                                                cx,
+                                            );
                                         }))
-                                        .child("纵向画布"),
+                                        .child("整理纵向"),
                                     ),
                             )
-                            .when(is_panned, |row| {
-                                row.child(
-                                    compact_button("wf-canvas-recenter")
-                                        .px_2()
-                                        .icon(IconName::Focus)
-                                        .label("复位视角")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(f) = this.extensions.workflow_studio.as_mut()
-                                            {
-                                                f.pan_offset = (0.0, 0.0);
-                                                f.zoom = 1.0;
-                                                cx.notify();
-                                            }
-                                        })),
-                                )
-                            }),
+                            .child(
+                                compact_button("wf-canvas-fit-top")
+                                    .px_2()
+                                    .icon(IconName::Focus)
+                                    .label("适应画布")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.fit_workflow_canvas_view(cx);
+                                    })),
+                            ),
                     )
                     .child(
                         div()
@@ -761,7 +1098,7 @@ impl AioApp {
                         .child(err),
                 )
             })
-            // Split Main Stage: Railway Canvas (Left) + Property Inspector (Right)
+            // Split Main Stage: Railway 2D Canvas (Left) + Property Inspector (Right)
             .child(
                 div()
                     .flex_1()
@@ -775,26 +1112,126 @@ impl AioApp {
             .into_any_element()
     }
 
+    fn auto_arrange_workflow_canvas(
+        &mut self,
+        dir: WorkflowLayoutDir,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(f) = self.extensions.workflow_studio.as_mut() {
+            f.layout_dir = dir;
+            compute_auto_layout_positions(&f.stages, dir, &mut f.node_positions);
+        }
+        self.fit_workflow_canvas_view(cx);
+    }
+
+    fn fit_workflow_canvas_view(&mut self, cx: &mut Context<Self>) {
+        if let Some(f) = self.extensions.workflow_studio.as_mut() {
+            let rects = collect_node_rects(f);
+            let rework_lanes = (0..f.stages.len())
+                .filter(|&i| explicit_rework_target(f, i).is_some())
+                .count();
+            let (_, _, vw, vh) = f.viewport_bounds.get();
+            let (zoom, pan) = compute_fit_camera(&rects, f.loop_enabled, rework_lanes, (vw, vh));
+            f.zoom = zoom;
+            f.pan_offset = pan;
+            cx.notify();
+        }
+    }
+
+    fn finish_canvas_interaction(&mut self, cx: &mut Context<Self>) {
+        let Some(f) = self.extensions.workflow_studio.as_mut() else {
+            return;
+        };
+        let Some(interaction) = f.interaction.take() else {
+            return;
+        };
+        match interaction {
+            CanvasInteraction::Panning { .. } => {}
+            CanvasInteraction::DraggingNode { node, moved, .. } => {
+                // Click selects the node; moving also selects so inspector follows your focus.
+                let _ = moved;
+                f.selection = match node {
+                    CanvasNodeId::Orchestrator | CanvasNodeId::End => {
+                        WorkflowSelection::Orchestrator
+                    }
+                    CanvasNodeId::Stage(idx) => WorkflowSelection::Stage(idx),
+                };
+            }
+            CanvasInteraction::ConnectingWire {
+                source,
+                hovered_target,
+                ..
+            } => {
+                if let Some(target) = hovered_target
+                    && is_valid_wire_target(source, target)
+                {
+                    match (source, target) {
+                        (WireSourceKind::StageRework { from_idx }, CanvasNodeId::Stage(t_idx)) => {
+                            if let Some(target_id) = f.stages.get(t_idx).map(|s| s.id.clone())
+                                && let Some(st) = f.stages.get_mut(from_idx)
+                            {
+                                st.rework_target_stage_id = Some(target_id);
+                                if st.max_reworks == 0 {
+                                    st.max_reworks = 2;
+                                }
+                                f.selection = WorkflowSelection::Stage(from_idx);
+                            }
+                        }
+                        (WireSourceKind::OuterLoop, CanvasNodeId::Orchestrator) => {
+                            f.loop_enabled = true;
+                            f.next_round_entry_stage_id = None;
+                            f.selection = WorkflowSelection::Orchestrator;
+                        }
+                        (WireSourceKind::OuterLoop, CanvasNodeId::Stage(t_idx)) => {
+                            if let Some(target_id) = f.stages.get(t_idx).map(|s| s.id.clone()) {
+                                f.loop_enabled = true;
+                                f.next_round_entry_stage_id = Some(target_id);
+                                f.selection = WorkflowSelection::Orchestrator;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
     fn render_workflow_canvas_viewport(
         &self,
         form: &WorkflowFormState,
         roles: &[RoleDefinition],
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let horizontal = form.layout_dir == WorkflowLayoutDir::Horizontal;
         let z = form.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
         let zoom_pct = (z * 100.0).round() as i32;
         let pan = form.pan_offset;
-        let orch_selected = form.selection == WorkflowSelection::Orchestrator;
-        let orch_role = roles
-            .iter()
-            .find(|r| r.meta.id == form.orchestrator_role_id);
-        let orch_color = orch_role
-            .map(|r| role_color_token(r.meta.color))
-            .unwrap_or(ACCENT_BLUE);
-        let orch_name = orch_role
-            .map(|r| r.meta.name.clone())
-            .unwrap_or_else(|| form.orchestrator_role_id.clone());
+        let rects = collect_node_rects(form);
+        let forward_edges = build_forward_edges(&rects, &form.stages, pan, z);
+        let rework_curves = build_rework_curves(form, &rects, pan, z, cx);
+        let outer_loop = build_outer_loop(form, &rects, pan, z, cx);
+
+        let active_wire = match &form.interaction {
+            Some(CanvasInteraction::ConnectingWire {
+                source,
+                source_world_pt,
+                cursor_world_pt,
+                hovered_target,
+            }) => Some((*source, *source_world_pt, *cursor_world_pt, *hovered_target)),
+            _ => None,
+        };
+        let is_panning = matches!(form.interaction, Some(CanvasInteraction::Panning { .. }));
+
+        let card_radius = px((12.0 * z).clamp(7.0, 16.0));
+        let card_px = px(13.0 * z);
+        let card_py = px(10.0 * z);
+        let card_footer_py = px(7.0 * z);
+        let icon_box_sz = px((28.0 * z).clamp(18.0, 40.0));
+        let icon_sz = (13.5 * z).clamp(9.5, 19.0);
+        let title_sz = px((13.0 * z).clamp(9.0, 18.0));
+        let micro_sz = px((11.0 * z).clamp(8.0, 14.5));
+        let dot_sz = px((6.0 * z).clamp(4.5, 8.5));
+
         let wf_title = {
             let v = self
                 .extensions
@@ -810,155 +1247,239 @@ impl AioApp {
                 v
             }
         };
-        let scaled_node_w = H_NODE_W * z;
-        let scaled_edge_w = H_EDGE_W * z;
-        let scaled_stride = scaled_node_w + scaled_edge_w;
-        let scaled_end_w = H_END_W * z;
-        let node_width = if horizontal { scaled_node_w } else { 328.0 * z };
-        let card_radius = px((12.0 * z).clamp(7.0, 16.0));
-        let card_px = px(14.0 * z);
-        let card_py = px(12.0 * z);
-        let card_footer_py = px(8.0 * z);
-        let icon_box_sz = px((30.0 * z).clamp(20.0, 42.0));
-        let icon_sz = (14.0 * z).clamp(10.0, 20.0);
-        let title_sz = px((13.0 * z).clamp(9.5, 18.0));
-        let micro_sz = px((11.0 * z).clamp(8.5, 14.5));
-        let dot_sz = px((6.0 * z).clamp(4.5, 8.5));
 
-        // 1. Start / Orchestrator Service Card (Railway-style quiet architecture card)
-        let orch_node = div()
-            .id("wf-canvas-node-orch")
-            .w(px(node_width))
-            .flex_shrink_0()
-            .rounded(card_radius)
-            .bg(c(BG_CARD))
-            .border_1()
-            .border_color(c(if orch_selected {
+        let orch_selected = form.selection == WorkflowSelection::Orchestrator;
+        let orch_role = roles
+            .iter()
+            .find(|r| r.meta.id == form.orchestrator_role_id);
+        let orch_color = orch_role
+            .map(|r| role_color_token(r.meta.color))
+            .unwrap_or(ACCENT_BLUE);
+        let orch_name = orch_role
+            .map(|r| r.meta.name.clone())
+            .unwrap_or_else(|| form.orchestrator_role_id.clone());
+
+        // Helper closure to compute target-highlight state when a wire is being dragged
+        let wire_target_state = |node_id: CanvasNodeId| -> (bool, bool, bool) {
+            // returns (is_eligible_target, is_hovered_valid, is_hovered_invalid)
+            let Some((src, _, _, hov)) = active_wire else {
+                return (false, false, false);
+            };
+            let eligible = is_valid_wire_target(src, node_id);
+            let is_hov = hov == Some(node_id);
+            (eligible, is_hov && eligible, is_hov && !eligible)
+        };
+
+        let mut node_elements: Vec<AnyElement> = Vec::with_capacity(rects.len());
+
+        // 1. Orchestrator Node Card + Ports
+        if let Some(r) = find_rect(&rects, CanvasNodeId::Orchestrator) {
+            let (vp_x, vp_y) = world_to_vp(r.x, r.y, pan, z);
+            let vw = r.w * z;
+            let vh = r.h * z;
+            let (eligible, hov_valid, hov_invalid) = wire_target_state(CanvasNodeId::Orchestrator);
+            let border_col = if hov_valid || orch_selected || eligible {
                 ACCENT_BLUE
+            } else if hov_invalid {
+                ACCENT_RED
             } else {
                 BORDER_STRONG
-            }))
-            .shadow(card_shadow())
-            .cursor_pointer()
-            .hover(|s| {
-                s.border_color(c(if orch_selected {
-                    ACCENT_BLUE
-                } else {
-                    TEXT_MUTED
-                }))
-            })
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, _, cx| {
-                if let Some(f) = this.extensions.workflow_studio.as_mut() {
-                    f.selection = WorkflowSelection::Orchestrator;
-                    cx.notify();
-                }
-            }))
-            .flex()
-            .flex_col()
-            .child(
+            };
+            let bg_col = if hov_valid {
+                ACCENT_BLUE_BG
+            } else if hov_invalid {
+                ACCENT_RED_BG
+            } else {
+                BG_CARD
+            };
+            let start_world = (r.x, r.y);
+            let has_outer_to_orch =
+                form.loop_enabled && form.next_round_entry_stage_id.is_none();
+
+            node_elements.push(
                 div()
-                    .px(card_px)
-                    .py(card_py)
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0 * z))
-                    .child(
-                        div()
-                            .size(icon_box_sz)
-                            .rounded(px((8.0 * z).clamp(5.0, 12.0)))
-                            .flex_shrink_0()
-                            .bg(c(BG_INPUT))
-                            .border_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icon(IconName::Sparkles, icon_sz).text_color(c(orch_color))),
+                    .id("wf-canvas-node-orch")
+                    .absolute()
+                    .left(px(vp_x))
+                    .top(px(vp_y))
+                    .w(px(vw))
+                    .h(px(vh))
+                    .cursor_grab()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                                f.interaction = Some(CanvasInteraction::DraggingNode {
+                                    node: CanvasNodeId::Orchestrator,
+                                    start_mouse: (
+                                        f32::from(ev.position.x),
+                                        f32::from(ev.position.y),
+                                    ),
+                                    start_world_pos: start_world,
+                                    moved: false,
+                                });
+                                cx.notify();
+                            }
+                        }),
                     )
+                    // Inner card surface
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .size_full()
+                            .rounded(card_radius)
+                            .bg(c(bg_col))
+                            .border_1()
+                            .border_color(c(border_col))
+                            .shadow(card_shadow())
+                            .overflow_hidden()
+                            .hover(|s| {
+                                s.border_color(c(if orch_selected || hov_valid {
+                                    ACCENT_BLUE
+                                } else {
+                                    TEXT_MUTED
+                                }))
+                            })
                             .flex()
                             .flex_col()
-                            .gap(px(1.0))
+                            .justify_between()
                             .child(
                                 div()
-                                    .truncate()
-                                    .text_size(title_sz)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .child(wf_title),
+                                    .px(card_px)
+                                    .py(card_py)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.0 * z))
+                                    .child(
+                                        div()
+                                            .size(icon_box_sz)
+                                            .rounded(px((8.0 * z).clamp(5.0, 12.0)))
+                                            .flex_shrink_0()
+                                            .bg(c(BG_INPUT))
+                                            .border_1()
+                                            .border_color(c(BORDER_SUBTLE))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                icon(IconName::Sparkles, icon_sz)
+                                                    .text_color(c(orch_color)),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(1.0))
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(title_sz)
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(c(TEXT_PRIMARY))
+                                                    .child(wf_title),
+                                            )
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(micro_sz)
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .child(format!("编排者 · {orch_name}")),
+                                            ),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .truncate()
-                                    .text_size(micro_sz)
-                                    .text_color(c(TEXT_MUTED))
-                                    .child(format!("编排者 · {orch_name}")),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .px(card_px)
-                    .py(card_footer_py)
-                    .border_t_1()
-                    .border_color(c(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0 * z))
-                            .child(div().size(dot_sz).rounded_full().bg(c(orch_color)))
-                            .child(
-                                div()
-                                    .text_size(micro_sz)
-                                    .text_color(c(TEXT_SECONDARY))
-                                    .child(if form.loop_enabled {
-                                        "多轮 Loop 编排"
-                                    } else {
-                                        "单轮流程编排"
-                                    }),
+                                    .px(card_px)
+                                    .py(card_footer_py)
+                                    .border_t_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0 * z))
+                                            .child(
+                                                div().size(dot_sz).rounded_full().bg(c(orch_color)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(micro_sz)
+                                                    .text_color(c(TEXT_SECONDARY))
+                                                    .child(if form.loop_enabled {
+                                                        "多轮 Loop 编排"
+                                                    } else {
+                                                        "单轮流程编排"
+                                                    }),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family("JetBrains Mono")
+                                            .text_size(micro_sz)
+                                            .text_color(c(TEXT_MUTED))
+                                            .child(format!("{} stages", form.stages.len())),
+                                    ),
                             ),
                     )
-                    .child(
-                        div()
-                            .font_family("JetBrains Mono")
-                            .text_size(micro_sz)
-                            .text_color(c(TEXT_MUTED))
-                            .child(format!("{} stages", form.stages.len())),
-                    ),
+                    // Top port: receives Outer Loop wire
+                    .child(render_port_handle(
+                        PortHandleSpec {
+                            port_id: SharedString::from("wf-port-orch-top"),
+                            left_px: vw * 0.5,
+                            top_px: 0.0,
+                            zoom: z,
+                            accent_color: ACCENT_BLUE,
+                            filled: has_outer_to_orch,
+                            pulsing: hov_valid || eligible,
+                            tooltip_text: "多轮闭环 Loop 入口（可从「本轮验收」拖线连入）",
+                            drag_source: None,
+                        },
+                        cx,
+                    ))
+                    // Right port: forward output
+                    .child(render_port_handle(
+                        PortHandleSpec {
+                            port_id: SharedString::from("wf-port-orch-right"),
+                            left_px: vw,
+                            top_px: vh * 0.5,
+                            zoom: z,
+                            accent_color: orch_color,
+                            filled: false,
+                            pulsing: false,
+                            tooltip_text: "流程输出端口",
+                            drag_source: None,
+                        },
+                        cx,
+                    ))
+                    .into_any_element(),
             );
+        }
 
-        // 2. Stage Cards + Dashed Connectors
-        let mut graph_items: Vec<AnyElement> = Vec::new();
-        graph_items.push(orch_node.into_any_element());
-        graph_items.push(render_flow_edge(
-            SharedString::from("wf-edge-insert-0"),
-            horizontal,
-            z,
-            false,
-            0,
-            cx,
-        ));
-
+        // 2. Stage Node Cards + Interactive Ports
         for (idx, st) in form.stages.iter().enumerate() {
+            let Some(r) = find_rect(&rects, CanvasNodeId::Stage(idx)) else {
+                continue;
+            };
+            let (vp_x, vp_y) = world_to_vp(r.x, r.y, pan, z);
+            let vw = r.w * z;
+            let vh = r.h * z;
             let selected = form.selection == WorkflowSelection::Stage(idx);
-            let role = roles.iter().find(|r| r.meta.id == st.role_id);
+            let role = roles.iter().find(|role| role.meta.id == st.role_id);
             let role_color = role
-                .map(|r| role_color_token(r.meta.color))
+                .map(|role| role_color_token(role.meta.color))
                 .unwrap_or(ACCENT_BLUE);
             let role_name = role
-                .map(|r| r.meta.name.clone())
+                .map(|role| role.meta.name.clone())
                 .unwrap_or_else(|| st.role_id.clone());
             let role_icon = role
-                .map(|r| role_kind_icon(r.meta.kind))
+                .map(|role| role_kind_icon(role.meta.kind))
                 .unwrap_or(IconName::Bot);
             let st_title = {
                 let raw = st.title_input.read(cx).value().trim().to_owned();
@@ -970,393 +1491,782 @@ impl AioApp {
             };
             let st_artifact = st.artifact_input.read(cx).value().trim().to_owned();
             let is_manual = st.gate_mode == GateMode::ManualGate;
-            let drag_title = st_title.clone();
+            let has_rework_out = explicit_rework_target(form, idx).is_some();
+            let has_outer_in = form.loop_enabled
+                && form.next_round_entry_stage_id.as_deref() == Some(st.id.as_str());
+            let (eligible, hov_valid, hov_invalid) =
+                wire_target_state(CanvasNodeId::Stage(idx));
+            let active_wire_color = match active_wire {
+                Some((WireSourceKind::OuterLoop, _, _, _)) => ACCENT_BLUE,
+                _ => ACCENT_AMBER,
+            };
+            let active_wire_bg = match active_wire {
+                Some((WireSourceKind::OuterLoop, _, _, _)) => ACCENT_BLUE_BG,
+                _ => ACCENT_AMBER_BG,
+            };
+            let border_col = if hov_valid {
+                active_wire_color
+            } else if hov_invalid {
+                ACCENT_RED
+            } else if selected {
+                ACCENT_BLUE
+            } else if eligible {
+                active_wire_color
+            } else {
+                BORDER_STRONG
+            };
+            let bg_col = if hov_valid {
+                active_wire_bg
+            } else if hov_invalid {
+                ACCENT_RED_BG
+            } else {
+                BG_CARD
+            };
 
-            let mut meta_parts = vec![role_name.clone()];
-            if let Some(mode) = role.and_then(|r| r.meta.mode.as_deref()) {
+            let mut meta_parts = vec![role_name];
+            if let Some(mode) = role.and_then(|role| role.meta.mode.as_deref()) {
                 meta_parts.push(role_mode_label(mode).to_owned());
             }
             let meta_line = meta_parts.join(" · ");
+            let start_world = (r.x, r.y);
+            let bottom_world = r.bottom_port();
+            let right_world = r.right_port();
 
-            let stage_node = div()
-                .id(SharedString::from(format!("wf-canvas-stage-{idx}")))
-                .w(px(node_width))
-                .flex_shrink_0()
-                .rounded(card_radius)
-                .bg(c(BG_CARD))
-                .border_1()
-                .border_color(c(if selected {
-                    ACCENT_BLUE
-                } else {
-                    BORDER_STRONG
-                }))
-                .shadow(card_shadow())
-                .cursor_pointer()
-                .hover(|s| s.border_color(c(if selected { ACCENT_BLUE } else { TEXT_MUTED })))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(f) = this.extensions.workflow_studio.as_mut() {
-                        f.selection = WorkflowSelection::Stage(idx);
-                        cx.notify();
-                    }
-                }))
-                .on_drag(
-                    DraggedStageNode {
-                        index: idx,
-                        title: drag_title,
-                        dot_color: role_color,
-                    },
-                    |drag, _, _, cx| cx.new(|_| drag.clone()),
-                )
-                .drag_over::<DraggedStageNode>(move |style, drag, _, _| {
-                    if drag.index != idx {
-                        style.border_color(c(ACCENT_BLUE)).bg(c(ACCENT_BLUE_BG))
-                    } else {
-                        style
-                    }
-                })
-                .on_drop(cx.listener(move |this, drag: &DraggedStageNode, _, cx| {
-                    if drag.index != idx {
-                        this.move_workflow_stage(drag.index, idx, cx);
-                    }
-                }))
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .px(card_px)
-                        .py(card_py)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0 * z))
-                                .child(
-                                    div()
-                                        .size(icon_box_sz)
-                                        .rounded(px((8.0 * z).clamp(5.0, 12.0)))
-                                        .flex_shrink_0()
-                                        .bg(c(BG_INPUT))
-                                        .border_1()
-                                        .border_color(c(BORDER_SUBTLE))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(icon(role_icon, icon_sz).text_color(c(role_color))),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(1.0))
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .text_size(title_sz)
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(c(TEXT_PRIMARY))
-                                                .child(st_title),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1()
-                                                .min_w_0()
-                                                .when_some(
-                                                    role.and_then(|r| r.meta.agent),
-                                                    |row, a| {
-                                                        row.child(agent_icon(
-                                                            a,
-                                                            (11.0 * z).clamp(8.5, 14.5),
-                                                        ))
-                                                    },
-                                                )
-                                                .child(
-                                                    div()
-                                                        .truncate()
-                                                        .text_size(micro_sz)
-                                                        .text_color(c(TEXT_MUTED))
-                                                        .child(meta_line),
-                                                ),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .font_family("JetBrains Mono")
-                                .text_size(micro_sz)
-                                .text_color(c(TEXT_MUTED))
-                                .child(format!("{:02}", idx + 1)),
-                        ),
-                )
-                .child(
-                    div()
-                        .px(card_px)
-                        .py(card_footer_py)
-                        .border_t_1()
-                        .border_color(c(BORDER_SUBTLE))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0 * z))
-                                .child(div().size(dot_sz).rounded_full().bg(c(if is_manual {
-                                    ACCENT_AMBER
-                                } else {
-                                    ACCENT_GREEN
-                                })))
-                                .child(
-                                    div()
-                                        .text_size(micro_sz)
-                                        .text_color(c(if is_manual {
-                                            ACCENT_AMBER
-                                        } else {
-                                            TEXT_SECONDARY
-                                        }))
-                                        .child(if is_manual { "人工确认" } else { "自动推进" }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .font_family("JetBrains Mono")
-                                .text_size(micro_sz)
-                                .text_color(c(TEXT_MUTED))
-                                .child(if st_artifact.is_empty() {
-                                    "auto.md".to_owned()
-                                } else {
-                                    st_artifact
-                                }),
-                        ),
-                );
+            let is_outer_drag = matches!(active_wire, Some((WireSourceKind::OuterLoop, _, _, _)));
+            let is_rework_drag =
+                matches!(active_wire, Some((WireSourceKind::StageRework { .. }, _, _, _)));
 
-            graph_items.push(stage_node.into_any_element());
-            graph_items.push(render_flow_edge(
-                SharedString::from(format!("wf-edge-insert-{}", idx + 1)),
-                horizontal,
-                z,
-                is_manual,
-                idx + 1,
-                cx,
-            ));
+            node_elements.push(
+                div()
+                    .id(SharedString::from(format!("wf-canvas-stage-{idx}")))
+                    .absolute()
+                    .left(px(vp_x))
+                    .top(px(vp_y))
+                    .w(px(vw))
+                    .h(px(vh))
+                    .cursor_grab()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                                f.interaction = Some(CanvasInteraction::DraggingNode {
+                                    node: CanvasNodeId::Stage(idx),
+                                    start_mouse: (
+                                        f32::from(ev.position.x),
+                                        f32::from(ev.position.y),
+                                    ),
+                                    start_world_pos: start_world,
+                                    moved: false,
+                                });
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .child(
+                        div()
+                            .size_full()
+                            .rounded(card_radius)
+                            .bg(c(bg_col))
+                            .border_1()
+                            .border_color(c(border_col))
+                            .shadow(card_shadow())
+                            .overflow_hidden()
+                            .hover(|s| {
+                                s.border_color(c(if selected || hov_valid {
+                                    border_col
+                                } else {
+                                    TEXT_MUTED
+                                }))
+                            })
+                            .flex()
+                            .flex_col()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .px(card_px)
+                                    .py(card_py)
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(10.0 * z))
+                                            .child(
+                                                div()
+                                                    .size(icon_box_sz)
+                                                    .rounded(px((8.0 * z).clamp(5.0, 12.0)))
+                                                    .flex_shrink_0()
+                                                    .bg(c(BG_INPUT))
+                                                    .border_1()
+                                                    .border_color(c(BORDER_SUBTLE))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(
+                                                        icon(role_icon, icon_sz)
+                                                            .text_color(c(role_color)),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(1.0))
+                                                    .child(
+                                                        div()
+                                                            .truncate()
+                                                            .text_size(title_sz)
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(c(TEXT_PRIMARY))
+                                                            .child(st_title),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_1()
+                                                            .min_w_0()
+                                                            .when_some(
+                                                                role.and_then(|r| r.meta.agent),
+                                                                |row, a| {
+                                                                    row.child(agent_icon(
+                                                                        a,
+                                                                        (11.0 * z)
+                                                                            .clamp(8.5, 14.5),
+                                                                    ))
+                                                                },
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .truncate()
+                                                                    .text_size(micro_sz)
+                                                                    .text_color(c(TEXT_MUTED))
+                                                                    .child(meta_line),
+                                                            ),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .font_family("JetBrains Mono")
+                                            .text_size(micro_sz)
+                                            .text_color(c(TEXT_MUTED))
+                                            .child(format!("{:02}", idx + 1)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .px(card_px)
+                                    .py(card_footer_py)
+                                    .border_t_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0 * z))
+                                            .child(div().size(dot_sz).rounded_full().bg(c(
+                                                if is_manual {
+                                                    ACCENT_AMBER
+                                                } else {
+                                                    ACCENT_GREEN
+                                                },
+                                            )))
+                                            .child(
+                                                div()
+                                                    .text_size(micro_sz)
+                                                    .text_color(c(if is_manual {
+                                                        ACCENT_AMBER
+                                                    } else {
+                                                        TEXT_SECONDARY
+                                                    }))
+                                                    .child(if is_manual {
+                                                        "人工确认"
+                                                    } else {
+                                                        "自动推进"
+                                                    }),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family("JetBrains Mono")
+                                            .text_size(micro_sz)
+                                            .text_color(c(TEXT_MUTED))
+                                            .child(if st_artifact.is_empty() {
+                                                "auto.md".to_owned()
+                                            } else {
+                                                st_artifact
+                                            }),
+                                    ),
+                            ),
+                    )
+                    // Left input port
+                    .child(render_port_handle(
+                        PortHandleSpec {
+                            port_id: SharedString::from(format!("wf-port-st-left-{idx}")),
+                            left_px: 0.0,
+                            top_px: vh * 0.5,
+                            zoom: z,
+                            accent_color: active_wire_color,
+                            filled: false,
+                            pulsing: false,
+                            tooltip_text: "阶段输入端口",
+                            drag_source: None,
+                        },
+                        cx,
+                    ))
+                    // Top port (Outer Loop entry target)
+                    .when(has_outer_in || is_outer_drag, |el| {
+                        el.child(render_port_handle(
+                            PortHandleSpec {
+                                port_id: SharedString::from(format!("wf-port-st-top-{idx}")),
+                                left_px: vw * 0.5,
+                                top_px: 0.0,
+                                zoom: z,
+                                accent_color: ACCENT_BLUE,
+                                filled: has_outer_in,
+                                pulsing: is_outer_drag && (eligible || hov_valid),
+                                tooltip_text: "下一轮 Loop 入口端口",
+                                drag_source: None,
+                            },
+                            cx,
+                        ))
+                    })
+                    // Right output port (also draggable to wire rework Loop!)
+                    .child(render_port_handle(
+                        PortHandleSpec {
+                            port_id: SharedString::from(format!("wf-port-st-right-{idx}")),
+                            left_px: vw,
+                            top_px: vh * 0.5,
+                            zoom: z,
+                            accent_color: ACCENT_AMBER,
+                            filled: false,
+                            pulsing: false,
+                            tooltip_text: "按住拖线到前置或当前节点，建立打回回路",
+                            drag_source: Some((
+                                WireSourceKind::StageRework { from_idx: idx },
+                                right_world,
+                            )),
+                        },
+                        cx,
+                    ))
+                    // Bottom dedicated rework Loop port (drag out OR receive return wire)
+                    .child(render_port_handle(
+                        PortHandleSpec {
+                            port_id: SharedString::from(format!("wf-port-st-bot-{idx}")),
+                            left_px: vw * 0.5,
+                            top_px: vh,
+                            zoom: z,
+                            accent_color: ACCENT_AMBER,
+                            filled: has_rework_out,
+                            pulsing: is_rework_drag && (eligible || hov_valid),
+                            tooltip_text: "打回回路端口：按住拖线连向前置或当前阶段",
+                            drag_source: Some((
+                                WireSourceKind::StageRework { from_idx: idx },
+                                bottom_world,
+                            )),
+                        },
+                        cx,
+                    ))
+                    .into_any_element(),
+            );
         }
 
-        // 3. Terminal Checkpoint / Loop Card
-        let end_node = div()
-            .id("wf-canvas-node-end")
-            .w(px(if horizontal { scaled_end_w } else { 248.0 * z }))
-            .flex_shrink_0()
-            .rounded(card_radius)
-            .bg(c(BG_CARD))
-            .border_1()
-            .border_color(c(if orch_selected {
-                ACCENT_BLUE
-            } else {
-                BORDER_STRONG
-            }))
-            .shadow(card_shadow())
-            .cursor_pointer()
-            .hover(|s| s.border_color(c(ACCENT_GREEN)))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, _, cx| {
-                if let Some(f) = this.extensions.workflow_studio.as_mut() {
-                    f.selection = WorkflowSelection::Orchestrator;
-                    cx.notify();
-                }
-            }))
-            .px(card_px)
-            .py(card_py)
-            .flex()
-            .items_center()
-            .gap(px(10.0 * z))
-            .child(
+        // 3. End / Terminal Checkpoint Card + Loop Output Ports
+        if let Some(r) = find_rect(&rects, CanvasNodeId::End) {
+            let (vp_x, vp_y) = world_to_vp(r.x, r.y, pan, z);
+            let vw = r.w * z;
+            let vh = r.h * z;
+            let start_world = (r.x, r.y);
+            let top_world = r.top_port();
+            let right_world = r.right_port();
+
+            node_elements.push(
                 div()
-                    .size(icon_box_sz)
-                    .rounded(px((8.0 * z).clamp(5.0, 12.0)))
-                    .flex_shrink_0()
-                    .bg(c(BG_INPUT))
+                    .id("wf-canvas-node-end")
+                    .absolute()
+                    .left(px(vp_x))
+                    .top(px(vp_y))
+                    .w(px(vw))
+                    .h(px(vh))
+                    .cursor_grab()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                                f.interaction = Some(CanvasInteraction::DraggingNode {
+                                    node: CanvasNodeId::End,
+                                    start_mouse: (
+                                        f32::from(ev.position.x),
+                                        f32::from(ev.position.y),
+                                    ),
+                                    start_world_pos: start_world,
+                                    moved: false,
+                                });
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .child(
+                        div()
+                            .size_full()
+                            .rounded(card_radius)
+                            .bg(c(BG_CARD))
+                            .border_1()
+                            .border_color(c(if orch_selected {
+                                ACCENT_BLUE
+                            } else {
+                                BORDER_STRONG
+                            }))
+                            .shadow(card_shadow())
+                            .overflow_hidden()
+                            .hover(|s| s.border_color(c(ACCENT_GREEN)))
+                            .px(card_px)
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0 * z))
+                            .child(
+                                div()
+                                    .size(icon_box_sz)
+                                    .rounded(px((8.0 * z).clamp(5.0, 12.0)))
+                                    .flex_shrink_0()
+                                    .bg(c(BG_INPUT))
+                                    .border_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        icon(
+                                            if form.loop_enabled {
+                                                IconName::RefreshCw
+                                            } else {
+                                                IconName::Check
+                                            },
+                                            icon_sz,
+                                        )
+                                        .text_color(c(ACCENT_GREEN)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.0))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(title_sz)
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .child(if form.loop_enabled {
+                                                "本轮验收"
+                                            } else {
+                                                "交付完成"
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(micro_sz)
+                                            .text_color(c(TEXT_MUTED))
+                                            .child(if form.loop_enabled {
+                                                "拖顶部端口改 Loop 入口"
+                                            } else {
+                                                "拖端口开启多轮 Loop"
+                                            }),
+                                    ),
+                            ),
+                    )
+                    // Left input port
+                    .child(render_port_handle(
+                        PortHandleSpec {
+                            port_id: SharedString::from("wf-port-end-left"),
+                            left_px: 0.0,
+                            top_px: vh * 0.5,
+                            zoom: z,
+                            accent_color: ACCENT_GREEN,
+                            filled: false,
+                            pulsing: false,
+                            tooltip_text: "验收输入端口",
+                            drag_source: None,
+                        },
+                        cx,
+                    ))
+                    // Top Loop output port (drag to Orchestrator or any Stage!)
+                    .child(render_port_handle(
+                        PortHandleSpec {
+                            port_id: SharedString::from("wf-port-end-top"),
+                            left_px: vw * 0.5,
+                            top_px: 0.0,
+                            zoom: z,
+                            accent_color: ACCENT_BLUE,
+                            filled: form.loop_enabled,
+                            pulsing: false,
+                            tooltip_text: "按住拖线到「编排者」或任意阶段，连接多轮迭代 Loop",
+                            drag_source: Some((WireSourceKind::OuterLoop, top_world)),
+                        },
+                        cx,
+                    ))
+                    // Right Loop output port (same convenience for left-to-right muscle memory)
+                    .child(render_port_handle(
+                        PortHandleSpec {
+                            port_id: SharedString::from("wf-port-end-right"),
+                            left_px: vw,
+                            top_px: vh * 0.5,
+                            zoom: z,
+                            accent_color: ACCENT_BLUE,
+                            filled: false,
+                            pulsing: false,
+                            tooltip_text: "按住拖线到「编排者」或任意阶段，连接多轮迭代 Loop",
+                            drag_source: Some((WireSourceKind::OuterLoop, right_world)),
+                        },
+                        cx,
+                    ))
+                    .into_any_element(),
+            );
+        }
+
+        // 4. Interactive Edge Overlays: `+` Insert Buttons on Forward Pipes + Opaque Loop Pills with inline `×` Disconnect
+        let mut edge_overlay_elements: Vec<AnyElement> = Vec::new();
+        let plus_sz = (22.0 * z).clamp(16.0, 26.0);
+        for edge in &forward_edges {
+            let ins_idx = edge.insert_index;
+            let is_manual = edge.is_manual_gate;
+            edge_overlay_elements.push(
+                div()
+                    .id(SharedString::from(format!("wf-edge-insert-{ins_idx}")))
+                    .absolute()
+                    .left(px(edge.mid_vp.0 - plus_sz * 0.5))
+                    .top(px(edge.mid_vp.1 - plus_sz * 0.5))
+                    .size(px(plus_sz))
+                    .rounded_full()
+                    .bg(c(BG_CANVAS))
                     .border_1()
-                    .border_color(c(BORDER_SUBTLE))
+                    .border_color(c(if is_manual {
+                        BORDER_STRONG
+                    } else {
+                        BORDER_SUBTLE
+                    }))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c(BG_CARD)).border_color(c(ACCENT_BLUE)))
+                    .tooltip(tip(if is_manual {
+                        "人工确认闸门 · 点击在此处插入新阶段"
+                    } else {
+                        "点击在此处插入新阶段"
+                    }))
                     .flex()
                     .items_center()
                     .justify_center()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.insert_workflow_stage_at(ins_idx, window, cx);
+                    }))
                     .child(
-                        icon(
-                            if form.loop_enabled {
-                                IconName::RefreshCw
-                            } else {
-                                IconName::Check
-                            },
-                            icon_sz,
-                        )
-                        .text_color(c(ACCENT_GREEN)),
-                    ),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.0))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(title_sz)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(TEXT_PRIMARY))
-                            .child(if form.loop_enabled {
-                                "本轮验收"
-                            } else {
-                                "交付完成"
-                            }),
+                        icon(IconName::Plus, (10.5 * z).clamp(8.0, 13.5))
+                            .text_color(c(TEXT_MUTED)),
                     )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(micro_sz)
-                            .text_color(c(TEXT_MUTED))
-                            .child(if form.loop_enabled {
-                                "进入下一轮 Loop"
-                            } else {
-                                "单轮结束"
-                            }),
-                    ),
+                    .into_any_element(),
             );
-        graph_items.push(end_node.into_any_element());
+        }
 
-        let n = form.stages.len();
-        let total_w = (1 + n) as f32 * scaled_stride + scaled_end_w;
-
-        let graph_flow = if horizontal {
-            let end_x = (1 + n) as f32 * scaled_stride + scaled_end_w * 0.5;
-            let (entry_x, entry_label) = match form
-                .next_round_entry_stage_id
-                .as_deref()
-                .and_then(|eid| form.stages.iter().position(|s| s.id == eid))
-            {
-                Some(entry_idx) => {
-                    let t = form.stages[entry_idx]
-                        .title_input
-                        .read(cx)
-                        .value()
-                        .trim()
-                        .to_owned();
-                    let label = if t.is_empty() {
-                        format!("阶段 {}", entry_idx + 1)
-                    } else {
-                        t
-                    };
-                    (
-                        scaled_node_w * 0.5 + (1 + entry_idx) as f32 * scaled_stride,
-                        label,
-                    )
-                }
-                None => (scaled_node_w * 0.5, "编排者 / 第 1 阶段".to_owned()),
-            };
-
-            let mut rework_arcs = Vec::new();
-            for (idx, st) in form.stages.iter().enumerate() {
-                if let Some(target_idx) = explicit_rework_target(form, idx) {
-                    let target_title = {
-                        let v = form.stages[target_idx]
-                            .title_input
-                            .read(cx)
-                            .value()
-                            .trim()
-                            .to_owned();
-                        if v.is_empty() {
-                            format!("阶段 {}", target_idx + 1)
-                        } else {
-                            v
-                        }
-                    };
-                    let lane = rework_arcs.len();
-                    rework_arcs.push(ReworkArcSpec {
-                        from_idx: idx,
-                        from_x: scaled_node_w * 0.5 + (1 + idx) as f32 * scaled_stride,
-                        to_x: scaled_node_w * 0.5 + (1 + target_idx) as f32 * scaled_stride,
-                        label: format!("打回 → {target_title} (≤{})", st.max_reworks),
-                        lane,
-                        highlighted: form.selection == WorkflowSelection::Stage(idx),
-                    });
-                }
-            }
-
-            div()
-                .w(px(total_w))
-                .flex()
-                .flex_col()
-                .items_start()
-                .when(form.loop_enabled, |col| {
-                    col.child(render_outer_loop_band(
-                        total_w,
-                        entry_x,
-                        end_x,
-                        z,
-                        entry_label,
-                        orch_selected,
-                        cx,
-                    ))
-                })
-                .child(div().flex().flex_row().items_center().children(graph_items))
-                .when(!rework_arcs.is_empty(), |col| {
-                    col.child(render_rework_loops_band(total_w, z, rework_arcs, cx))
-                })
-        } else {
-            let entry_label = form
-                .next_round_entry_stage_id
-                .as_deref()
-                .and_then(|eid| form.stages.iter().find(|s| s.id == eid))
-                .map(|s| s.title_input.read(cx).value().trim().to_owned())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "编排者 / 第 1 阶段".to_owned());
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .children(graph_items)
-                .when(form.loop_enabled, |col| {
-                    col.child(
+        let pill_h = (24.0 * z).clamp(18.0, 30.0);
+        for arc in &rework_curves {
+            let from_idx = arc.from_idx;
+            let highlighted = arc.highlighted;
+            let label = arc.label.clone();
+            edge_overlay_elements.push(
+                div()
+                    .absolute()
+                    .left(px(arc.pill_vp.0 - 110.0 * z))
+                    .top(px(arc.pill_vp.1 - pill_h * 0.5))
+                    .w(px(220.0 * z))
+                    .flex()
+                    .justify_center()
+                    .child(
                         div()
-                            .mt_4()
-                            .px_3()
-                            .py_1p5()
+                            .id(SharedString::from(format!("wf-rework-pill-{from_idx}")))
+                            .h(px(pill_h))
+                            .pl(px(9.0 * z))
+                            .pr(px(5.0 * z))
                             .rounded_full()
-                            .bg(c(BG_CARD))
+                            .bg(c(BG_CANVAS))
                             .border_1()
-                            .border_color(c(BORDER_STRONG))
+                            .border_color(c(if highlighted {
+                                ACCENT_AMBER
+                            } else {
+                                BORDER_STRONG
+                            }))
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(c(ACCENT_AMBER)).bg(c(BG_CARD)))
                             .flex()
                             .items_center()
-                            .gap_1p5()
-                            .text_size(micro_sz)
-                            .text_color(c(TEXT_SECONDARY))
-                            .child(icon(IconName::RefreshCw, 11.0).text_color(c(ACCENT_BLUE)))
-                            .child(format!("迭代闭环 Loop：验收后回到「{entry_label}」开启下一轮")),
+                            .gap_1()
+                            .text_size(px((11.0 * z).clamp(8.5, 13.5)))
+                            .text_color(c(if highlighted {
+                                ACCENT_AMBER
+                            } else {
+                                TEXT_SECONDARY
+                            }))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                                    f.selection = WorkflowSelection::Stage(from_idx);
+                                    cx.notify();
+                                }
+                            }))
+                            .child(
+                                icon(IconName::Undo2, (10.5 * z).clamp(8.0, 13.0)).text_color(c(
+                                    if highlighted { ACCENT_AMBER } else { TEXT_MUTED },
+                                )),
+                            )
+                            .child(label)
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "wf-rework-disconnect-{from_idx}"
+                                    )))
+                                    .ml_0p5()
+                                    .size(px((16.0 * z).clamp(13.0, 20.0)))
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(ACCENT_RED_BG)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .tooltip(tip("断开此打回连线"))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(f) = this.extensions.workflow_studio.as_mut()
+                                            && let Some(st) = f.stages.get_mut(from_idx)
+                                        {
+                                            st.rework_target_stage_id = None;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(
+                                        icon(IconName::X, (9.5 * z).clamp(7.5, 12.0))
+                                            .text_color(c(TEXT_MUTED)),
+                                    ),
+                            ),
                     )
-                })
+                    .into_any_element(),
+            );
+        }
+
+        if let Some(outer) = &outer_loop {
+            let highlighted = outer.highlighted;
+            let label = outer.label.clone();
+            edge_overlay_elements.push(
+                div()
+                    .absolute()
+                    .left(px(outer.pill_vp.0 - 140.0 * z))
+                    .top(px(outer.pill_vp.1 - pill_h * 0.5))
+                    .w(px(280.0 * z))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("wf-canvas-outer-loop-pill")
+                            .h(px(pill_h))
+                            .pl(px(10.0 * z))
+                            .pr(px(5.0 * z))
+                            .rounded_full()
+                            .bg(c(BG_CANVAS))
+                            .border_1()
+                            .border_color(c(if highlighted {
+                                ACCENT_BLUE
+                            } else {
+                                BORDER_STRONG
+                            }))
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(c(ACCENT_BLUE)).bg(c(BG_CARD)))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_size(px((11.0 * z).clamp(8.5, 13.5)))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c(if highlighted {
+                                ACCENT_BLUE
+                            } else {
+                                TEXT_SECONDARY
+                            }))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                                    f.selection = WorkflowSelection::Orchestrator;
+                                    cx.notify();
+                                }
+                            }))
+                            .child(
+                                icon(IconName::RefreshCw, (10.5 * z).clamp(8.0, 13.0))
+                                    .text_color(c(ACCENT_BLUE)),
+                            )
+                            .child(label)
+                            .child(
+                                div()
+                                    .id("wf-outer-loop-disconnect")
+                                    .ml_0p5()
+                                    .size(px((16.0 * z).clamp(13.0, 20.0)))
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(ACCENT_RED_BG)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .tooltip(tip("关闭多轮闭环 Loop"))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                                            f.loop_enabled = false;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(
+                                        icon(IconName::X, (9.5 * z).clamp(7.5, 12.0))
+                                            .text_color(c(TEXT_MUTED)),
+                                    ),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        // 5. Live Wire Dragging Overlay + Floating Status Pill near cursor
+        let live_wire_layer: Option<AnyElement> =
+            active_wire.map(|(source, src_w, cur_w, hov_target)| {
+                let p0_vp = world_to_vp(src_w.0, src_w.1, pan, z);
+                let valid_hover = hov_target.map(|t| is_valid_wire_target(source, t));
+                // Magnetically snap wire tip to the target node's receiving port when valid!
+                let end_w = match (hov_target, valid_hover) {
+                    (Some(t), Some(true)) => find_rect(&rects, t)
+                        .map(|r| match source {
+                            WireSourceKind::OuterLoop => r.top_port(),
+                            WireSourceKind::StageRework { .. } => r.bottom_port(),
+                        })
+                        .unwrap_or(cur_w),
+                    _ => cur_w,
+                };
+                let p1_vp = world_to_vp(end_w.0, end_w.1, pan, z);
+                let cur_vp = world_to_vp(cur_w.0, cur_w.1, pan, z);
+
+                let status_label = match (source, hov_target, valid_hover) {
+                    (WireSourceKind::StageRework { .. }, Some(CanvasNodeId::Stage(t)), Some(true)) => {
+                        let name = form
+                            .stages
+                            .get(t)
+                            .map(|s| s.title_input.read(cx).value().trim().to_owned())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| format!("阶段 {}", t + 1));
+                        format!("松开连回「{name}」")
+                    }
+                    (WireSourceKind::StageRework { .. }, Some(_), Some(false)) => {
+                        "打回仅支持连向前置或当前阶段".to_owned()
+                    }
+                    (WireSourceKind::OuterLoop, Some(CanvasNodeId::Orchestrator), Some(true)) => {
+                        "松开设为下一轮 Loop 入口：编排者 / 第 1 阶段".to_owned()
+                    }
+                    (WireSourceKind::OuterLoop, Some(CanvasNodeId::Stage(t)), Some(true)) => {
+                        let name = form
+                            .stages
+                            .get(t)
+                            .map(|s| s.title_input.read(cx).value().trim().to_owned())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| format!("阶段 {}", t + 1));
+                        format!("松开设为下一轮 Loop 入口：「{name}」")
+                    }
+                    (WireSourceKind::OuterLoop, Some(_), Some(false)) => {
+                        "请选择「编排者」或任意阶段节点".to_owned()
+                    }
+                    (WireSourceKind::StageRework { .. }, _, _) => {
+                        "拖到前置或当前阶段卡片松开以连接（空白处取消）".to_owned()
+                    }
+                    (WireSourceKind::OuterLoop, _, _) => {
+                        "拖到「编排者」或任意阶段卡片松开以连接 Loop".to_owned()
+                    }
+                };
+                let pill_border = match valid_hover {
+                    Some(false) => ACCENT_RED,
+                    Some(true) => match source {
+                        WireSourceKind::OuterLoop => ACCENT_BLUE,
+                        WireSourceKind::StageRework { .. } => ACCENT_AMBER,
+                    },
+                    None => BORDER_STRONG,
+                };
+                let pill_text = match valid_hover {
+                    Some(false) => ACCENT_RED_TEXT,
+                    Some(true) => TEXT_PRIMARY,
+                    None => TEXT_SECONDARY,
+                };
+
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(render_live_wire_overlay(
+                        source,
+                        p0_vp,
+                        p1_vp,
+                        valid_hover,
+                        z,
+                    ))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(cur_vp.0 + 14.0))
+                            .top(px(cur_vp.1 + 14.0))
+                            .px_2p5()
+                            .py_1()
+                            .rounded_md()
+                            .bg(c(BG_FLOAT))
+                            .border_1()
+                            .border_color(c(pill_border))
+                            .shadow(popover_shadow())
+                            .text_size(text_micro())
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(c(pill_text))
+                            .child(status_label),
+                    )
+                    .into_any_element()
+            });
+
+        let viewport_bounds = Rc::clone(&form.viewport_bounds);
+        let hint_text = if let Some((src, _, _, _)) = active_wire {
+            match src {
+                WireSourceKind::StageRework { .. } => {
+                    "连线模式：拖到前置或当前阶段松开建立打回 Loop，空白处松开取消"
+                }
+                WireSourceKind::OuterLoop => {
+                    "连线模式：拖到「编排者」或任意阶段松开设置下一轮 Loop 入口"
+                }
+            }
+        } else {
+            "拖卡片自由排布 · 拖端口圆点拉线连接 · 点连线 × 断开 · 滚轮缩放 · 拖空白平移"
         };
 
-        let viewport_origin = std::rc::Rc::clone(&form.viewport_origin);
-
-        // True Railway 2D Camera Canvas:
-        // - Mouse wheel zooms smoothly anchored at the cursor (`55% .. 150%`)
-        // - Drag empty canvas pans freely in 2D
         div()
             .id("wf-canvas-stage-viewport")
             .relative()
@@ -1365,8 +2275,15 @@ impl AioApp {
             .h_full()
             .bg(c(BG_CANVAS))
             .overflow_hidden()
-            .cursor_grab()
-            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+            .when(active_wire.is_some(), |el| el.cursor_crosshair())
+            .when(active_wire.is_none() && is_panning, |el| {
+                el.cursor_grabbing()
+            })
+            .when(active_wire.is_none() && !is_panning, |el| {
+                el.cursor_grab()
+            })
+            // Mouse wheel = smooth cursor-anchored zoom; trackpad horizontal swipe = pan X
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
                 let delta = ev.delta.pixel_delta(px(36.0));
                 let dx = f32::from(delta.x);
                 let dy = f32::from(delta.y);
@@ -1376,84 +2293,172 @@ impl AioApp {
                 cx.stop_propagation();
                 if let Some(f) = this.extensions.workflow_studio.as_mut() {
                     if dy.abs() >= dx.abs() && dy.abs() > 0.01 {
-                        // Mouse wheel zooms smoothly anchored around the pointer position
-                        // (proportional notches keep both discrete mouse wheels and trackpads silky)
                         let old_z = f.zoom;
                         let notches = (dy / 108.0).clamp(-1.5, 1.5);
                         let factor = 1.12_f32.powf(notches);
                         let new_z = (old_z * factor).clamp(MIN_ZOOM, MAX_ZOOM);
                         if (new_z - old_z).abs() > 0.001 {
-                            let (vx, vy) = f.viewport_origin.get();
-                            let mx = f32::from(ev.position.x) - vx - CANVAS_PAD_X;
-                            let my = f32::from(ev.position.y) - vy - CANVAS_PAD_Y;
+                            let (vx, vy, _, _) = f.viewport_bounds.get();
+                            let mx = f32::from(ev.position.x) - vx;
+                            let my = f32::from(ev.position.y) - vy;
                             let ratio = new_z / old_z;
                             f.pan_offset.0 =
-                                (mx - (mx - f.pan_offset.0) * ratio).clamp(-2200.0, 800.0);
+                                (mx - (mx - f.pan_offset.0) * ratio).clamp(-3600.0, 2000.0);
                             f.pan_offset.1 =
-                                (my - (my - f.pan_offset.1) * ratio).clamp(-1600.0, 600.0);
+                                (my - (my - f.pan_offset.1) * ratio).clamp(-2600.0, 1600.0);
                             f.zoom = new_z;
                             cx.notify();
                         }
                     } else if dx.abs() > 0.01 {
-                        // Horizontal trackpad swipe pans horizontally
-                        f.pan_offset.0 = (f.pan_offset.0 + dx).clamp(-2200.0, 800.0);
+                        f.pan_offset.0 = (f.pan_offset.0 + dx).clamp(-3600.0, 2000.0);
                         cx.notify();
                     }
                 }
             }))
+            // Left or middle mouse down on empty canvas starts 2D pan
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                     if let Some(f) = this.extensions.workflow_studio.as_mut() {
-                        let p: Point<Pixels> = ev.position;
-                        let px_x: f32 = p.x.into();
-                        let px_y: f32 = p.y.into();
-                        f.pan_drag_origin = Some(((px_x, px_y), f.pan_offset));
+                        f.interaction = Some(CanvasInteraction::Panning {
+                            start_mouse: (f32::from(ev.position.x), f32::from(ev.position.y)),
+                            start_pan: f.pan_offset,
+                        });
                         cx.notify();
                     }
                 }),
             )
-            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                if let Some(f) = this.extensions.workflow_studio.as_mut()
-                    && let Some(((start_x, start_y), (base_x, base_y))) = f.pan_drag_origin
-                {
-                    if ev.dragging() {
-                        let cur_x: f32 = ev.position.x.into();
-                        let cur_y: f32 = ev.position.y.into();
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                        f.interaction = Some(CanvasInteraction::Panning {
+                            start_mouse: (f32::from(ev.position.x), f32::from(ev.position.y)),
+                            start_pan: f.pan_offset,
+                        });
+                        cx.notify();
+                    }
+                }),
+            )
+            // Unified pointer move handler for Pan / Free Node Drag / Live Wire Connect
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                let Some(f) = this.extensions.workflow_studio.as_mut() else {
+                    return;
+                };
+                if f.interaction.is_none() {
+                    return;
+                }
+                if !ev.dragging() {
+                    this.finish_canvas_interaction(cx);
+                    return;
+                }
+                let mx = f32::from(ev.position.x);
+                let my = f32::from(ev.position.y);
+                let (vx, vy, _, _) = f.viewport_bounds.get();
+                let z = f.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+
+                let current = f.interaction.clone();
+                match current {
+                    Some(CanvasInteraction::Panning {
+                        start_mouse,
+                        start_pan,
+                    }) => {
                         f.pan_offset = (
-                            (base_x + (cur_x - start_x)).clamp(-2200.0, 800.0),
-                            (base_y + (cur_y - start_y)).clamp(-1600.0, 600.0),
+                            (start_pan.0 + (mx - start_mouse.0)).clamp(-3600.0, 2000.0),
+                            (start_pan.1 + (my - start_mouse.1)).clamp(-2600.0, 1600.0),
                         );
                         cx.notify();
-                    } else {
-                        f.pan_drag_origin = None;
                     }
+                    Some(CanvasInteraction::DraggingNode {
+                        node,
+                        start_mouse,
+                        start_world_pos,
+                        moved,
+                    }) => {
+                        let dx = mx - start_mouse.0;
+                        let dy = my - start_mouse.1;
+                        let now_moved = moved || dx.hypot(dy) > DRAG_THRESHOLD_PX;
+                        if now_moved {
+                            if let Some(key) = node_key(f, node) {
+                                f.node_positions
+                                    .insert(key, (start_world_pos.0 + dx / z, start_world_pos.1 + dy / z));
+                            }
+                            f.interaction = Some(CanvasInteraction::DraggingNode {
+                                node,
+                                start_mouse,
+                                start_world_pos,
+                                moved: true,
+                            });
+                            cx.notify();
+                        }
+                    }
+                    Some(CanvasInteraction::ConnectingWire {
+                        source,
+                        source_world_pt,
+                        ..
+                    }) => {
+                        let (wx, wy) = screen_to_world(mx, my, (vx, vy), f.pan_offset, z);
+                        let live_rects = collect_node_rects(f);
+                        let drag_dist =
+                            (wx - source_world_pt.0).hypot(wy - source_world_pt.1);
+                        let raw_hovered = hit_test_node(&live_rects, wx, wy);
+                        // Guard against accidental self-loop from tiny pointer jitter on the port
+                        let hovered = match (source, raw_hovered) {
+                            (
+                                WireSourceKind::StageRework { from_idx },
+                                Some(CanvasNodeId::Stage(t)),
+                            ) if t == from_idx && drag_dist < 24.0 => None,
+                            (_, other) => other,
+                        };
+                        f.interaction = Some(CanvasInteraction::ConnectingWire {
+                            source,
+                            source_world_pt,
+                            cursor_world_pt: (wx, wy),
+                            hovered_target: hovered,
+                        });
+                        cx.notify();
+                    }
+                    None => {}
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _ev: &MouseUpEvent, _, _| {
-                    if let Some(f) = this.extensions.workflow_studio.as_mut() {
-                        f.pan_drag_origin = None;
-                    }
+                cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                    this.finish_canvas_interaction(cx);
                 }),
             )
-            // Quiet dot-grid canvas layer + viewport origin tracker
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _ev: &MouseUpEvent, _, cx| {
+                    this.finish_canvas_interaction(cx);
+                }),
+            )
+            // Layer 1: Quiet dot-grid canvas + real bounds observer
             .child(
                 div()
                     .absolute()
                     .inset_0()
-                    .child(render_dot_grid_background(pan, z, viewport_origin)),
+                    .child(render_dot_grid_background(pan, z, viewport_bounds)),
             )
-            // Positioned node graph layer
+            // Layer 2: Unified cubic-bezier vector connectors (behind cards)
             .child(
                 div()
                     .absolute()
-                    .left(px(CANVAS_PAD_X + pan.0))
-                    .top(px(CANVAS_PAD_Y + pan.1))
-                    .child(graph_flow),
+                    .inset_0()
+                    .child(render_edges_vector_layer(
+                        forward_edges,
+                        rework_curves,
+                        outer_loop,
+                        z,
+                    )),
             )
-            // Railway-style minimal floating bottom-left hint
+            // Layer 3: Edge interactive pills (`+` insert buttons & Loop pills with `×` disconnect)
+            .children(edge_overlay_elements)
+            // Layer 4: Draggable Railway Node Cards + Edge Connection Ports
+            .children(node_elements)
+            // Layer 5: Topmost live wire-dragging preview & cursor guidance pill
+            .when_some(live_wire_layer, |el, layer| el.child(layer))
+            // Layer 6: Bottom-left floating guidance pill
             .child(
                 div()
                     .absolute()
@@ -1464,16 +2469,24 @@ impl AioApp {
                     .rounded_lg()
                     .bg(c(BG_PANEL))
                     .border_1()
-                    .border_color(c(BORDER_SUBTLE))
+                    .border_color(c(if active_wire.is_some() {
+                        ACCENT_BLUE
+                    } else {
+                        BORDER_SUBTLE
+                    }))
                     .shadow(card_shadow())
                     .flex()
                     .items_center()
                     .gap_2()
                     .text_size(text_micro())
-                    .text_color(c(TEXT_MUTED))
-                    .child("滚轮缩放画布 · 拖拽空白处平移 · 点击节点编辑 · 拖拽卡片调序"),
+                    .text_color(c(if active_wire.is_some() {
+                        TEXT_PRIMARY
+                    } else {
+                        TEXT_MUTED
+                    }))
+                    .child(hint_text),
             )
-            // Railway-style floating bottom-right Zoom & Reset control bar
+            // Layer 7: Bottom-right Railway Zoom & Fit dock
             .child(
                 div()
                     .absolute()
@@ -1522,11 +2535,11 @@ impl AioApp {
                             .font_family("JetBrains Mono")
                             .text_size(text_micro())
                             .text_color(c(TEXT_PRIMARY))
-                            .tooltip(tip("点击复位到 100% 并回到起点"))
+                            .tooltip(tip("点击复位 100% 缩放"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(f) = this.extensions.workflow_studio.as_mut() {
                                     f.zoom = 1.0;
-                                    f.pan_offset = (0.0, 0.0);
+                                    f.pan_offset = (40.0, 40.0);
                                     cx.notify();
                                 }
                             }))
@@ -1551,6 +2564,24 @@ impl AioApp {
                                 }
                             }))
                             .child(icon(IconName::Plus, 12.5).text_color(c(TEXT_SECONDARY))),
+                    )
+                    .child(div().w(px(1.0)).h(px(14.0)).bg(c(BORDER_SUBTLE)))
+                    .child(
+                        div()
+                            .id("wf-zoom-fit-btn")
+                            .w(px(26.0))
+                            .h(px(24.0))
+                            .rounded(px(RADIUS_MD))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(c(BG_HOVER)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .tooltip(tip("适应画布（将全部节点居中缩放至可视区域）"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.fit_workflow_canvas_view(cx);
+                            }))
+                            .child(icon(IconName::Maximize2, 12.0).text_color(c(TEXT_SECONDARY))),
                     ),
             )
             .into_any_element()
@@ -1695,7 +2726,7 @@ impl AioApp {
                                 div()
                                     .text_size(text_micro())
                                     .text_color(c(TEXT_MUTED))
-                                    .child("本轮验收后可携带反馈直接开启第 N+1 轮"),
+                                    .child("也可直接从「本轮验收」顶部端口拖线连接"),
                             ),
                     )
                     .child(
@@ -1828,7 +2859,7 @@ impl AioApp {
                     .when(form.loop_enabled, |col| {
                         col.child(field(
                             "下一轮迭代入口",
-                            Some("第 2 轮起自动回到指定节点，跳过前置阶段可加快小步快跑"),
+                            Some("也可在画布中直接把「本轮验收」顶部端口拖向目标节点"),
                             entry_stage_picker,
                         ))
                     })
@@ -2040,7 +3071,7 @@ impl AioApp {
                 let rework_target_picker = {
                     let cur_target = st.rework_target_stage_id.clone();
                     let target_choices: Vec<(Option<String>, String)> =
-                        std::iter::once((None, "不绘制显式回退（按默认规则）".to_owned()))
+                        std::iter::once((None, "无显式回退连线（按默认规则）".to_owned()))
                             .chain(form.stages.iter().enumerate().take(idx + 1).map(|(i, s)| {
                                 let t = s.title_input.read(cx).value().trim().to_owned();
                                 let base = if t.is_empty() {
@@ -2060,7 +3091,7 @@ impl AioApp {
                         .iter()
                         .find(|(id, _)| id == &cur_target)
                         .map(|(_, l)| l.clone())
-                        .unwrap_or_else(|| "不绘制显式回退（按默认规则）".to_owned());
+                        .unwrap_or_else(|| "无显式回退连线（按默认规则）".to_owned());
                     let weak = cx.entity().downgrade();
                     matched_dropdown_menu(
                         select_trigger_button(SharedString::from(format!(
@@ -2151,7 +3182,7 @@ impl AioApp {
                                                 SharedString::from(format!("wf-insp-prev-{idx}")),
                                                 false,
                                             )
-                                            .tooltip(tip("前移阶段"))
+                                            .tooltip(tip("前移执行顺序"))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.move_workflow_stage(idx, idx - 1, cx);
                                             }))
@@ -2164,7 +3195,7 @@ impl AioApp {
                                                 SharedString::from(format!("wf-insp-next-{idx}")),
                                                 false,
                                             )
-                                            .tooltip(tip("后移阶段"))
+                                            .tooltip(tip("后移执行顺序"))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.move_workflow_stage(idx, idx + 1, cx);
                                             }))
@@ -2194,7 +3225,7 @@ impl AioApp {
                     ))
                     .child(field(
                         "打回回退目标（返工 Loop）",
-                        Some("设置显式回退节点后会在画布下方绘制虚线回退曲线"),
+                        Some("也可在画布中直接从卡片底部/右侧端口拖线到目标节点"),
                         rework_target_picker,
                     ))
                     .child(field(
@@ -2248,5 +3279,98 @@ impl AioApp {
                     .child(div().w_full().p_4().child(body)),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_target_validation_enforces_backward_rework_and_outer_loop_rules() {
+        let rw = WireSourceKind::StageRework { from_idx: 2 };
+        assert!(!is_valid_wire_target(rw, CanvasNodeId::Orchestrator));
+        assert!(is_valid_wire_target(rw, CanvasNodeId::Stage(0)));
+        assert!(is_valid_wire_target(rw, CanvasNodeId::Stage(2)));
+        assert!(!is_valid_wire_target(rw, CanvasNodeId::Stage(3)));
+        assert!(!is_valid_wire_target(rw, CanvasNodeId::End));
+
+        assert!(is_valid_wire_target(
+            WireSourceKind::OuterLoop,
+            CanvasNodeId::Orchestrator
+        ));
+        assert!(is_valid_wire_target(
+            WireSourceKind::OuterLoop,
+            CanvasNodeId::Stage(1)
+        ));
+        assert!(!is_valid_wire_target(
+            WireSourceKind::OuterLoop,
+            CanvasNodeId::End
+        ));
+    }
+
+    #[test]
+    fn hit_test_snaps_within_magnetic_padding_and_prefers_exact_hit() {
+        let rects = vec![
+            NodeRect {
+                id: CanvasNodeId::Orchestrator,
+                x: 0.0,
+                y: 100.0,
+                w: NODE_W,
+                h: NODE_H,
+            },
+            NodeRect {
+                id: CanvasNodeId::Stage(0),
+                x: 304.0,
+                y: 100.0,
+                w: NODE_W,
+                h: NODE_H,
+            },
+        ];
+        assert_eq!(
+            hit_test_node(&rects, 100.0, 150.0),
+            Some(CanvasNodeId::Orchestrator)
+        );
+        // Just outside left edge of Stage(0) within SNAP_PAD_WORLD (20px)
+        assert_eq!(
+            hit_test_node(&rects, 290.0, 150.0),
+            Some(CanvasNodeId::Stage(0))
+        );
+        // Far away in empty space
+        assert_eq!(hit_test_node(&rects, 900.0, 900.0), None);
+    }
+
+    #[test]
+    fn screen_to_world_and_fit_camera_roundtrip_cleanly() {
+        let (wx, wy) = screen_to_world(440.0, 310.0, (100.0, 50.0), (40.0, 60.0), 1.25);
+        assert!((wx - 240.0).abs() < 0.01);
+        assert!((wy - 160.0).abs() < 0.01);
+
+        let rects = vec![
+            NodeRect {
+                id: CanvasNodeId::Orchestrator,
+                x: 24.0,
+                y: 112.0,
+                w: NODE_W,
+                h: NODE_H,
+            },
+            NodeRect {
+                id: CanvasNodeId::Stage(0),
+                x: 328.0,
+                y: 112.0,
+                w: NODE_W,
+                h: NODE_H,
+            },
+            NodeRect {
+                id: CanvasNodeId::End,
+                x: 632.0,
+                y: 127.0,
+                w: END_W,
+                h: END_H,
+            },
+        ];
+        let (zoom, (pan_x, pan_y)) = compute_fit_camera(&rects, true, 1, (900.0, 600.0));
+        assert!((MIN_ZOOM..=1.05).contains(&zoom));
+        assert!(pan_x.is_finite() && pan_y.is_finite());
     }
 }

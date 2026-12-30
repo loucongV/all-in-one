@@ -5327,6 +5327,7 @@ mod tests {
             ],
             loop_enabled: true,
             next_round_entry_stage_id: Some("dev".into()),
+            canvas_positions: std::collections::BTreeMap::new(),
             builtin: false,
         };
         reloaded

@@ -66,6 +66,10 @@ pub struct WorkflowMeta {
     /// Optional stage ID where Round #2+ re-enters (`None` = re-enter at stage 0 / Orchestrator).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_round_entry_stage_id: Option<String>,
+    /// Optional saved 2D world coordinates (`[x, y]`) for visual canvas nodes
+    /// (`__orchestrator__`, stage IDs, `__end__`). Empty means auto-layout.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub canvas_positions: BTreeMap<String, [i32; 2]>,
     #[serde(default)]
     pub builtin: bool,
 }
@@ -133,6 +137,7 @@ pub fn builtin_workflow_seed(workflow_id: &str) -> Option<WorkflowMeta> {
             .collect(),
         loop_enabled: true,
         next_round_entry_stage_id: None,
+        canvas_positions: BTreeMap::new(),
         builtin: true,
     })
 }
@@ -378,6 +383,9 @@ pub fn save_workflow(
             meta.next_round_entry_stage_id = Some(trimmed.to_owned());
         }
     }
+    meta.canvas_positions.retain(|key, _| {
+        key == "__orchestrator__" || key == "__end__" || stage_ids.iter().any(|id| id == key)
+    });
     meta.builtin = is_builtin_workflow_id(&meta.id);
 
     let file_path = target_workflows_dir.join(format!("{}.json", meta.id));

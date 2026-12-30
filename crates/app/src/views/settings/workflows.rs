@@ -6,6 +6,7 @@
 //! selection, and one-click Project default workflow binding.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -72,6 +73,47 @@ pub(super) enum WorkflowSelection {
     Stage(usize),
 }
 
+pub(super) const CANVAS_KEY_ORCHESTRATOR: &str = "__orchestrator__";
+pub(super) const CANVAS_KEY_END: &str = "__end__";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum CanvasNodeId {
+    Orchestrator,
+    Stage(usize),
+    End,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WireSourceKind {
+    /// Dragging from a stage's bottom/right port to connect a rework return Loop (`from_idx -> target <= from_idx`).
+    StageRework { from_idx: usize },
+    /// Dragging from the End node's top/right port to connect the outer multi-round Loop entry.
+    OuterLoop,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum CanvasInteraction {
+    /// Panning the 2D canvas camera by dragging empty space.
+    Panning {
+        start_mouse: (f32, f32),
+        start_pan: (f32, f32),
+    },
+    /// Moving a node card freely in 2D world space (click if movement stays below threshold).
+    DraggingNode {
+        node: CanvasNodeId,
+        start_mouse: (f32, f32),
+        start_world_pos: (f32, f32),
+        moved: bool,
+    },
+    /// Dragging a live bezier wire from a port handle to connect to another node.
+    ConnectingWire {
+        source: WireSourceKind,
+        source_world_pt: (f32, f32),
+        cursor_world_pt: (f32, f32),
+        hovered_target: Option<CanvasNodeId>,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct WorkflowFormState {
     pub original_id: Option<String>,
@@ -83,10 +125,13 @@ pub(super) struct WorkflowFormState {
     pub stages: Vec<WorkflowStageDraft>,
     pub selection: WorkflowSelection,
     pub layout_dir: WorkflowLayoutDir,
+    /// Free 2D world-space top-left positions keyed by `__orchestrator__`, stage ID, and `__end__`.
+    pub node_positions: BTreeMap<String, (f32, f32)>,
     pub zoom: f32,
     pub pan_offset: (f32, f32),
-    pub pan_drag_origin: Option<((f32, f32), (f32, f32))>,
-    pub viewport_origin: Rc<Cell<(f32, f32)>>,
+    pub interaction: Option<CanvasInteraction>,
+    /// Last measured viewport rectangle `(origin_x, origin_y, width, height)` in window pixels.
+    pub viewport_bounds: Rc<Cell<(f32, f32, f32, f32)>>,
 }
 
 pub(super) struct WorkflowEditorInputs {
@@ -267,6 +312,12 @@ impl AioApp {
                 cx,
             ),
         ];
+        let mut node_positions = BTreeMap::new();
+        super::workflow_canvas::compute_auto_layout_positions(
+            &default_stages,
+            WorkflowLayoutDir::Horizontal,
+            &mut node_positions,
+        );
         self.extensions.error = None;
         self.extensions.workflow_studio = Some(WorkflowFormState {
             original_id: None,
@@ -278,10 +329,11 @@ impl AioApp {
             stages: default_stages,
             selection: WorkflowSelection::Orchestrator,
             layout_dir: WorkflowLayoutDir::Horizontal,
+            node_positions,
             zoom: 1.0,
-            pan_offset: (0.0, 0.0),
-            pan_drag_origin: None,
-            viewport_origin: Rc::new(Cell::new((0.0, 0.0))),
+            pan_offset: (40.0, 40.0),
+            interaction: None,
+            viewport_bounds: Rc::new(Cell::new((0.0, 0.0, 960.0, 560.0))),
         });
         self.extensions
             .workflow_inputs
@@ -311,13 +363,29 @@ impl AioApp {
             .update(cx, |s, cx| {
                 s.set_value(wf.meta.description.clone(), window, cx)
             });
-        let stages = wf
+        let stages: Vec<WorkflowStageDraft> = wf
             .meta
             .stages
             .iter()
             .cloned()
             .map(|st| new_stage_draft(st, window, cx))
             .collect();
+        let mut node_positions = BTreeMap::new();
+        super::workflow_canvas::compute_auto_layout_positions(
+            &stages,
+            WorkflowLayoutDir::Horizontal,
+            &mut node_positions,
+        );
+        for (k, [x, y]) in &wf.meta.canvas_positions {
+            if node_positions.contains_key(k) {
+                node_positions.insert(k.clone(), (*x as f32, *y as f32));
+            }
+        }
+        let initial_zoom = match stages.len() {
+            0..=2 => 0.96,
+            3 => 0.84,
+            _ => 0.72,
+        };
         self.extensions.error = None;
         self.extensions.workflow_studio = Some(WorkflowFormState {
             original_id: Some(wf.meta.id.clone()),
@@ -329,10 +397,11 @@ impl AioApp {
             stages,
             selection: WorkflowSelection::Orchestrator,
             layout_dir: WorkflowLayoutDir::Horizontal,
-            zoom: 1.0,
-            pan_offset: (0.0, 0.0),
-            pan_drag_origin: None,
-            viewport_origin: Rc::new(Cell::new((0.0, 0.0))),
+            node_positions,
+            zoom: initial_zoom,
+            pan_offset: (28.0, 52.0),
+            interaction: None,
+            viewport_bounds: Rc::new(Cell::new((0.0, 0.0, 960.0, 560.0))),
         });
         cx.notify();
     }
@@ -363,7 +432,43 @@ impl AioApp {
             cx,
         );
         if let Some(f) = self.extensions.workflow_studio.as_mut() {
+            let mut candidate_num = f.stages.len() + 1;
+            let mut unique_id = format!("stage_{candidate_num}");
+            while f.stages.iter().any(|s| s.id == unique_id) {
+                candidate_num += 1;
+                unique_id = format!("stage_{candidate_num}");
+            }
+            let mut draft = draft;
+            draft.id = unique_id.clone();
             let pos = index.min(f.stages.len());
+            // Shift downstream nodes cleanly along the active layout axis so the inserted card
+            // slots right in without overlapping existing custom positions.
+            let (shift_x, shift_y) = match f.layout_dir {
+                WorkflowLayoutDir::Horizontal => (304.0_f32, 0.0_f32),
+                WorkflowLayoutDir::Vertical => (0.0_f32, 166.0_f32),
+            };
+            let prev_key = if pos == 0 {
+                CANVAS_KEY_ORCHESTRATOR.to_owned()
+            } else {
+                f.stages[pos - 1].id.clone()
+            };
+            let prev_pos = f
+                .node_positions
+                .get(&prev_key)
+                .copied()
+                .unwrap_or((48.0, 120.0));
+            for st in f.stages.iter().skip(pos) {
+                if let Some(p) = f.node_positions.get_mut(&st.id) {
+                    p.0 += shift_x;
+                    p.1 += shift_y;
+                }
+            }
+            if let Some(end_p) = f.node_positions.get_mut(CANVAS_KEY_END) {
+                end_p.0 += shift_x;
+                end_p.1 += shift_y;
+            }
+            f.node_positions
+                .insert(unique_id, (prev_pos.0 + shift_x, prev_pos.1 + shift_y));
             f.stages.insert(pos, draft);
             f.selection = WorkflowSelection::Stage(pos);
         }
@@ -375,8 +480,26 @@ impl AioApp {
             if from >= f.stages.len() || to >= f.stages.len() || from == to {
                 return;
             }
+            let from_id = f.stages[from].id.clone();
+            let to_id = f.stages[to].id.clone();
+            let from_pos = f.node_positions.get(&from_id).copied();
+            let to_pos = f.node_positions.get(&to_id).copied();
             let item = f.stages.remove(from);
             f.stages.insert(to, item);
+            if let (Some(fp), Some(tp)) = (from_pos, to_pos) {
+                f.node_positions.insert(from_id, tp);
+                f.node_positions.insert(to_id, fp);
+            }
+            // Keep rework targets valid (never pointing to a later stage after reordering).
+            let stage_ids: Vec<String> = f.stages.iter().map(|s| s.id.clone()).collect();
+            for (i, st) in f.stages.iter_mut().enumerate() {
+                if let Some(target) = st.rework_target_stage_id.as_deref()
+                    && let Some(pos) = stage_ids.iter().position(|id| id == target)
+                    && pos > i
+                {
+                    st.rework_target_stage_id = None;
+                }
+            }
             f.selection = WorkflowSelection::Stage(to);
             cx.notify();
         }
@@ -387,7 +510,16 @@ impl AioApp {
             && f.stages.len() > 1
             && idx < f.stages.len()
         {
-            f.stages.remove(idx);
+            let removed = f.stages.remove(idx);
+            f.node_positions.remove(&removed.id);
+            for st in &mut f.stages {
+                if st.rework_target_stage_id.as_deref() == Some(removed.id.as_str()) {
+                    st.rework_target_stage_id = None;
+                }
+            }
+            if f.next_round_entry_stage_id.as_deref() == Some(removed.id.as_str()) {
+                f.next_round_entry_stage_id = None;
+            }
             f.selection = WorkflowSelection::Stage(idx.min(f.stages.len() - 1));
             cx.notify();
         }
@@ -442,6 +574,11 @@ impl AioApp {
                 rework_target_stage_id: st.rework_target_stage_id.clone(),
             })
             .collect();
+        let canvas_positions: BTreeMap<String, [i32; 2]> = form
+            .node_positions
+            .iter()
+            .map(|(k, &(x, y))| (k.clone(), [x.round() as i32, y.round() as i32]))
+            .collect();
         let meta = WorkflowMeta {
             id: id.clone(),
             name,
@@ -450,6 +587,7 @@ impl AioApp {
             stages,
             loop_enabled: form.loop_enabled,
             next_round_entry_stage_id: form.next_round_entry_stage_id.clone(),
+            canvas_positions,
             builtin: is_builtin_workflow_id(&id),
         };
         let (pid, _) = self.extensions_role_scope();
