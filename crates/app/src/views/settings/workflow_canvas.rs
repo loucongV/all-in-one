@@ -18,9 +18,9 @@ use std::rc::Rc;
 
 use aio_workbench::{GateMode, RoleDefinition, RoleKind, RoleScope};
 use gpui::{
-    AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, ScrollEvent,
-    SharedString, StatefulInteractiveElement, Styled, canvas, div, fill, hsla, point,
+    AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder,
+    ScrollEvent, SharedString, StatefulInteractiveElement, Styled, canvas, div, fill, hsla, point,
     prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::Sizable as _;
@@ -303,6 +303,36 @@ fn explicit_rework_target(form: &WorkflowFormState, stage_idx: usize) -> Option<
     (pos <= stage_idx).then_some(pos)
 }
 
+/// Minimum Euclidean distance from point `(px, py)` to line segment `(ax, ay)-(bx, by)`.
+fn point_to_segment_dist(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let dx = bx - ax;
+    let dy = by - ay;
+    let len_sq = dx * dx + dy * dy;
+    if len_sq < 1e-6 {
+        return (px - ax).hypot(py - ay);
+    }
+    let t = (((px - ax) * dx + (py - ay) * dy) / len_sq).clamp(0.0, 1.0);
+    let proj_x = ax + t * dx;
+    let proj_y = ay + t * dy;
+    (px - proj_x).hypot(py - proj_y)
+}
+
+/// Hit-tests a 3-segment orthogonal loop path (`from_pt -> (from_pt.0, y_mid) -> (to_pt.0, y_mid) -> to_pt`).
+fn hit_test_orthogonal_loop_path(
+    px: f32,
+    py: f32,
+    from_pt: (f32, f32),
+    to_pt: (f32, f32),
+    y_mid: f32,
+    tolerance: f32,
+) -> bool {
+    let c1 = (from_pt.0, y_mid);
+    let c2 = (to_pt.0, y_mid);
+    point_to_segment_dist(px, py, from_pt.0, from_pt.1, c1.0, c1.1) <= tolerance
+        || point_to_segment_dist(px, py, c1.0, c1.1, c2.0, c2.1) <= tolerance
+        || point_to_segment_dist(px, py, c2.0, c2.1, to_pt.0, to_pt.1) <= tolerance
+}
+
 /// Evaluates a cubic Bezier curve at parameter `t in [0, 1]`.
 fn cubic_bezier_pt(
     p0: (f32, f32),
@@ -414,6 +444,7 @@ struct ReworkCurveSpec {
     pill_vp: (f32, f32),
     label: String,
     highlighted: bool,
+    selected_edge: bool,
 }
 
 #[derive(Clone)]
@@ -424,6 +455,7 @@ struct OuterLoopSpec {
     pill_vp: (f32, f32),
     label: String,
     highlighted: bool,
+    selected_edge: bool,
 }
 
 /// Computes forward pipe cubic-bezier specs directly from live 2D node rects.
@@ -532,6 +564,7 @@ fn build_rework_curves(
         let to_bot = world_to_vp(to_w.0, to_w.1, pan, zoom);
         let (_, y_lane) = world_to_vp(0.0, y_lane_w, pan, zoom);
         let pill_vp = ((from_bot.0 + to_bot.0) * 0.5, y_lane);
+        let selected_edge = form.selection == WorkflowSelection::ReworkEdge(idx);
         out.push(ReworkCurveSpec {
             from_idx: idx,
             from_bot,
@@ -540,7 +573,8 @@ fn build_rework_curves(
             self_loop,
             pill_vp,
             label: format!("打回 → {target_title} (≤{})", st.max_reworks),
-            highlighted: form.selection == WorkflowSelection::Stage(idx),
+            highlighted: selected_edge || form.selection == WorkflowSelection::Stage(idx),
+            selected_edge,
         });
     }
     out
@@ -590,13 +624,15 @@ fn build_outer_loop(
         zoom,
     );
     let (_, y_arch) = world_to_vp(0.0, y_arch_w, pan, zoom);
+    let selected_edge = form.selection == WorkflowSelection::OuterLoopEdge;
     Some(OuterLoopSpec {
         from_top,
         to_top,
         y_arch,
         pill_vp: ((from_top.0 + to_top.0) * 0.5, y_arch),
         label: format!("迭代闭环 Loop → {entry_label}"),
-        highlighted: form.selection == WorkflowSelection::Orchestrator,
+        highlighted: selected_edge || form.selection == WorkflowSelection::Orchestrator,
+        selected_edge,
     })
 }
 
@@ -687,7 +723,14 @@ fn render_edges_vector_layer(
                     .min((y_lane - y_to).max(8.0) * 0.5);
 
                 let mut stroke = PathBuilder::stroke(px(
-                    (if arc.highlighted { 1.8 } else { 1.4 } * zoom).clamp(1.1, 2.4),
+                    (if arc.selected_edge {
+                        2.5
+                    } else if arc.highlighted {
+                        1.85
+                    } else {
+                        1.4
+                    } * zoom)
+                        .clamp(1.1, 3.2),
                 ))
                 .dash_array(&[px(dash), px(gap)]);
                 stroke.move_to(point(px(x_from), px(y_from + 2.0)));
@@ -735,7 +778,14 @@ fn render_edges_vector_layer(
                     .min((y_to - y_arch).max(8.0) * 0.5);
 
                 let mut stroke = PathBuilder::stroke(px(
-                    (if outer.highlighted { 1.85 } else { 1.45 } * zoom).clamp(1.1, 2.5),
+                    (if outer.selected_edge {
+                        2.5
+                    } else if outer.highlighted {
+                        1.9
+                    } else {
+                        1.45
+                    } * zoom)
+                        .clamp(1.1, 3.2),
                 ))
                 .dash_array(&[px(dash * 1.1), px(gap)]);
                 stroke.move_to(point(px(x_from), px(y_from - 2.0)));
@@ -867,9 +917,10 @@ fn render_port_handle(spec: PortHandleSpec, cx: &mut Context<AioApp>) -> AnyElem
         .when_some(spec.drag_source, |el, (source, world_pt)| {
             el.on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
+                cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                        window.focus(&f.canvas_focus, cx);
                         f.interaction = Some(CanvasInteraction::ConnectingWire {
                             source,
                             source_world_pt: world_pt,
@@ -1138,24 +1189,123 @@ impl AioApp {
         }
     }
 
-    fn finish_canvas_interaction(&mut self, cx: &mut Context<Self>) {
-        let Some(f) = self.extensions.workflow_studio.as_mut() else {
+    fn delete_selected_canvas_item(&mut self, cx: &mut Context<Self>) {
+        let Some(selection) = self
+            .extensions
+            .workflow_studio
+            .as_ref()
+            .map(|f| f.selection)
+        else {
             return;
         };
-        let Some(interaction) = f.interaction.take() else {
+        match selection {
+            WorkflowSelection::Stage(idx) => {
+                let len = self
+                    .extensions
+                    .workflow_studio
+                    .as_ref()
+                    .map(|f| f.stages.len())
+                    .unwrap_or(0);
+                if len <= 1 {
+                    self.show_toast("流程至少保留 1 个阶段，无法删除最后一个阶段", cx);
+                    return;
+                }
+                self.remove_workflow_stage(idx, cx);
+                self.show_toast("已删除阶段节点", cx);
+            }
+            WorkflowSelection::ReworkEdge(from_idx) => {
+                if let Some(f) = self.extensions.workflow_studio.as_mut()
+                    && let Some(st) = f.stages.get_mut(from_idx)
+                {
+                    st.rework_target_stage_id = None;
+                    f.selection = WorkflowSelection::Stage(from_idx);
+                }
+                self.show_toast("已断开打回回路连线", cx);
+                cx.notify();
+            }
+            WorkflowSelection::OuterLoopEdge => {
+                if let Some(f) = self.extensions.workflow_studio.as_mut() {
+                    f.loop_enabled = false;
+                    f.selection = WorkflowSelection::Orchestrator;
+                }
+                self.show_toast("已断开多轮闭环 Loop 连线", cx);
+                cx.notify();
+            }
+            WorkflowSelection::Orchestrator => {
+                self.show_toast("编排者为流程起点，不能删除", cx);
+            }
+        }
+    }
+
+    fn finish_canvas_interaction(&mut self, cx: &mut Context<Self>) {
+        let Some(interaction) = self
+            .extensions
+            .workflow_studio
+            .as_mut()
+            .and_then(|f| f.interaction.take())
+        else {
             return;
         };
         match interaction {
-            CanvasInteraction::Panning { .. } => {}
-            CanvasInteraction::DraggingNode { node, moved, .. } => {
-                // Click selects the node; moving also selects so inspector follows your focus.
-                let _ = moved;
-                f.selection = match node {
-                    CanvasNodeId::Orchestrator | CanvasNodeId::End => {
-                        WorkflowSelection::Orchestrator
+            CanvasInteraction::Panning {
+                start_mouse,
+                moved,
+                ..
+            } => {
+                // Plain click (without dragging) on empty canvas hit-tests Loop curves directly
+                // so users can click ANY segment of a wire and press Delete/Backspace to remove it.
+                if !moved
+                    && let Some(f_ref) = self.extensions.workflow_studio.as_ref()
+                {
+                    let (vx, vy, _, _) = f_ref.viewport_bounds.get();
+                    let vp_x = start_mouse.0 - vx;
+                    let vp_y = start_mouse.1 - vy;
+                    let z = f_ref.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+                    let rects = collect_node_rects(f_ref);
+                    let rework_curves = build_rework_curves(f_ref, &rects, f_ref.pan_offset, z, cx);
+                    let outer_loop = build_outer_loop(f_ref, &rects, f_ref.pan_offset, z, cx);
+                    let hit_rework = rework_curves
+                        .iter()
+                        .find(|arc| {
+                            hit_test_orthogonal_loop_path(
+                                vp_x,
+                                vp_y,
+                                arc.from_bot,
+                                arc.to_bot,
+                                arc.y_lane,
+                                10.0,
+                            )
+                        })
+                        .map(|arc| arc.from_idx);
+                    let hit_outer = outer_loop.as_ref().is_some_and(|outer| {
+                        hit_test_orthogonal_loop_path(
+                            vp_x,
+                            vp_y,
+                            outer.from_top,
+                            outer.to_top,
+                            outer.y_arch,
+                            10.0,
+                        )
+                    });
+                    if let Some(f) = self.extensions.workflow_studio.as_mut() {
+                        if let Some(from_idx) = hit_rework {
+                            f.selection = WorkflowSelection::ReworkEdge(from_idx);
+                        } else if hit_outer {
+                            f.selection = WorkflowSelection::OuterLoopEdge;
+                        }
                     }
-                    CanvasNodeId::Stage(idx) => WorkflowSelection::Stage(idx),
-                };
+                }
+            }
+            CanvasInteraction::DraggingNode { node, moved, .. } => {
+                let _ = moved;
+                if let Some(f) = self.extensions.workflow_studio.as_mut() {
+                    f.selection = match node {
+                        CanvasNodeId::Orchestrator | CanvasNodeId::End => {
+                            WorkflowSelection::Orchestrator
+                        }
+                        CanvasNodeId::Stage(idx) => WorkflowSelection::Stage(idx),
+                    };
+                }
             }
             CanvasInteraction::ConnectingWire {
                 source,
@@ -1164,6 +1314,7 @@ impl AioApp {
             } => {
                 if let Some(target) = hovered_target
                     && is_valid_wire_target(source, target)
+                    && let Some(f) = self.extensions.workflow_studio.as_mut()
                 {
                     match (source, target) {
                         (WireSourceKind::StageRework { from_idx }, CanvasNodeId::Stage(t_idx)) => {
@@ -1174,19 +1325,19 @@ impl AioApp {
                                 if st.max_reworks == 0 {
                                     st.max_reworks = 2;
                                 }
-                                f.selection = WorkflowSelection::Stage(from_idx);
+                                f.selection = WorkflowSelection::ReworkEdge(from_idx);
                             }
                         }
                         (WireSourceKind::OuterLoop, CanvasNodeId::Orchestrator) => {
                             f.loop_enabled = true;
                             f.next_round_entry_stage_id = None;
-                            f.selection = WorkflowSelection::Orchestrator;
+                            f.selection = WorkflowSelection::OuterLoopEdge;
                         }
                         (WireSourceKind::OuterLoop, CanvasNodeId::Stage(t_idx)) => {
                             if let Some(target_id) = f.stages.get(t_idx).map(|s| s.id.clone()) {
                                 f.loop_enabled = true;
                                 f.next_round_entry_stage_id = Some(target_id);
-                                f.selection = WorkflowSelection::Orchestrator;
+                                f.selection = WorkflowSelection::OuterLoopEdge;
                             }
                         }
                         _ => {}
@@ -1307,9 +1458,10 @@ impl AioApp {
                     .cursor_grab()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
                             if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                                window.focus(&f.canvas_focus, cx);
                                 f.interaction = Some(CanvasInteraction::DraggingNode {
                                     node: CanvasNodeId::Orchestrator,
                                     start_mouse: (
@@ -1547,9 +1699,10 @@ impl AioApp {
                     .cursor_grab()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
                             if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                                window.focus(&f.canvas_focus, cx);
                                 f.interaction = Some(CanvasInteraction::DraggingNode {
                                     node: CanvasNodeId::Stage(idx),
                                     start_mouse: (
@@ -1657,10 +1810,53 @@ impl AioApp {
                                     .child(
                                         div()
                                             .flex_shrink_0()
-                                            .font_family("JetBrains Mono")
-                                            .text_size(micro_sz)
-                                            .text_color(c(TEXT_MUTED))
-                                            .child(format!("{:02}", idx + 1)),
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .font_family("JetBrains Mono")
+                                                    .text_size(micro_sz)
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .child(format!("{:02}", idx + 1)),
+                                            )
+                                            .when(selected && form.stages.len() > 1, |row| {
+                                                row.child(
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "wf-card-del-{idx}"
+                                                        )))
+                                                        .size(px((18.0 * z).clamp(15.0, 22.0)))
+                                                        .rounded(px(RADIUS_MD))
+                                                        .cursor_pointer()
+                                                        .hover(|s| s.bg(c(ACCENT_RED_BG)))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .tooltip(tip("删除此阶段 (Delete)"))
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            |_, _, cx| cx.stop_propagation(),
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                this.remove_workflow_stage(idx, cx);
+                                                                this.show_toast(
+                                                                    "已删除阶段节点",
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child(
+                                                            icon(
+                                                                IconName::Trash,
+                                                                (10.5 * z).clamp(8.5, 13.0),
+                                                            )
+                                                            .text_color(c(ACCENT_RED_TEXT)),
+                                                        ),
+                                                )
+                                            }),
                                     ),
                             )
                             .child(
@@ -1808,9 +2004,10 @@ impl AioApp {
                     .cursor_grab()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
                             if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                                window.focus(&f.canvas_focus, cx);
                                 f.interaction = Some(CanvasInteraction::DraggingNode {
                                     node: CanvasNodeId::End,
                                     start_mouse: (
@@ -1992,6 +2189,7 @@ impl AioApp {
         for arc in &rework_curves {
             let from_idx = arc.from_idx;
             let highlighted = arc.highlighted;
+            let selected_edge = arc.selected_edge;
             let label = arc.label.clone();
             edge_overlay_elements.push(
                 div()
@@ -2008,7 +2206,11 @@ impl AioApp {
                             .pl(px(9.0 * z))
                             .pr(px(5.0 * z))
                             .rounded_full()
-                            .bg(c(BG_CANVAS))
+                            .bg(c(if selected_edge {
+                                ACCENT_AMBER_BG
+                            } else {
+                                BG_CANVAS
+                            }))
                             .border_1()
                             .border_color(c(if highlighted {
                                 ACCENT_AMBER
@@ -2026,10 +2228,12 @@ impl AioApp {
                             } else {
                                 TEXT_SECONDARY
                             }))
+                            .tooltip(tip("点击选中此连线（按 Delete / Backspace 可删除）"))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some(f) = this.extensions.workflow_studio.as_mut() {
-                                    f.selection = WorkflowSelection::Stage(from_idx);
+                                    window.focus(&f.canvas_focus, cx);
+                                    f.selection = WorkflowSelection::ReworkEdge(from_idx);
                                     cx.notify();
                                 }
                             }))
@@ -2077,6 +2281,7 @@ impl AioApp {
 
         if let Some(outer) = &outer_loop {
             let highlighted = outer.highlighted;
+            let selected_edge = outer.selected_edge;
             let label = outer.label.clone();
             edge_overlay_elements.push(
                 div()
@@ -2093,7 +2298,11 @@ impl AioApp {
                             .pl(px(10.0 * z))
                             .pr(px(5.0 * z))
                             .rounded_full()
-                            .bg(c(BG_CANVAS))
+                            .bg(c(if selected_edge {
+                                ACCENT_BLUE_BG
+                            } else {
+                                BG_CANVAS
+                            }))
                             .border_1()
                             .border_color(c(if highlighted {
                                 ACCENT_BLUE
@@ -2112,10 +2321,12 @@ impl AioApp {
                             } else {
                                 TEXT_SECONDARY
                             }))
+                            .tooltip(tip("点击选中此闭环连线（按 Delete / Backspace 可断开）"))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(f) = this.extensions.workflow_studio.as_mut() {
-                                    f.selection = WorkflowSelection::Orchestrator;
+                                    window.focus(&f.canvas_focus, cx);
+                                    f.selection = WorkflowSelection::OuterLoopEdge;
                                     cx.notify();
                                 }
                             }))
@@ -2257,18 +2468,29 @@ impl AioApp {
         let hint_text = if let Some((src, _, _, _)) = active_wire {
             match src {
                 WireSourceKind::StageRework { .. } => {
-                    "连线模式：拖到前置或当前阶段松开建立打回 Loop，空白处松开取消"
+                    "连线模式：拖到前置或当前阶段松开建立打回 Loop，空白处松开或 Esc 取消"
                 }
                 WireSourceKind::OuterLoop => {
-                    "连线模式：拖到「编排者」或任意阶段松开设置下一轮 Loop 入口"
+                    "连线模式：拖到「编排者」或任意阶段松开设置下一轮 Loop 入口，Esc 取消"
                 }
             }
         } else {
-            "拖卡片自由排布 · 拖端口圆点拉线连接 · 点连线 × 断开 · 滚轮缩放 · 拖空白平移"
+            match form.selection {
+                WorkflowSelection::ReworkEdge(_) | WorkflowSelection::OuterLoopEdge => {
+                    "已选中连线 · 按 Delete / Backspace 断开连线 · 拖端口可重新连线 · 滚轮缩放"
+                }
+                WorkflowSelection::Stage(_) => {
+                    "已选中阶段 · 按 Delete / Backspace 删除节点 · 拖端口拉线 · 拖卡片排布 · 滚轮缩放"
+                }
+                WorkflowSelection::Orchestrator => {
+                    "拖卡片自由排布 · 拖端口圆点拉线 · 点节点/连线按 Delete 删除 · 滚轮缩放 · 拖空白平移"
+                }
+            }
         };
 
         div()
             .id("wf-canvas-stage-viewport")
+            .track_focus(&form.canvas_focus)
             .relative()
             .flex_1()
             .min_w_0()
@@ -2282,6 +2504,28 @@ impl AioApp {
             .when(active_wire.is_none() && !is_panning, |el| {
                 el.cursor_grab()
             })
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                let m = ev.keystroke.modifiers;
+                if m.control || m.alt || m.platform {
+                    return;
+                }
+                match ev.keystroke.key.as_str() {
+                    "delete" | "backspace" => {
+                        cx.stop_propagation();
+                        this.delete_selected_canvas_item(cx);
+                    }
+                    "escape" => {
+                        if let Some(f) = this.extensions.workflow_studio.as_mut()
+                            && f.interaction.is_some()
+                        {
+                            cx.stop_propagation();
+                            f.interaction = None;
+                            cx.notify();
+                        }
+                    }
+                    _ => {}
+                }
+            }))
             // Mouse wheel = smooth cursor-anchored zoom; trackpad horizontal swipe = pan X
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
                 let delta = ev.delta.pixel_delta(px(36.0));
@@ -2315,14 +2559,16 @@ impl AioApp {
                     }
                 }
             }))
-            // Left or middle mouse down on empty canvas starts 2D pan
+            // Left or middle mouse down on empty canvas focuses canvas & starts 2D pan
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                        window.focus(&f.canvas_focus, cx);
                         f.interaction = Some(CanvasInteraction::Panning {
                             start_mouse: (f32::from(ev.position.x), f32::from(ev.position.y)),
                             start_pan: f.pan_offset,
+                            moved: false,
                         });
                         cx.notify();
                     }
@@ -2330,11 +2576,13 @@ impl AioApp {
             )
             .on_mouse_down(
                 MouseButton::Middle,
-                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                        window.focus(&f.canvas_focus, cx);
                         f.interaction = Some(CanvasInteraction::Panning {
                             start_mouse: (f32::from(ev.position.x), f32::from(ev.position.y)),
                             start_pan: f.pan_offset,
+                            moved: false,
                         });
                         cx.notify();
                     }
@@ -2362,12 +2610,23 @@ impl AioApp {
                     Some(CanvasInteraction::Panning {
                         start_mouse,
                         start_pan,
+                        moved,
                     }) => {
-                        f.pan_offset = (
-                            (start_pan.0 + (mx - start_mouse.0)).clamp(-3600.0, 2000.0),
-                            (start_pan.1 + (my - start_mouse.1)).clamp(-2600.0, 1600.0),
-                        );
-                        cx.notify();
+                        let dx = mx - start_mouse.0;
+                        let dy = my - start_mouse.1;
+                        let now_moved = moved || dx.hypot(dy) > DRAG_THRESHOLD_PX;
+                        if now_moved {
+                            f.pan_offset = (
+                                (start_pan.0 + dx).clamp(-3600.0, 2000.0),
+                                (start_pan.1 + dy).clamp(-2600.0, 1600.0),
+                            );
+                            f.interaction = Some(CanvasInteraction::Panning {
+                                start_mouse,
+                                start_pan,
+                                moved: true,
+                            });
+                            cx.notify();
+                        }
                     }
                     Some(CanvasInteraction::DraggingNode {
                         node,
@@ -3259,6 +3518,181 @@ impl AioApp {
                     })
                     .into_any_element()
             }
+            WorkflowSelection::ReworkEdge(idx) => {
+                let Some(st) = form.stages.get(idx) else {
+                    return div().into_any_element();
+                };
+                let src_title = {
+                    let v = st.title_input.read(cx).value().trim().to_owned();
+                    if v.is_empty() {
+                        format!("阶段 {}", idx + 1)
+                    } else {
+                        v
+                    }
+                };
+                let dst_title = explicit_rework_target(form, idx)
+                    .and_then(|t| form.stages.get(t))
+                    .map(|s| {
+                        let v = s.title_input.read(cx).value().trim().to_owned();
+                        if v.is_empty() { s.id.clone() } else { v }
+                    })
+                    .unwrap_or_else(|| "未设置".to_owned());
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(icon(IconName::Undo2, 14.0).text_color(c(ACCENT_AMBER)))
+                            .child(
+                                div()
+                                    .text_size(text_ui())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("打回回路连线属性"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .p_3()
+                            .rounded_lg()
+                            .bg(c(BG_CARD))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(text_micro())
+                                    .text_color(c(TEXT_MUTED))
+                                    .child("当前流向"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(text_caption())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(format!("{src_title} ──↺──▶ {dst_title}")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(text_micro())
+                                    .text_color(c(TEXT_MUTED))
+                                    .child(format!("最大返工次数：{} 次", st.max_reworks)),
+                            ),
+                    )
+                    .child(
+                        compact_button("wf-edge-edit-source")
+                            .w_full()
+                            .label("查看起点阶段属性")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                                    f.selection = WorkflowSelection::Stage(idx);
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .pt_3()
+                            .border_t_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .child(
+                                compact_danger_button("wf-edge-delete-rework")
+                                    .w_full()
+                                    .icon(IconName::Trash)
+                                    .label("断开此连线 (Delete)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.delete_selected_canvas_item(cx);
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            WorkflowSelection::OuterLoopEdge => {
+                let entry_label = form
+                    .next_round_entry_stage_id
+                    .as_deref()
+                    .and_then(|eid| form.stages.iter().find(|s| s.id == eid))
+                    .map(|s| s.title_input.read(cx).value().trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "编排者 / 第 1 阶段".to_owned());
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(icon(IconName::RefreshCw, 14.0).text_color(c(ACCENT_BLUE)))
+                            .child(
+                                div()
+                                    .text_size(text_ui())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("多轮闭环 Loop 连线"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .p_3()
+                            .rounded_lg()
+                            .bg(c(BG_CARD))
+                            .border_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(text_micro())
+                                    .text_color(c(TEXT_MUTED))
+                                    .child("下一轮入口"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(text_caption())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child(format!("本轮验收 ──↺──▶ {entry_label}")),
+                            ),
+                    )
+                    .child(
+                        compact_button("wf-edge-edit-orch")
+                            .w_full()
+                            .label("前往流程闭环配置")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                                    f.selection = WorkflowSelection::Orchestrator;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .pt_3()
+                            .border_t_1()
+                            .border_color(c(BORDER_SUBTLE))
+                            .child(
+                                compact_danger_button("wf-edge-delete-outer")
+                                    .w_full()
+                                    .icon(IconName::Trash)
+                                    .label("断开闭环连线 (Delete)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.delete_selected_canvas_item(cx);
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            }
         };
 
         div()
@@ -3372,5 +3806,20 @@ mod tests {
         let (zoom, (pan_x, pan_y)) = compute_fit_camera(&rects, true, 1, (900.0, 600.0));
         assert!((MIN_ZOOM..=1.05).contains(&zoom));
         assert!(pan_x.is_finite() && pan_y.is_finite());
+    }
+
+    #[test]
+    fn orthogonal_loop_curve_hit_test_matches_all_three_legs_within_tolerance() {
+        let from = (600.0, 220.0);
+        let to = (240.0, 220.0);
+        let y_lane = 270.0;
+        // On vertical drop leg
+        assert!(hit_test_orthogonal_loop_path(604.0, 245.0, from, to, y_lane, 10.0));
+        // On horizontal bottom span
+        assert!(hit_test_orthogonal_loop_path(420.0, 266.0, from, to, y_lane, 10.0));
+        // On vertical return leg
+        assert!(hit_test_orthogonal_loop_path(236.0, 240.0, from, to, y_lane, 10.0));
+        // Far outside curve
+        assert!(!hit_test_orthogonal_loop_path(420.0, 220.0, from, to, y_lane, 10.0));
     }
 }

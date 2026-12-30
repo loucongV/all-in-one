@@ -16,8 +16,9 @@ use aio_workbench::{
     sanitize_workflow_id,
 };
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, Entity, FocusHandle, FontWeight, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Sizable as _,
@@ -71,6 +72,10 @@ pub(super) enum WorkflowSelection {
     #[default]
     Orchestrator,
     Stage(usize),
+    /// Explicit rework return Loop wire originating from `stage_idx`.
+    ReworkEdge(usize),
+    /// Outer multi-round business iteration Loop arch.
+    OuterLoopEdge,
 }
 
 pub(super) const CANVAS_KEY_ORCHESTRATOR: &str = "__orchestrator__";
@@ -97,6 +102,7 @@ pub(super) enum CanvasInteraction {
     Panning {
         start_mouse: (f32, f32),
         start_pan: (f32, f32),
+        moved: bool,
     },
     /// Moving a node card freely in 2D world space (click if movement stays below threshold).
     DraggingNode {
@@ -114,7 +120,7 @@ pub(super) enum CanvasInteraction {
     },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(super) struct WorkflowFormState {
     pub original_id: Option<String>,
     pub target_scope: RoleScope,
@@ -132,6 +138,9 @@ pub(super) struct WorkflowFormState {
     pub interaction: Option<CanvasInteraction>,
     /// Last measured viewport rectangle `(origin_x, origin_y, width, height)` in window pixels.
     pub viewport_bounds: Rc<Cell<(f32, f32, f32, f32)>>,
+    /// Focus handle for the interactive canvas viewport so Delete/Backspace/Esc work without
+    /// interfering with text editing inside the right-hand Property Inspector.
+    pub canvas_focus: FocusHandle,
 }
 
 pub(super) struct WorkflowEditorInputs {
@@ -318,6 +327,7 @@ impl AioApp {
             WorkflowLayoutDir::Horizontal,
             &mut node_positions,
         );
+        let canvas_focus = cx.focus_handle();
         self.extensions.error = None;
         self.extensions.workflow_studio = Some(WorkflowFormState {
             original_id: None,
@@ -334,6 +344,7 @@ impl AioApp {
             pan_offset: (40.0, 40.0),
             interaction: None,
             viewport_bounds: Rc::new(Cell::new((0.0, 0.0, 960.0, 560.0))),
+            canvas_focus,
         });
         self.extensions
             .workflow_inputs
@@ -381,6 +392,7 @@ impl AioApp {
                 node_positions.insert(k.clone(), (*x as f32, *y as f32));
             }
         }
+        let canvas_focus = cx.focus_handle();
         let initial_zoom = match stages.len() {
             0..=2 => 0.96,
             3 => 0.84,
@@ -402,7 +414,9 @@ impl AioApp {
             pan_offset: (28.0, 52.0),
             interaction: None,
             viewport_bounds: Rc::new(Cell::new((0.0, 0.0, 960.0, 560.0))),
+            canvas_focus: canvas_focus.clone(),
         });
+        window.focus(&canvas_focus, cx);
         cx.notify();
     }
 
