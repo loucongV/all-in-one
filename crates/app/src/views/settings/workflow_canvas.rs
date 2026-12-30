@@ -247,10 +247,37 @@ fn hit_test_node(rects: &[NodeRect], wx: f32, wy: f32) -> Option<CanvasNodeId> {
         .map(|r| r.id)
 }
 
+/// Determines whether the current node arrangement is predominantly vertical (either via
+/// `WorkflowLayoutDir::Vertical` or manual vertical stacking) so loop corridors route cleanly
+/// along the left & right flanks instead of passing behind cards.
+fn is_vertical_canvas(rects: &[NodeRect], layout_dir: WorkflowLayoutDir) -> bool {
+    if rects.len() < 2 {
+        return layout_dir == WorkflowLayoutDir::Vertical;
+    }
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for r in rects {
+        min_x = min_x.min(r.x);
+        min_y = min_y.min(r.y);
+        max_x = max_x.max(r.x + r.w);
+        max_y = max_y.max(r.y + r.h);
+    }
+    let span_w = (max_x - min_x).max(1.0);
+    let span_h = (max_y - min_y).max(1.0);
+    if layout_dir == WorkflowLayoutDir::Vertical {
+        span_h >= span_w * 0.85
+    } else {
+        span_h > span_w * 1.15
+    }
+}
+
 /// Computes camera `(zoom, pan_offset)` that frames all nodes + loop arches comfortably inside
 /// `(viewport_w, viewport_h)`.
 fn compute_fit_camera(
     rects: &[NodeRect],
+    vertical: bool,
     has_outer_loop: bool,
     rework_lanes: usize,
     viewport_size: (f32, f32),
@@ -268,18 +295,27 @@ fn compute_fit_camera(
         max_x = max_x.max(r.x + r.w);
         max_y = max_y.max(r.y + r.h);
     }
-    if has_outer_loop {
-        min_y -= 74.0;
-    }
-    if rework_lanes > 0 {
-        max_y += (rework_lanes as f32) * 46.0 + 36.0;
+    if vertical {
+        if has_outer_loop {
+            max_x += 270.0;
+        }
+        if rework_lanes > 0 {
+            min_x -= 240.0 + (rework_lanes.saturating_sub(1) as f32) * 56.0;
+        }
+    } else {
+        if has_outer_loop {
+            min_y -= 74.0;
+        }
+        if rework_lanes > 0 {
+            max_y += (rework_lanes as f32) * 46.0 + 36.0;
+        }
     }
     let content_w = (max_x - min_x).max(200.0);
     let content_h = (max_y - min_y).max(140.0);
     let vw = viewport_size.0.max(320.0);
     let vh = viewport_size.1.max(240.0);
-    let pad_x = 64.0_f32;
-    let pad_y = 68.0_f32;
+    let pad_x = 56.0_f32;
+    let pad_y = 56.0_f32;
     let zoom = ((vw - pad_x * 2.0) / content_w)
         .min((vh - pad_y * 2.0) / content_h)
         .clamp(MIN_ZOOM, 1.05);
@@ -317,17 +353,27 @@ fn point_to_segment_dist(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -
     (px - proj_x).hypot(py - proj_y)
 }
 
-/// Hit-tests a 3-segment orthogonal loop path (`from_pt -> (from_pt.0, y_mid) -> (to_pt.0, y_mid) -> to_pt`).
-fn hit_test_orthogonal_loop_path(
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum LoopAxis {
+    /// Horizontal layout: exits vertically to `y_corridor`, spans horizontally, returns vertically.
+    HorizontalSpan { y_corridor: f32 },
+    /// Vertical layout: exits horizontally to `x_corridor`, spans vertically, returns horizontally.
+    VerticalSpan { x_corridor: f32 },
+}
+
+/// Hit-tests a 3-segment orthogonal loop path in either horizontal or vertical corridor orientation.
+fn hit_test_loop_axis(
     px: f32,
     py: f32,
     from_pt: (f32, f32),
     to_pt: (f32, f32),
-    y_mid: f32,
+    axis: LoopAxis,
     tolerance: f32,
 ) -> bool {
-    let c1 = (from_pt.0, y_mid);
-    let c2 = (to_pt.0, y_mid);
+    let (c1, c2) = match axis {
+        LoopAxis::HorizontalSpan { y_corridor } => ((from_pt.0, y_corridor), (to_pt.0, y_corridor)),
+        LoopAxis::VerticalSpan { x_corridor } => ((x_corridor, from_pt.1), (x_corridor, to_pt.1)),
+    };
     point_to_segment_dist(px, py, from_pt.0, from_pt.1, c1.0, c1.1) <= tolerance
         || point_to_segment_dist(px, py, c1.0, c1.1, c2.0, c2.1) <= tolerance
         || point_to_segment_dist(px, py, c2.0, c2.1, to_pt.0, to_pt.1) <= tolerance
@@ -437,10 +483,9 @@ struct ForwardEdgeSpec {
 #[derive(Clone)]
 struct ReworkCurveSpec {
     from_idx: usize,
-    from_bot: (f32, f32),
-    to_bot: (f32, f32),
-    y_lane: f32,
-    self_loop: bool,
+    from_pt: (f32, f32),
+    to_pt: (f32, f32),
+    axis: LoopAxis,
     pill_vp: (f32, f32),
     label: String,
     highlighted: bool,
@@ -449,9 +494,9 @@ struct ReworkCurveSpec {
 
 #[derive(Clone)]
 struct OuterLoopSpec {
-    from_top: (f32, f32),
-    to_top: (f32, f32),
-    y_arch: f32,
+    from_pt: (f32, f32),
+    to_pt: (f32, f32),
+    axis: LoopAxis,
     pill_vp: (f32, f32),
     label: String,
     highlighted: bool,
@@ -507,9 +552,11 @@ fn build_forward_edges(
 }
 
 /// Computes all explicit rework return Loop curves directly from live 2D node rects.
+/// Routes beneath cards in horizontal layouts and along staggered left corridors in vertical layouts.
 fn build_rework_curves(
     form: &WorkflowFormState,
     rects: &[NodeRect],
+    vertical: bool,
     pan: (f32, f32),
     zoom: f32,
     cx: &Context<AioApp>,
@@ -519,6 +566,8 @@ fn build_rework_curves(
         .iter()
         .map(|r| r.y + r.h)
         .fold(f32::NEG_INFINITY, f32::max);
+    let min_left_w = rects.iter().map(|r| r.x).fold(f32::INFINITY, f32::min);
+
     for (idx, st) in form.stages.iter().enumerate() {
         let Some(target_idx) = explicit_rework_target(form, idx) else {
             continue;
@@ -544,33 +593,67 @@ fn build_rework_curves(
             }
         };
         let self_loop = idx == target_idx;
-        let offset = if self_loop {
-            0.0
-        } else {
-            (lane as f32) * 12.0
-        };
-        let from_w = if self_loop {
-            (src.x + src.w * 0.68, src.y + src.h)
-        } else {
-            (src.bottom_port().0 + offset, src.bottom_port().1)
-        };
-        let to_w = if self_loop {
-            (dst.x + dst.w * 0.32, dst.y + dst.h)
-        } else {
-            (dst.bottom_port().0 - offset, dst.bottom_port().1)
-        };
-        let y_lane_w = max_bottom_w + 40.0 + (lane as f32) * 44.0;
-        let from_bot = world_to_vp(from_w.0, from_w.1, pan, zoom);
-        let to_bot = world_to_vp(to_w.0, to_w.1, pan, zoom);
-        let (_, y_lane) = world_to_vp(0.0, y_lane_w, pan, zoom);
-        let pill_vp = ((from_bot.0 + to_bot.0) * 0.5, y_lane);
         let selected_edge = form.selection == WorkflowSelection::ReworkEdge(idx);
+
+        let (from_pt, to_pt, axis, pill_vp) = if vertical {
+            let offset = if self_loop {
+                0.0
+            } else {
+                (lane as f32) * 10.0
+            };
+            let mut from_w = if self_loop {
+                (src.x, src.y + src.h * 0.72)
+            } else {
+                (src.left_port().0, src.left_port().1 + offset)
+            };
+            let mut to_w = if self_loop {
+                (dst.x, dst.y + dst.h * 0.28)
+            } else {
+                (dst.left_port().0, dst.left_port().1 - offset)
+            };
+            if (from_w.1 - to_w.1).abs() < 12.0 {
+                from_w.1 += 14.0;
+                to_w.1 -= 14.0;
+            }
+            let x_lane_w = min_left_w - 124.0 - (lane as f32) * 48.0;
+            let fp = world_to_vp(from_w.0, from_w.1, pan, zoom);
+            let tp = world_to_vp(to_w.0, to_w.1, pan, zoom);
+            let (x_lane, _) = world_to_vp(x_lane_w, 0.0, pan, zoom);
+            let pill = (x_lane, (fp.1 + tp.1) * 0.5);
+            (fp, tp, LoopAxis::VerticalSpan { x_corridor: x_lane }, pill)
+        } else {
+            let offset = if self_loop {
+                0.0
+            } else {
+                (lane as f32) * 12.0
+            };
+            let mut from_w = if self_loop {
+                (src.x + src.w * 0.68, src.y + src.h)
+            } else {
+                (src.bottom_port().0 + offset, src.bottom_port().1)
+            };
+            let mut to_w = if self_loop {
+                (dst.x + dst.w * 0.32, dst.y + dst.h)
+            } else {
+                (dst.bottom_port().0 - offset, dst.bottom_port().1)
+            };
+            if (from_w.0 - to_w.0).abs() < 12.0 {
+                from_w.0 += 16.0;
+                to_w.0 -= 16.0;
+            }
+            let y_lane_w = max_bottom_w + 40.0 + (lane as f32) * 44.0;
+            let fp = world_to_vp(from_w.0, from_w.1, pan, zoom);
+            let tp = world_to_vp(to_w.0, to_w.1, pan, zoom);
+            let (_, y_lane) = world_to_vp(0.0, y_lane_w, pan, zoom);
+            let pill = ((fp.0 + tp.0) * 0.5, y_lane);
+            (fp, tp, LoopAxis::HorizontalSpan { y_corridor: y_lane }, pill)
+        };
+
         out.push(ReworkCurveSpec {
             from_idx: idx,
-            from_bot,
-            to_bot,
-            y_lane,
-            self_loop,
+            from_pt,
+            to_pt,
+            axis,
             pill_vp,
             label: format!("打回 → {target_title} (≤{})", st.max_reworks),
             highlighted: selected_edge || form.selection == WorkflowSelection::Stage(idx),
@@ -581,9 +664,11 @@ fn build_rework_curves(
 }
 
 /// Computes the outer multi-round Loop arch directly from live 2D node rects.
+/// Routes above cards in horizontal layouts and along the right corridor in vertical layouts.
 fn build_outer_loop(
     form: &WorkflowFormState,
     rects: &[NodeRect],
+    vertical: bool,
     pan: (f32, f32),
     zoom: f32,
     cx: &Context<AioApp>,
@@ -614,26 +699,151 @@ fn build_outer_loop(
         None => (CanvasNodeId::Orchestrator, "编排者 / 第 1 阶段".to_owned()),
     };
     let target_rect = find_rect(rects, target_id)?;
-    let min_top_w = rects.iter().map(|r| r.y).fold(f32::INFINITY, f32::min);
-    let y_arch_w = min_top_w - 54.0;
-    let from_top = world_to_vp(end_rect.top_port().0, end_rect.top_port().1, pan, zoom);
-    let to_top = world_to_vp(
-        target_rect.top_port().0,
-        target_rect.top_port().1,
-        pan,
-        zoom,
-    );
-    let (_, y_arch) = world_to_vp(0.0, y_arch_w, pan, zoom);
     let selected_edge = form.selection == WorkflowSelection::OuterLoopEdge;
+
+    let (from_pt, to_pt, axis, pill_vp) = if vertical {
+        let max_right_w = rects
+            .iter()
+            .map(|r| r.x + r.w)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let x_corridor_w = max_right_w + 132.0;
+        let fp = world_to_vp(
+            end_rect.right_port().0,
+            end_rect.right_port().1,
+            pan,
+            zoom,
+        );
+        let tp = world_to_vp(
+            target_rect.right_port().0,
+            target_rect.right_port().1,
+            pan,
+            zoom,
+        );
+        let (x_corr, _) = world_to_vp(x_corridor_w, 0.0, pan, zoom);
+        let pill = (x_corr, (fp.1 + tp.1) * 0.5);
+        (fp, tp, LoopAxis::VerticalSpan { x_corridor: x_corr }, pill)
+    } else {
+        let min_top_w = rects.iter().map(|r| r.y).fold(f32::INFINITY, f32::min);
+        let y_arch_w = min_top_w - 54.0;
+        let mut from_w = end_rect.top_port();
+        let mut to_w = target_rect.top_port();
+        if (from_w.0 - to_w.0).abs() < 12.0 {
+            from_w.0 += 16.0;
+            to_w.0 -= 16.0;
+        }
+        let fp = world_to_vp(from_w.0, from_w.1, pan, zoom);
+        let tp = world_to_vp(to_w.0, to_w.1, pan, zoom);
+        let (_, y_arch) = world_to_vp(0.0, y_arch_w, pan, zoom);
+        let pill = ((fp.0 + tp.0) * 0.5, y_arch);
+        (fp, tp, LoopAxis::HorizontalSpan { y_corridor: y_arch }, pill)
+    };
+
     Some(OuterLoopSpec {
-        from_top,
-        to_top,
-        y_arch,
-        pill_vp: ((from_top.0 + to_top.0) * 0.5, y_arch),
+        from_pt,
+        to_pt,
+        axis,
+        pill_vp,
         label: format!("迭代闭环 Loop → {entry_label}"),
         highlighted: selected_edge || form.selection == WorkflowSelection::Orchestrator,
         selected_edge,
     })
+}
+
+/// Paints a smooth rounded-corner dashed orthogonal loop path (supports both horizontal top/bottom
+/// arches and vertical left/right side corridors) plus a directional arrowhead into `to_pt`.
+#[allow(clippy::too_many_arguments)]
+fn paint_orthogonal_loop(
+    window: &mut gpui::Window,
+    origin: (f32, f32),
+    from_vp: (f32, f32),
+    to_vp: (f32, f32),
+    axis: LoopAxis,
+    stroke_w: f32,
+    dash: f32,
+    gap: f32,
+    head_len: f32,
+    head_half: f32,
+    zoom: f32,
+    color: Hsla,
+) {
+    let (bx, by) = origin;
+    let x_from = bx + from_vp.0;
+    let y_from = by + from_vp.1;
+    let x_to = bx + to_vp.0;
+    let y_to = by + to_vp.1;
+
+    let mut stroke = PathBuilder::stroke(px(stroke_w)).dash_array(&[px(dash), px(gap)]);
+    let arrow = match axis {
+        LoopAxis::HorizontalSpan { y_corridor } => {
+            let y_c = by + y_corridor;
+            // out_sign: +1 means corridor is below cards, -1 means corridor is above cards
+            let out_sign = if y_c >= y_from { 1.0_f32 } else { -1.0_f32 };
+            let span_sign = if x_to >= x_from { 1.0_f32 } else { -1.0_f32 };
+            let r = (20.0 * zoom)
+                .min((x_to - x_from).abs() * 0.38)
+                .min((y_c - y_from).abs().max(8.0) * 0.5)
+                .min((y_c - y_to).abs().max(8.0) * 0.5);
+
+            stroke.move_to(point(px(x_from), px(y_from + out_sign * 2.0)));
+            stroke.line_to(point(px(x_from), px(y_c - out_sign * r)));
+            stroke.cubic_bezier_to(
+                point(px(x_from + span_sign * r), px(y_c)),
+                point(px(x_from), px(y_c - out_sign * r * 0.35)),
+                point(px(x_from + span_sign * r * 0.35), px(y_c)),
+            );
+            stroke.line_to(point(px(x_to - span_sign * r), px(y_c)));
+            stroke.cubic_bezier_to(
+                point(px(x_to), px(y_c - out_sign * r)),
+                point(px(x_to - span_sign * r * 0.35), px(y_c)),
+                point(px(x_to), px(y_c - out_sign * r * 0.35)),
+            );
+            stroke.line_to(point(px(x_to), px(y_to + out_sign * head_len * 0.9)));
+            build_arrowhead(
+                (x_to, y_to + out_sign * 1.0),
+                (0.0, -out_sign),
+                head_len,
+                head_half,
+            )
+        }
+        LoopAxis::VerticalSpan { x_corridor } => {
+            let x_c = bx + x_corridor;
+            // out_sign: +1 means right corridor, -1 means left corridor
+            let out_sign = if x_c >= x_from { 1.0_f32 } else { -1.0_f32 };
+            let span_sign = if y_to >= y_from { 1.0_f32 } else { -1.0_f32 };
+            let r = (20.0 * zoom)
+                .min((y_to - y_from).abs() * 0.38)
+                .min((x_c - x_from).abs().max(8.0) * 0.5)
+                .min((x_c - x_to).abs().max(8.0) * 0.5);
+
+            stroke.move_to(point(px(x_from + out_sign * 2.0), px(y_from)));
+            stroke.line_to(point(px(x_c - out_sign * r), px(y_from)));
+            stroke.cubic_bezier_to(
+                point(px(x_c), px(y_from + span_sign * r)),
+                point(px(x_c - out_sign * r * 0.35), px(y_from)),
+                point(px(x_c), px(y_from + span_sign * r * 0.35)),
+            );
+            stroke.line_to(point(px(x_c), px(y_to - span_sign * r)));
+            stroke.cubic_bezier_to(
+                point(px(x_c - out_sign * r), px(y_to)),
+                point(px(x_c), px(y_to - span_sign * r * 0.35)),
+                point(px(x_c - out_sign * r * 0.35), px(y_to)),
+            );
+            stroke.line_to(point(px(x_to + out_sign * head_len * 0.9), px(y_to)));
+            build_arrowhead(
+                (x_to + out_sign * 1.0, y_to),
+                (-out_sign, 0.0),
+                head_len,
+                head_half,
+            )
+        }
+    };
+
+    if let Ok(path) = stroke.build() {
+        window.paint_path(path, color);
+    }
+    if let Ok(head) = arrow.build() {
+        window.paint_path(head, color);
+    }
 }
 
 /// Paints ALL static & dynamic edges (forward pipes, rework curves, outer Loop arch) in one
@@ -704,113 +914,66 @@ fn render_edges_vector_layer(
                 }
             }
 
-            // 2. Rework return Loop curves beneath nodes
+            // 2. Rework return Loop curves (bottom in horizontal layout, left corridors in vertical layout)
             for arc in &rework_curves {
                 let col = if arc.highlighted {
                     active_amber
                 } else {
                     muted_amber
                 };
-                let x_from = bx + arc.from_bot.0;
-                let y_from = by + arc.from_bot.1;
-                let x_to = bx + arc.to_bot.0;
-                let y_to = by + arc.to_bot.1;
-                let y_lane = by + arc.y_lane;
-                let dir_sign = if x_to <= x_from { -1.0_f32 } else { 1.0_f32 };
-                let r = (18.0 * zoom)
-                    .min((x_from - x_to).abs() * 0.35)
-                    .min((y_lane - y_from).max(8.0) * 0.5)
-                    .min((y_lane - y_to).max(8.0) * 0.5);
-
-                let mut stroke = PathBuilder::stroke(px(
-                    (if arc.selected_edge {
-                        2.5
-                    } else if arc.highlighted {
-                        1.85
-                    } else {
-                        1.4
-                    } * zoom)
-                        .clamp(1.1, 3.2),
-                ))
-                .dash_array(&[px(dash), px(gap)]);
-                stroke.move_to(point(px(x_from), px(y_from + 2.0)));
-                stroke.line_to(point(px(x_from), px(y_lane - r)));
-                stroke.cubic_bezier_to(
-                    point(px(x_from + dir_sign * r), px(y_lane)),
-                    point(px(x_from), px(y_lane - r * 0.35)),
-                    point(px(x_from + dir_sign * r * 0.35), px(y_lane)),
+                let stroke_w = (if arc.selected_edge {
+                    2.5
+                } else if arc.highlighted {
+                    1.85
+                } else {
+                    1.4
+                } * zoom)
+                    .clamp(1.1, 3.2);
+                paint_orthogonal_loop(
+                    window,
+                    (bx, by),
+                    arc.from_pt,
+                    arc.to_pt,
+                    arc.axis,
+                    stroke_w,
+                    dash,
+                    gap,
+                    head_len,
+                    head_half,
+                    zoom,
+                    col,
                 );
-                stroke.line_to(point(px(x_to - dir_sign * r), px(y_lane)));
-                stroke.cubic_bezier_to(
-                    point(px(x_to), px(y_lane - r)),
-                    point(px(x_to - dir_sign * r * 0.35), px(y_lane)),
-                    point(px(x_to), px(y_lane - r * 0.35)),
-                );
-                stroke.line_to(point(px(x_to), px(y_to + head_len * 0.9)));
-
-                if let Ok(path) = stroke.build() {
-                    window.paint_path(path, col);
-                }
-                if let Ok(head) =
-                    build_arrowhead((x_to, y_to + 1.0), (0.0, -1.0), head_len, head_half).build()
-                {
-                    window.paint_path(head, col);
-                }
-                let _ = arc.self_loop;
             }
 
-            // 3. Outer multi-round business Loop arch above nodes
+            // 3. Outer multi-round business Loop arch (top in horizontal layout, right corridor in vertical layout)
             if let Some(outer) = &outer_loop {
                 let col = if outer.highlighted {
                     active_blue
                 } else {
                     muted_blue
                 };
-                let x_from = bx + outer.from_top.0;
-                let y_from = by + outer.from_top.1;
-                let x_to = bx + outer.to_top.0;
-                let y_to = by + outer.to_top.1;
-                let y_arch = by + outer.y_arch;
-                let dir_sign = if x_to <= x_from { -1.0_f32 } else { 1.0_f32 };
-                let r = (22.0 * zoom)
-                    .min((x_from - x_to).abs() * 0.35)
-                    .min((y_from - y_arch).max(8.0) * 0.5)
-                    .min((y_to - y_arch).max(8.0) * 0.5);
-
-                let mut stroke = PathBuilder::stroke(px(
-                    (if outer.selected_edge {
-                        2.5
-                    } else if outer.highlighted {
-                        1.9
-                    } else {
-                        1.45
-                    } * zoom)
-                        .clamp(1.1, 3.2),
-                ))
-                .dash_array(&[px(dash * 1.1), px(gap)]);
-                stroke.move_to(point(px(x_from), px(y_from - 2.0)));
-                stroke.line_to(point(px(x_from), px(y_arch + r)));
-                stroke.cubic_bezier_to(
-                    point(px(x_from + dir_sign * r), px(y_arch)),
-                    point(px(x_from), px(y_arch + r * 0.35)),
-                    point(px(x_from + dir_sign * r * 0.35), px(y_arch)),
+                let stroke_w = (if outer.selected_edge {
+                    2.5
+                } else if outer.highlighted {
+                    1.9
+                } else {
+                    1.45
+                } * zoom)
+                    .clamp(1.1, 3.2);
+                paint_orthogonal_loop(
+                    window,
+                    (bx, by),
+                    outer.from_pt,
+                    outer.to_pt,
+                    outer.axis,
+                    stroke_w,
+                    dash * 1.1,
+                    gap,
+                    head_len,
+                    head_half,
+                    zoom,
+                    col,
                 );
-                stroke.line_to(point(px(x_to - dir_sign * r), px(y_arch)));
-                stroke.cubic_bezier_to(
-                    point(px(x_to), px(y_arch + r)),
-                    point(px(x_to - dir_sign * r * 0.35), px(y_arch)),
-                    point(px(x_to), px(y_arch + r * 0.35)),
-                );
-                stroke.line_to(point(px(x_to), px(y_to - head_len * 0.9)));
-
-                if let Ok(path) = stroke.build() {
-                    window.paint_path(path, col);
-                }
-                if let Ok(head) =
-                    build_arrowhead((x_to, y_to - 1.0), (0.0, 1.0), head_len, head_half).build()
-                {
-                    window.paint_path(head, col);
-                }
             }
         },
     )
@@ -821,6 +984,7 @@ fn render_edges_vector_layer(
 /// Topmost live rubber-band connection wire drawn while dragging from a port handle to a target.
 fn render_live_wire_overlay(
     source: WireSourceKind,
+    vertical: bool,
     p0_vp: (f32, f32),
     p1_vp: (f32, f32),
     valid_hover: Option<bool>,
@@ -842,10 +1006,11 @@ fn render_live_wire_overlay(
             let p1 = (bx + p1_vp.0, by + p1_vp.1);
             let dist = ((p1.0 - p0.0).powi(2) + (p1.1 - p0.1).powi(2)).sqrt();
             let bend = (dist * 0.38).clamp(42.0 * zoom, 150.0 * zoom);
-            let (c0, c1) = if is_outer {
-                ((p0.0, p0.1 - bend), (p1.0, p1.1 - bend * 0.8))
-            } else {
-                ((p0.0, p0.1 + bend), (p1.0, p1.1 + bend * 0.8))
+            let (c0, c1) = match (vertical, is_outer) {
+                (true, true) => ((p0.0 + bend, p0.1), (p1.0 + bend * 0.8, p1.1)),
+                (true, false) => ((p0.0 - bend, p0.1), (p1.0 - bend * 0.8, p1.1)),
+                (false, true) => ((p0.0, p0.1 - bend), (p1.0, p1.1 - bend * 0.8)),
+                (false, false) => ((p0.0, p0.1 + bend), (p1.0, p1.1 + bend * 0.8)),
             };
             let mut stroke = PathBuilder::stroke(px((2.2 * zoom).clamp(1.6, 3.0)))
                 .dash_array(&[px(6.0 * zoom), px(4.0 * zoom)]);
@@ -1178,11 +1343,13 @@ impl AioApp {
     fn fit_workflow_canvas_view(&mut self, cx: &mut Context<Self>) {
         if let Some(f) = self.extensions.workflow_studio.as_mut() {
             let rects = collect_node_rects(f);
+            let vertical = is_vertical_canvas(&rects, f.layout_dir);
             let rework_lanes = (0..f.stages.len())
                 .filter(|&i| explicit_rework_target(f, i).is_some())
                 .count();
             let (_, _, vw, vh) = f.viewport_bounds.get();
-            let (zoom, pan) = compute_fit_camera(&rects, f.loop_enabled, rework_lanes, (vw, vh));
+            let (zoom, pan) =
+                compute_fit_camera(&rects, vertical, f.loop_enabled, rework_lanes, (vw, vh));
             f.zoom = zoom;
             f.pan_offset = pan;
             cx.notify();
@@ -1262,30 +1429,19 @@ impl AioApp {
                     let vp_y = start_mouse.1 - vy;
                     let z = f_ref.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
                     let rects = collect_node_rects(f_ref);
-                    let rework_curves = build_rework_curves(f_ref, &rects, f_ref.pan_offset, z, cx);
-                    let outer_loop = build_outer_loop(f_ref, &rects, f_ref.pan_offset, z, cx);
+                    let vertical = is_vertical_canvas(&rects, f_ref.layout_dir);
+                    let rework_curves =
+                        build_rework_curves(f_ref, &rects, vertical, f_ref.pan_offset, z, cx);
+                    let outer_loop =
+                        build_outer_loop(f_ref, &rects, vertical, f_ref.pan_offset, z, cx);
                     let hit_rework = rework_curves
                         .iter()
                         .find(|arc| {
-                            hit_test_orthogonal_loop_path(
-                                vp_x,
-                                vp_y,
-                                arc.from_bot,
-                                arc.to_bot,
-                                arc.y_lane,
-                                10.0,
-                            )
+                            hit_test_loop_axis(vp_x, vp_y, arc.from_pt, arc.to_pt, arc.axis, 10.0)
                         })
                         .map(|arc| arc.from_idx);
                     let hit_outer = outer_loop.as_ref().is_some_and(|outer| {
-                        hit_test_orthogonal_loop_path(
-                            vp_x,
-                            vp_y,
-                            outer.from_top,
-                            outer.to_top,
-                            outer.y_arch,
-                            10.0,
-                        )
+                        hit_test_loop_axis(vp_x, vp_y, outer.from_pt, outer.to_pt, outer.axis, 10.0)
                     });
                     if let Some(f) = self.extensions.workflow_studio.as_mut() {
                         if let Some(from_idx) = hit_rework {
@@ -1358,9 +1514,10 @@ impl AioApp {
         let zoom_pct = (z * 100.0).round() as i32;
         let pan = form.pan_offset;
         let rects = collect_node_rects(form);
+        let vertical = is_vertical_canvas(&rects, form.layout_dir);
         let forward_edges = build_forward_edges(&rects, &form.stages, pan, z);
-        let rework_curves = build_rework_curves(form, &rects, pan, z, cx);
-        let outer_loop = build_outer_loop(form, &rects, pan, z, cx);
+        let rework_curves = build_rework_curves(form, &rects, vertical, pan, z, cx);
+        let outer_loop = build_outer_loop(form, &rects, vertical, pan, z, cx);
 
         let active_wire = match &form.interaction {
             Some(CanvasInteraction::ConnectingWire {
@@ -1580,12 +1737,12 @@ impl AioApp {
                                     ),
                             ),
                     )
-                    // Top port: receives Outer Loop wire
+                    // Outer Loop target port (top in horizontal layout, right in vertical layout)
                     .child(render_port_handle(
                         PortHandleSpec {
-                            port_id: SharedString::from("wf-port-orch-top"),
-                            left_px: vw * 0.5,
-                            top_px: 0.0,
+                            port_id: SharedString::from("wf-port-orch-loop-in"),
+                            left_px: if vertical { vw } else { vw * 0.5 },
+                            top_px: if vertical { vh * 0.5 } else { 0.0 },
                             zoom: z,
                             accent_color: ACCENT_BLUE,
                             filled: has_outer_to_orch,
@@ -1595,12 +1752,12 @@ impl AioApp {
                         },
                         cx,
                     ))
-                    // Right port: forward output
+                    // Forward output port (right in horizontal layout, bottom in vertical layout)
                     .child(render_port_handle(
                         PortHandleSpec {
-                            port_id: SharedString::from("wf-port-orch-right"),
-                            left_px: vw,
-                            top_px: vh * 0.5,
+                            port_id: SharedString::from("wf-port-orch-out"),
+                            left_px: if vertical { vw * 0.5 } else { vw },
+                            top_px: if vertical { vh } else { vh * 0.5 },
                             zoom: z,
                             accent_color: orch_color,
                             filled: false,
@@ -1681,6 +1838,7 @@ impl AioApp {
             }
             let meta_line = meta_parts.join(" · ");
             let start_world = (r.x, r.y);
+            let left_world = r.left_port();
             let bottom_world = r.bottom_port();
             let right_world = r.right_port();
 
@@ -1912,23 +2070,30 @@ impl AioApp {
                                     ),
                             ),
                     )
-                    // Left input port
+                    // Left port (forward input in horizontal; rework loop handle in vertical)
                     .child(render_port_handle(
                         PortHandleSpec {
                             port_id: SharedString::from(format!("wf-port-st-left-{idx}")),
                             left_px: 0.0,
                             top_px: vh * 0.5,
                             zoom: z,
-                            accent_color: active_wire_color,
-                            filled: false,
-                            pulsing: false,
-                            tooltip_text: "阶段输入端口",
-                            drag_source: None,
+                            accent_color: if vertical { ACCENT_AMBER } else { active_wire_color },
+                            filled: vertical && has_rework_out,
+                            pulsing: vertical && is_rework_drag && (eligible || hov_valid),
+                            tooltip_text: if vertical {
+                                "打回回路端口：按住拖线连向前置或当前阶段"
+                            } else {
+                                "阶段输入端口"
+                            },
+                            drag_source: vertical.then_some((
+                                WireSourceKind::StageRework { from_idx: idx },
+                                left_world,
+                            )),
                         },
                         cx,
                     ))
-                    // Top port (Outer Loop entry target)
-                    .when(has_outer_in || is_outer_drag, |el| {
+                    // Top port (forward input in vertical; Outer Loop entry target in horizontal)
+                    .when(vertical || has_outer_in || is_outer_drag, |el| {
                         el.child(render_port_handle(
                             PortHandleSpec {
                                 port_id: SharedString::from(format!("wf-port-st-top-{idx}")),
@@ -1936,25 +2101,37 @@ impl AioApp {
                                 top_px: 0.0,
                                 zoom: z,
                                 accent_color: ACCENT_BLUE,
-                                filled: has_outer_in,
-                                pulsing: is_outer_drag && (eligible || hov_valid),
-                                tooltip_text: "下一轮 Loop 入口端口",
+                                filled: !vertical && has_outer_in,
+                                pulsing: !vertical && is_outer_drag && (eligible || hov_valid),
+                                tooltip_text: if vertical {
+                                    "阶段输入端口"
+                                } else {
+                                    "下一轮 Loop 入口端口"
+                                },
                                 drag_source: None,
                             },
                             cx,
                         ))
                     })
-                    // Right output port (also draggable to wire rework Loop!)
+                    // Right port (Outer Loop entry target in vertical; rework drag in horizontal)
                     .child(render_port_handle(
                         PortHandleSpec {
                             port_id: SharedString::from(format!("wf-port-st-right-{idx}")),
                             left_px: vw,
                             top_px: vh * 0.5,
                             zoom: z,
-                            accent_color: ACCENT_AMBER,
-                            filled: false,
-                            pulsing: false,
-                            tooltip_text: "按住拖线到前置或当前节点，建立打回回路",
+                            accent_color: if vertical && (has_outer_in || is_outer_drag) {
+                                ACCENT_BLUE
+                            } else {
+                                ACCENT_AMBER
+                            },
+                            filled: vertical && has_outer_in,
+                            pulsing: vertical && is_outer_drag && (eligible || hov_valid),
+                            tooltip_text: if vertical {
+                                "多轮 Loop 入口 / 按住也可拖线连回前置阶段"
+                            } else {
+                                "按住拖线到前置或当前节点，建立打回回路"
+                            },
                             drag_source: Some((
                                 WireSourceKind::StageRework { from_idx: idx },
                                 right_world,
@@ -1962,7 +2139,7 @@ impl AioApp {
                         },
                         cx,
                     ))
-                    // Bottom dedicated rework Loop port (drag out OR receive return wire)
+                    // Bottom port (dedicated rework handle in horizontal; forward output in vertical)
                     .child(render_port_handle(
                         PortHandleSpec {
                             port_id: SharedString::from(format!("wf-port-st-bot-{idx}")),
@@ -1970,8 +2147,8 @@ impl AioApp {
                             top_px: vh,
                             zoom: z,
                             accent_color: ACCENT_AMBER,
-                            filled: has_rework_out,
-                            pulsing: is_rework_drag && (eligible || hov_valid),
+                            filled: !vertical && has_rework_out,
+                            pulsing: !vertical && is_rework_drag && (eligible || hov_valid),
                             tooltip_text: "打回回路端口：按住拖线连向前置或当前阶段",
                             drag_source: Some((
                                 WireSourceKind::StageRework { from_idx: idx },
@@ -2093,12 +2270,12 @@ impl AioApp {
                                     ),
                             ),
                     )
-                    // Left input port
+                    // Forward input port (left in horizontal; top in vertical)
                     .child(render_port_handle(
                         PortHandleSpec {
-                            port_id: SharedString::from("wf-port-end-left"),
-                            left_px: 0.0,
-                            top_px: vh * 0.5,
+                            port_id: SharedString::from("wf-port-end-in"),
+                            left_px: if vertical { vw * 0.5 } else { 0.0 },
+                            top_px: if vertical { 0.0 } else { vh * 0.5 },
                             zoom: z,
                             accent_color: ACCENT_GREEN,
                             filled: false,
@@ -2108,22 +2285,24 @@ impl AioApp {
                         },
                         cx,
                     ))
-                    // Top Loop output port (drag to Orchestrator or any Stage!)
-                    .child(render_port_handle(
-                        PortHandleSpec {
-                            port_id: SharedString::from("wf-port-end-top"),
-                            left_px: vw * 0.5,
-                            top_px: 0.0,
-                            zoom: z,
-                            accent_color: ACCENT_BLUE,
-                            filled: form.loop_enabled,
-                            pulsing: false,
-                            tooltip_text: "按住拖线到「编排者」或任意阶段，连接多轮迭代 Loop",
-                            drag_source: Some((WireSourceKind::OuterLoop, top_world)),
-                        },
-                        cx,
-                    ))
-                    // Right Loop output port (same convenience for left-to-right muscle memory)
+                    // Top Loop output port (horizontal primary Loop handle)
+                    .when(!vertical, |el| {
+                        el.child(render_port_handle(
+                            PortHandleSpec {
+                                port_id: SharedString::from("wf-port-end-top"),
+                                left_px: vw * 0.5,
+                                top_px: 0.0,
+                                zoom: z,
+                                accent_color: ACCENT_BLUE,
+                                filled: form.loop_enabled,
+                                pulsing: false,
+                                tooltip_text: "按住拖线到「编排者」或任意阶段，连接多轮迭代 Loop",
+                                drag_source: Some((WireSourceKind::OuterLoop, top_world)),
+                            },
+                            cx,
+                        ))
+                    })
+                    // Right Loop output port (primary Loop handle in vertical; extra handle in horizontal)
                     .child(render_port_handle(
                         PortHandleSpec {
                             port_id: SharedString::from("wf-port-end-right"),
@@ -2131,7 +2310,7 @@ impl AioApp {
                             top_px: vh * 0.5,
                             zoom: z,
                             accent_color: ACCENT_BLUE,
-                            filled: false,
+                            filled: vertical && form.loop_enabled,
                             pulsing: false,
                             tooltip_text: "按住拖线到「编排者」或任意阶段，连接多轮迭代 Loop",
                             drag_source: Some((WireSourceKind::OuterLoop, right_world)),
@@ -2375,9 +2554,11 @@ impl AioApp {
                 // Magnetically snap wire tip to the target node's receiving port when valid!
                 let end_w = match (hov_target, valid_hover) {
                     (Some(t), Some(true)) => find_rect(&rects, t)
-                        .map(|r| match source {
-                            WireSourceKind::OuterLoop => r.top_port(),
-                            WireSourceKind::StageRework { .. } => r.bottom_port(),
+                        .map(|r| match (vertical, source) {
+                            (true, WireSourceKind::OuterLoop) => r.right_port(),
+                            (true, WireSourceKind::StageRework { .. }) => r.left_port(),
+                            (false, WireSourceKind::OuterLoop) => r.top_port(),
+                            (false, WireSourceKind::StageRework { .. }) => r.bottom_port(),
                         })
                         .unwrap_or(cur_w),
                     _ => cur_w,
@@ -2439,6 +2620,7 @@ impl AioApp {
                     .inset_0()
                     .child(render_live_wire_overlay(
                         source,
+                        vertical,
                         p0_vp,
                         p1_vp,
                         valid_hover,
@@ -3803,23 +3985,56 @@ mod tests {
                 h: END_H,
             },
         ];
-        let (zoom, (pan_x, pan_y)) = compute_fit_camera(&rects, true, 1, (900.0, 600.0));
+        let (zoom, (pan_x, pan_y)) = compute_fit_camera(&rects, false, true, 1, (900.0, 600.0));
         assert!((MIN_ZOOM..=1.05).contains(&zoom));
         assert!(pan_x.is_finite() && pan_y.is_finite());
+        assert!(!is_vertical_canvas(&rects, WorkflowLayoutDir::Horizontal));
     }
 
     #[test]
-    fn orthogonal_loop_curve_hit_test_matches_all_three_legs_within_tolerance() {
+    fn orthogonal_loop_curve_hit_test_matches_horizontal_and_vertical_corridors() {
         let from = (600.0, 220.0);
         let to = (240.0, 220.0);
-        let y_lane = 270.0;
-        // On vertical drop leg
-        assert!(hit_test_orthogonal_loop_path(604.0, 245.0, from, to, y_lane, 10.0));
-        // On horizontal bottom span
-        assert!(hit_test_orthogonal_loop_path(420.0, 266.0, from, to, y_lane, 10.0));
-        // On vertical return leg
-        assert!(hit_test_orthogonal_loop_path(236.0, 240.0, from, to, y_lane, 10.0));
-        // Far outside curve
-        assert!(!hit_test_orthogonal_loop_path(420.0, 220.0, from, to, y_lane, 10.0));
+        let h_axis = LoopAxis::HorizontalSpan { y_corridor: 270.0 };
+        assert!(hit_test_loop_axis(604.0, 245.0, from, to, h_axis, 10.0));
+        assert!(hit_test_loop_axis(420.0, 266.0, from, to, h_axis, 10.0));
+        assert!(hit_test_loop_axis(236.0, 240.0, from, to, h_axis, 10.0));
+        assert!(!hit_test_loop_axis(420.0, 220.0, from, to, h_axis, 10.0));
+
+        // Vertical layout side corridor (right outer loop or left rework corridor)
+        let v_from = (420.0, 640.0);
+        let v_to = (420.0, 120.0);
+        let v_axis = LoopAxis::VerticalSpan { x_corridor: 510.0 };
+        assert!(hit_test_loop_axis(465.0, 644.0, v_from, v_to, v_axis, 10.0));
+        assert!(hit_test_loop_axis(506.0, 380.0, v_from, v_to, v_axis, 10.0));
+        assert!(hit_test_loop_axis(465.0, 118.0, v_from, v_to, v_axis, 10.0));
+        assert!(!hit_test_loop_axis(420.0, 380.0, v_from, v_to, v_axis, 10.0));
+
+        let v_rects = vec![
+            NodeRect {
+                id: CanvasNodeId::Orchestrator,
+                x: 180.0,
+                y: 76.0,
+                w: NODE_W,
+                h: NODE_H,
+            },
+            NodeRect {
+                id: CanvasNodeId::Stage(0),
+                x: 180.0,
+                y: 242.0,
+                w: NODE_W,
+                h: NODE_H,
+            },
+            NodeRect {
+                id: CanvasNodeId::End,
+                x: 197.0,
+                y: 408.0,
+                w: END_W,
+                h: END_H,
+            },
+        ];
+        assert!(is_vertical_canvas(&v_rects, WorkflowLayoutDir::Vertical));
+        let (vz, _) = compute_fit_camera(&v_rects, true, true, 2, (900.0, 600.0));
+        assert!((MIN_ZOOM..=1.05).contains(&vz));
     }
 }
