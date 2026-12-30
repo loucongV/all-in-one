@@ -5299,20 +5299,34 @@ mod tests {
         reloaded.disable_iteration(&session.id).expect("disable");
         assert!(reloaded.get_iteration(&session.id).is_none());
 
-        // Custom workflow with custom orchestrator role + project default workflow persistence.
+        // Custom workflow with custom orchestrator role + explicit rework target + Loop round-trip.
         let custom_wf = crate::workflows::WorkflowMeta {
             id: "research_and_build".into(),
             name: "调研并研发".into(),
             description: "自定义流程".into(),
             orchestrator_role_id: "analyst".into(),
-            stages: vec![crate::workflows::WorkflowStageDef {
-                id: "dev".into(),
-                title: "实现".into(),
-                role_id: "implementer".into(),
-                gate_mode: crate::iteration::GateMode::ManualGate,
-                max_reworks: 1,
-                default_artifact: "01-dev.md".into(),
-            }],
+            stages: vec![
+                crate::workflows::WorkflowStageDef {
+                    id: "spec".into(),
+                    title: "方案".into(),
+                    role_id: "analyst".into(),
+                    gate_mode: crate::iteration::GateMode::AutoAdvance,
+                    max_reworks: 1,
+                    default_artifact: "01-spec.md".into(),
+                    rework_target_stage_id: None,
+                },
+                crate::workflows::WorkflowStageDef {
+                    id: "dev".into(),
+                    title: "实现".into(),
+                    role_id: "implementer".into(),
+                    gate_mode: crate::iteration::GateMode::AutoAdvance,
+                    max_reworks: 2,
+                    default_artifact: "02-dev.md".into(),
+                    rework_target_stage_id: Some("spec".into()),
+                },
+            ],
+            loop_enabled: true,
+            next_round_entry_stage_id: Some("dev".into()),
             builtin: false,
         };
         reloaded
@@ -5336,13 +5350,69 @@ mod tests {
             .await
             .expect("s2");
         let iter2 = reloaded
-            .enable_iteration(&s2.id, "research_and_build", "goal".into())
+            .enable_iteration(&s2.id, "research_and_build", "goal v1".into())
             .expect("enable custom wf");
-        assert_eq!(iter2.stages.len(), 1);
+        assert_eq!(iter2.stages.len(), 2);
+        assert_eq!(iter2.round, 1);
         assert_eq!(
             reloaded.session_snapshot(&s2.id).unwrap().record.role_id.as_deref(),
             Some("analyst")
         );
+        // Stage 1 rejects -> routes explicitly back to Stage 0 ("spec").
+        let (_, rework_out) = reloaded
+            .advance_iteration_stage(
+                &s2.id,
+                Some("1"),
+                crate::iteration::StageVerdict::RequestChanges,
+                None,
+                Vec::new(),
+                Some("need clearer spec".into()),
+            )
+            .expect("rework");
+        assert!(matches!(
+            rework_out,
+            crate::iteration::StageAdvanceOutcome::ReworkRouted {
+                target_stage_index: 0,
+                ..
+            }
+        ));
+        // Complete round 1, then loop into Round 2 (re-entering at configured "dev" stage!).
+        reloaded
+            .advance_iteration_stage(
+                &s2.id,
+                Some("0"),
+                crate::iteration::StageVerdict::Pass,
+                Some("spec ok".into()),
+                vec!["01-spec.md".into()],
+                None,
+            )
+            .unwrap();
+        reloaded
+            .advance_iteration_stage(
+                &s2.id,
+                Some("1"),
+                crate::iteration::StageVerdict::Pass,
+                Some("v1 shipped".into()),
+                vec!["02-dev.md".into()],
+                None,
+            )
+            .unwrap();
+        let (r2, entry_idx) = reloaded
+            .start_next_iteration_round(
+                &s2.id,
+                Some("goal v2".into()),
+                Some("add polish".into()),
+                None,
+                false,
+            )
+            .expect("next round");
+        assert_eq!(r2.round, 2);
+        assert_eq!(entry_idx, 1);
+        assert_eq!(r2.round_history.len(), 1);
+        assert_eq!(r2.round_history[0].round, 1);
+        assert_eq!(r2.stages[0].status, crate::iteration::StageStatus::Skipped);
+        assert_eq!(r2.stages[1].status, crate::iteration::StageStatus::Pending);
+        assert_eq!(r2.stages[1].last_feedback.as_deref(), Some("add polish"));
 
         let _ = std::fs::remove_dir_all(&tmp_proj);
     }

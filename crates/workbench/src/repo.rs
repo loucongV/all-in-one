@@ -239,8 +239,8 @@ impl WorkbenchRepo {
             let rows = stmt.query_map([], |row| {
                 let status_raw: String = row.get(3)?;
                 let stages_json: String = row.get(5)?;
-                let stages: Vec<crate::iteration::IterationStageState> =
-                    serde_json::from_str(&stages_json).map_err(|e| {
+                let decoded =
+                    crate::iteration::decode_iteration_stages_blob(&stages_json).map_err(|e| {
                         rusqlite::Error::FromSqlConversionFailure(
                             5,
                             rusqlite::types::Type::Text,
@@ -253,7 +253,11 @@ impl WorkbenchRepo {
                     goal: row.get(2)?,
                     status: crate::iteration::IterationStatus::from_db(&status_raw),
                     active_stage_index: row.get::<_, i64>(4)?.max(0) as usize,
-                    stages,
+                    round: decoded.round,
+                    loop_enabled: decoded.loop_enabled,
+                    next_round_entry_stage_id: decoded.next_round_entry_stage_id,
+                    round_history: decoded.round_history,
+                    stages: decoded.stages,
                     artifacts_dir: row.get(6)?,
                     created_at: row.get(7)?,
                     updated_at: row.get(8)?,
@@ -267,7 +271,7 @@ impl WorkbenchRepo {
     }
 
     pub fn upsert_iteration(&self, iter: &crate::iteration::IterationState) -> Result<()> {
-        let stages_json = serde_json::to_string(&iter.stages)?;
+        let stages_json = crate::iteration::encode_iteration_stages_blob(iter)?;
         self.db.with_conn(|conn| {
             conn.execute(
                 "INSERT INTO iterations (

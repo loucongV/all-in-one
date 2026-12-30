@@ -225,6 +225,7 @@ pub struct AioApp {
     pub rename_input: Entity<InputState>,
     pub feedback_input: Entity<InputState>,
     pub iteration_feedback_input: Entity<InputState>,
+    pub iteration_next_round_input: Entity<InputState>,
     pub collapsed_iteration_parents: HashSet<String>,
     pub new_session_role_id: Option<String>,
     pub new_session_iter_template: Option<String>,
@@ -1200,6 +1201,10 @@ impl AioApp {
             iteration_feedback_input: cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("可选：填写审阅意见 / 打回修改要求…")
+            }),
+            iteration_next_round_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("可选：输入下一轮迭代的新目标或试用反馈…")
             }),
             collapsed_iteration_parents: HashSet::new(),
             new_session_role_id: None,
@@ -3582,7 +3587,7 @@ impl AioApp {
             Ok((_, outcome)) => {
                 let msg = match outcome {
                     aio_workbench::StageAdvanceOutcome::IterationCompleted => {
-                        "已跳过最后阶段，迭代完成".to_owned()
+                        "已跳过最后阶段，本轮迭代完成".to_owned()
                     }
                     aio_workbench::StageAdvanceOutcome::AdvancedTo { next_stage_index } => {
                         format!("已跳过当前阶段，推进至第 {} 阶段", next_stage_index + 1)
@@ -3594,6 +3599,48 @@ impl AioApp {
             }
             Err(err) => {
                 self.show_toast(format!("跳过阶段失败：{err}"), cx);
+            }
+        }
+    }
+
+    pub fn start_next_iteration_round_ui(
+        &mut self,
+        session_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input_text = self
+            .iteration_next_round_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        let next_goal = (!input_text.is_empty()).then(|| input_text.clone());
+        let feedback = (!input_text.is_empty()).then_some(input_text);
+        match self.service.start_next_iteration_round(
+            &session_id,
+            next_goal,
+            feedback,
+            None,
+            true,
+        ) {
+            Ok((iter, entry_idx)) => {
+                self.iteration_next_round_input.update(cx, |st, cx| {
+                    st.set_value("", window, cx);
+                });
+                let stage_name = iter
+                    .stages
+                    .get(entry_idx)
+                    .map(|s| s.title.as_str())
+                    .unwrap_or("起始阶段");
+                self.show_toast(
+                    format!("已开启第 {} 轮迭代闭环（入口：{}）", iter.round, stage_name),
+                    cx,
+                );
+                cx.notify();
+            }
+            Err(err) => {
+                self.show_toast(format!("开启下一轮迭代失败：{err}"), cx);
             }
         }
     }

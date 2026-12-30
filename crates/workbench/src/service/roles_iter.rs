@@ -1005,6 +1005,45 @@ impl WorkbenchService {
         Ok((iter, outcome))
     }
 
+    /// Starts Round `N + 1` of the business iteration Loop, archiving the completed round's
+    /// summary/artifacts and optionally prompting the Orchestrator session to kick off the new round.
+    pub fn start_next_iteration_round(
+        self: &Arc<Self>,
+        parent_sid: &str,
+        next_goal: Option<String>,
+        feedback: Option<String>,
+        entry_stage_ref: Option<&str>,
+        notify_orchestrator: bool,
+    ) -> Result<(IterationState, usize)> {
+        let mut iter = self
+            .get_iteration(parent_sid)
+            .ok_or_else(|| anyhow!("当前会话未开启迭代编排"))?;
+        let entry_idx = iter.start_next_round(next_goal, feedback.clone(), entry_stage_ref)?;
+        self.save_iteration_state(&iter)?;
+
+        if notify_orchestrator && let Some(entry_stage) = iter.stages.get(entry_idx) {
+            let fb_note = feedback
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|f| format!("\n本轮反馈/重点：{f}"))
+                .unwrap_or_default();
+            let msg = format!(
+                "[开启第 {} 轮迭代闭环]\n新目标：{}\n入口阶段：第 {} 阶段「{}」（角色 `{}`）{fb_note}\n\n请基于上一轮成果与反馈规划并调用 `aio_iter_dispatch_stage` 启动本轮阶段。",
+                iter.round,
+                iter.goal,
+                entry_idx + 1,
+                entry_stage.title,
+                entry_stage.role_id
+            );
+            let _ = self.dispatch_prompt(
+                PromptRequest::text(parent_sid.to_owned(), msg)
+                    .with_delivery(PromptDelivery::QueueIfBusy),
+            );
+        }
+        Ok((iter, entry_idx))
+    }
+
     pub fn read_iteration_artifact_for_session(
         &self,
         parent_sid: &str,

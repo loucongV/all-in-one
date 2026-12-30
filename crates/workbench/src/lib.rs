@@ -52,11 +52,12 @@ pub use handoff::{
     count_handoff_turns,
 };
 pub use iteration::{
-    GateMode, IterationStageSpec, IterationStageState, IterationState, IterationStatus,
-    IterationTemplate, StageAdvanceOutcome, StageStatus, StageVerdict, TEMPLATE_FOCUSED_REVIEW,
-    TEMPLATE_QUICK_DEV_REVIEW, TEMPLATE_STANDARD_DEV, build_iteration_orchestrator_context,
-    builtin_iteration_templates, iteration_template_by_id, list_iteration_artifacts,
-    read_iteration_artifact, sanitize_artifact_name, write_iteration_artifact,
+    GateMode, IterationRoundSummary, IterationStageSpec, IterationStageState, IterationState,
+    IterationStatus, IterationTemplate, StageAdvanceOutcome, StageStatus, StageVerdict,
+    TEMPLATE_FOCUSED_REVIEW, TEMPLATE_QUICK_DEV_REVIEW, TEMPLATE_STANDARD_DEV,
+    build_iteration_orchestrator_context, builtin_iteration_templates, iteration_template_by_id,
+    list_iteration_artifacts, read_iteration_artifact, sanitize_artifact_name,
+    write_iteration_artifact,
 };
 pub use models::*;
 pub use roles::{

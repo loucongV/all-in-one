@@ -617,19 +617,31 @@ impl AioApp {
                                             });
                                             let iter_state = self.service.get_iteration(&sess.id);
                                             let iter_badge = iter_state.as_ref().map(|it| {
+                                                let r_prefix = if it.round > 1 {
+                                                    format!("R{} · ", it.round)
+                                                } else {
+                                                    String::new()
+                                                };
                                                 match it.status {
                                                     aio_workbench::IterationStatus::WaitingGate => {
-                                                        ("待确认".to_owned(), BadgeTone::Amber)
+                                                        (format!("{r_prefix}待确认"), BadgeTone::Amber)
                                                     }
                                                     aio_workbench::IterationStatus::Completed => {
-                                                        ("已完成".to_owned(), BadgeTone::Green)
+                                                        (
+                                                            if it.loop_enabled {
+                                                                format!("{r_prefix}本轮完成")
+                                                            } else {
+                                                                format!("{r_prefix}已完成")
+                                                            },
+                                                            BadgeTone::Green,
+                                                        )
                                                     }
                                                     aio_workbench::IterationStatus::Paused => {
-                                                        ("已暂停".to_owned(), BadgeTone::Neutral)
+                                                        (format!("{r_prefix}已暂停"), BadgeTone::Neutral)
                                                     }
                                                     aio_workbench::IterationStatus::Active => (
                                                         format!(
-                                                            "{}/{}",
+                                                            "{r_prefix}{}/{}",
                                                             (it.active_stage_index + 1)
                                                                 .min(it.stages.len().max(1)),
                                                             it.stages.len()

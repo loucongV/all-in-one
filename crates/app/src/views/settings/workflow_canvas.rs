@@ -16,6 +16,8 @@ use gpui::{
     prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::menu::PopupMenuItem;
+use gpui_component::switch::Switch;
+use gpui_component::Sizable as _;
 
 use super::roles::{role_badge_tone, role_color_token, role_mode_label};
 use super::workflows::{WorkflowFormState, WorkflowLayoutDir, WorkflowSelection};
@@ -225,6 +227,245 @@ fn port_dot(color_tok: u32) -> gpui::Div {
         .bg(c(BG_PANEL))
         .border_2()
         .border_color(c(color_tok))
+}
+
+const H_NODE_W: f32 = 216.0;
+const H_EDGE_W: f32 = 64.0;
+const H_STRIDE: f32 = H_NODE_W + H_EDGE_W; // 280.0
+const H_END_W: f32 = 168.0;
+
+fn resolve_draft_rework_target(form: &WorkflowFormState, stage_idx: usize) -> Option<usize> {
+    let st = form.stages.get(stage_idx)?;
+    if st.max_reworks == 0 {
+        return None;
+    }
+    if let Some(explicit_id) = st.rework_target_stage_id.as_deref()
+        && let Some(pos) = form
+            .stages
+            .iter()
+            .position(|s| s.id.eq_ignore_ascii_case(explicit_id))
+        && pos <= stage_idx
+    {
+        return Some(pos);
+    }
+    if stage_idx == 0 {
+        return None;
+    }
+    form.stages[..stage_idx]
+        .iter()
+        .rposition(|s| s.role_id == aio_workbench::BUILTIN_ROLE_IMPLEMENTER)
+        .or(Some(stage_idx - 1))
+}
+
+/// Renders the outer business iteration Loop return arc above the horizontal node row
+/// (`本轮验收 · 闭环点` ──↺──▶ `编排者` or configured `next_round_entry_stage_id`).
+fn render_outer_loop_band(
+    total_w: f32,
+    entry_x: f32,
+    end_x: f32,
+    entry_label: String,
+    cx: &mut Context<AioApp>,
+) -> AnyElement {
+    let band_h = 58.0_f32;
+    let loop_color = c(ACCENT_BLUE);
+    let mid_x = (entry_x + end_x) * 0.5;
+
+    let arc_canvas = canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let bx: f32 = bounds.origin.x.into();
+            let by: f32 = bounds.origin.y.into();
+            let y_top = by + 20.0;
+            let y_bot = by + band_h;
+            let x_from = bx + end_x;
+            let x_to = bx + entry_x;
+
+            let mut stroke = PathBuilder::stroke(px(1.8));
+            stroke.move_to(point(px(x_from), px(y_bot)));
+            stroke.line_to(point(px(x_from), px(y_top + 10.0)));
+            stroke.line_to(point(px(x_from - 10.0), px(y_top)));
+            stroke.line_to(point(px(x_to + 10.0), px(y_top)));
+            stroke.line_to(point(px(x_to), px(y_top + 10.0)));
+            stroke.line_to(point(px(x_to), px(y_bot - 6.0)));
+
+            let mut arrow = PathBuilder::fill();
+            arrow.move_to(point(px(x_to), px(y_bot)));
+            arrow.line_to(point(px(x_to - 4.5), px(y_bot - 8.0)));
+            arrow.line_to(point(px(x_to + 4.5), px(y_bot - 8.0)));
+            arrow.close();
+
+            if let Ok(path) = stroke.build() {
+                window.paint_path(path, loop_color);
+            }
+            if let Ok(head) = arrow.build() {
+                window.paint_path(head, loop_color);
+            }
+        },
+    )
+    .size_full();
+
+    div()
+        .relative()
+        .w(px(total_w))
+        .h(px(band_h))
+        .flex_shrink_0()
+        .child(div().absolute().inset_0().child(arc_canvas))
+        .child(
+            div()
+                .id("wf-canvas-outer-loop-pill")
+                .absolute()
+                .top(px(8.0))
+                .left(px((mid_x - 118.0).max(8.0)))
+                .h(px(24.0))
+                .px_2p5()
+                .rounded_full()
+                .bg(c(ACCENT_BLUE_BG))
+                .border_1()
+                .border_color(c(ACCENT_BLUE))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .text_size(text_micro())
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(c(ACCENT_BLUE))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                        f.selection = WorkflowSelection::Orchestrator;
+                        cx.notify();
+                    }
+                }))
+                .child(icon(IconName::RefreshCw, 11.0).text_color(c(ACCENT_BLUE)))
+                .child(format!("下一轮业务迭代闭环 → {entry_label}")),
+        )
+        .into_any_element()
+}
+
+struct ReworkArcSpec {
+    from_idx: usize,
+    from_x: f32,
+    to_x: f32,
+    label: String,
+    lane: usize,
+}
+
+/// Renders explicit amber rework return arcs beneath the horizontal stage row so users
+/// visually see every quality-gate feedback loop (e.g. 测试/评审 ──↩──▶ 工程开发).
+fn render_rework_loops_band(
+    total_w: f32,
+    arcs: Vec<ReworkArcSpec>,
+    cx: &mut Context<AioApp>,
+) -> AnyElement {
+    let lane_h = 38.0_f32;
+    let band_h = (arcs.len() as f32 * lane_h) + 14.0;
+    let amber = c(ACCENT_AMBER);
+    let draw_specs: Vec<(f32, f32, usize)> = arcs
+        .iter()
+        .map(|a| (a.from_x, a.to_x, a.lane))
+        .collect();
+
+    let arcs_canvas = canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let bx: f32 = bounds.origin.x.into();
+            let by: f32 = bounds.origin.y.into();
+            for &(from_x, to_x, lane) in &draw_specs {
+                let y_lane = by + 26.0 + (lane as f32 * lane_h);
+                let x_from = bx + from_x;
+                let x_to = bx + to_x;
+                let mut stroke = PathBuilder::stroke(px(1.6));
+                if (x_from - x_to).abs() < 4.0 {
+                    // Self-loop under a single stage
+                    let half = 34.0;
+                    stroke.move_to(point(px(x_from + half), px(by)));
+                    stroke.line_to(point(px(x_from + half), px(y_lane - 8.0)));
+                    stroke.line_to(point(px(x_from + half - 8.0), px(y_lane)));
+                    stroke.line_to(point(px(x_from - half + 8.0), px(y_lane)));
+                    stroke.line_to(point(px(x_from - half), px(y_lane - 8.0)));
+                    stroke.line_to(point(px(x_from - half), px(by + 6.0)));
+
+                    let mut arrow = PathBuilder::fill();
+                    arrow.move_to(point(px(x_from - half), px(by)));
+                    arrow.line_to(point(px(x_from - half - 4.0), px(by + 7.5)));
+                    arrow.line_to(point(px(x_from - half + 4.0), px(by + 7.5)));
+                    arrow.close();
+                    if let Ok(path) = stroke.build() {
+                        window.paint_path(path, amber);
+                    }
+                    if let Ok(head) = arrow.build() {
+                        window.paint_path(head, amber);
+                    }
+                } else {
+                    // Multi-stage rework return arc (offset slightly per lane so arrows don't collide)
+                    let x_start = x_from + (lane as f32 * 8.0);
+                    let x_end = x_to - (lane as f32 * 8.0);
+                    stroke.move_to(point(px(x_start), px(by)));
+                    stroke.line_to(point(px(x_start), px(y_lane - 8.0)));
+                    stroke.line_to(point(px(x_start - 8.0), px(y_lane)));
+                    stroke.line_to(point(px(x_end + 8.0), px(y_lane)));
+                    stroke.line_to(point(px(x_end), px(y_lane - 8.0)));
+                    stroke.line_to(point(px(x_end), px(by + 6.0)));
+
+                    let mut arrow = PathBuilder::fill();
+                    arrow.move_to(point(px(x_end), px(by)));
+                    arrow.line_to(point(px(x_end - 4.0), px(by + 7.5)));
+                    arrow.line_to(point(px(x_end + 4.0), px(by + 7.5)));
+                    arrow.close();
+                    if let Ok(path) = stroke.build() {
+                        window.paint_path(path, amber);
+                    }
+                    if let Ok(head) = arrow.build() {
+                        window.paint_path(head, amber);
+                    }
+                }
+            }
+        },
+    )
+    .size_full();
+
+    let mut container = div()
+        .relative()
+        .w(px(total_w))
+        .h(px(band_h))
+        .flex_shrink_0()
+        .child(div().absolute().inset_0().child(arcs_canvas));
+
+    for arc in arcs {
+        let mid_x = (arc.from_x + arc.to_x) * 0.5;
+        let top_y = 15.0 + (arc.lane as f32 * lane_h);
+        let from_idx = arc.from_idx;
+        container = container.child(
+            div()
+                .id(SharedString::from(format!("wf-rework-pill-{from_idx}")))
+                .absolute()
+                .top(px(top_y))
+                .left(px((mid_x - 84.0).max(8.0)))
+                .h(px(22.0))
+                .px_2()
+                .rounded_full()
+                .bg(c(ACCENT_AMBER_BG))
+                .border_1()
+                .border_color(c(ACCENT_AMBER_BORDER))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_size(text_micro())
+                .text_color(c(ACCENT_AMBER))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                        f.selection = WorkflowSelection::Stage(from_idx);
+                        cx.notify();
+                    }
+                }))
+                .child(icon(IconName::Undo2, 10.5).text_color(c(ACCENT_AMBER)))
+                .child(arc.label),
+        );
+    }
+
+    container.into_any_element()
 }
 
 impl AioApp {
@@ -841,54 +1082,187 @@ impl AioApp {
             ));
         }
 
-        // 3. Terminal Delivery Node
+        // 3. Terminal Checkpoint / Loop Node
         let end_node = div()
+            .id("wf-canvas-node-end")
             .relative()
+            .w(px(if horizontal { H_END_W } else { 240.0 }))
             .flex_shrink_0()
-            .px_4()
+            .px_3p5()
             .py_3()
             .rounded_xl()
             .bg(c(ACCENT_GREEN_BG))
             .border_1()
             .border_color(c(ACCENT_GREEN_BORDER))
+            .cursor_pointer()
+            .hover(|s| s.border_color(c(ACCENT_GREEN)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                    f.selection = WorkflowSelection::Orchestrator;
+                    cx.notify();
+                }
+            }))
             .flex()
             .items_center()
             .gap_2()
             .child(
                 div()
-                    .size(px(22.0))
+                    .size(px(24.0))
                     .rounded_full()
+                    .flex_shrink_0()
                     .bg(c(ACCENT_GREEN))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon(IconName::Check, 13.0).text_color(c(BG_PANEL))),
+                    .child(
+                        icon(
+                            if form.loop_enabled {
+                                IconName::RefreshCw
+                            } else {
+                                IconName::Check
+                            },
+                            13.0,
+                        )
+                        .text_color(c(BG_PANEL)),
+                    ),
             )
             .child(
                 div()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .child(
                         div()
+                            .truncate()
                             .text_size(text_caption())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(ACCENT_GREEN))
-                            .child("交付完成"),
+                            .child(if form.loop_enabled {
+                                "本轮验收 · 闭环"
+                            } else {
+                                "交付完成"
+                            }),
                     )
                     .child(
                         div()
+                            .truncate()
                             .text_size(text_micro())
                             .text_color(c(TEXT_MUTED))
-                            .child("迭代闭环结束"),
+                            .child(if form.loop_enabled {
+                                "可开启下一轮 Loop"
+                            } else {
+                                "单轮结束"
+                            }),
                     ),
             );
         graph_items.push(end_node.into_any_element());
 
-        let graph_flow = div()
-            .flex()
-            .when(horizontal, |d| d.flex_row().items_center())
-            .when(!horizontal, |d| d.flex_col().items_center())
-            .children(graph_items);
+        let graph_flow = if horizontal {
+            let n = form.stages.len();
+            let total_w = (1 + n) as f32 * H_STRIDE + H_END_W;
+            let end_x = (1 + n) as f32 * H_STRIDE + H_END_W * 0.5;
+            let (entry_x, entry_label) = match form
+                .next_round_entry_stage_id
+                .as_deref()
+                .and_then(|eid| form.stages.iter().position(|s| s.id == eid))
+            {
+                Some(entry_idx) => {
+                    let t = form.stages[entry_idx]
+                        .title_input
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .to_owned();
+                    let label = if t.is_empty() {
+                        format!("阶段 {}", entry_idx + 1)
+                    } else {
+                        t
+                    };
+                    (H_NODE_W * 0.5 + (1 + entry_idx) as f32 * H_STRIDE, label)
+                }
+                None => (H_NODE_W * 0.5, "编排者 / 第 1 阶段".to_owned()),
+            };
+
+            let mut rework_arcs = Vec::new();
+            for (idx, st) in form.stages.iter().enumerate() {
+                if let Some(target_idx) = resolve_draft_rework_target(form, idx) {
+                    let target_title = {
+                        let v = form.stages[target_idx]
+                            .title_input
+                            .read(cx)
+                            .value()
+                            .trim()
+                            .to_owned();
+                        if v.is_empty() {
+                            format!("阶段 {}", target_idx + 1)
+                        } else {
+                            v
+                        }
+                    };
+                    let lane = rework_arcs.len();
+                    rework_arcs.push(ReworkArcSpec {
+                        from_idx: idx,
+                        from_x: H_NODE_W * 0.5 + (1 + idx) as f32 * H_STRIDE,
+                        to_x: H_NODE_W * 0.5 + (1 + target_idx) as f32 * H_STRIDE,
+                        label: format!("打回 → {target_title} (≤{})", st.max_reworks),
+                        lane,
+                    });
+                }
+            }
+
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .when(form.loop_enabled, |col| {
+                    col.child(render_outer_loop_band(
+                        total_w,
+                        entry_x,
+                        end_x,
+                        entry_label,
+                        cx,
+                    ))
+                })
+                .child(div().flex().flex_row().items_center().children(graph_items))
+                .when(!rework_arcs.is_empty(), |col| {
+                    col.child(render_rework_loops_band(total_w, rework_arcs, cx))
+                })
+        } else {
+            let entry_label = form
+                .next_round_entry_stage_id
+                .as_deref()
+                .and_then(|eid| form.stages.iter().find(|s| s.id == eid))
+                .map(|s| s.title_input.read(cx).value().trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "编排者 / 第 1 阶段".to_owned());
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .children(graph_items)
+                .when(form.loop_enabled, |col| {
+                    col.child(
+                        div()
+                            .mt_3()
+                            .px_3()
+                            .py_1p5()
+                            .rounded_full()
+                            .bg(c(ACCENT_BLUE_BG))
+                            .border_1()
+                            .border_color(c(ACCENT_BLUE))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_size(text_micro())
+                            .text_color(c(ACCENT_BLUE))
+                            .child(icon(IconName::RefreshCw, 11.0).text_color(c(ACCENT_BLUE)))
+                            .child(format!(
+                                "闭环 Loop：验收后可携带反馈回到「{entry_label}」开启下一轮"
+                            )),
+                    )
+                })
+        };
 
         div()
             .id("wf-canvas-stage-viewport")
@@ -1098,6 +1472,117 @@ impl AioApp {
                     .filter(|s| s.gate_mode == GateMode::ManualGate)
                     .count();
 
+                let loop_toggle = div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .p_2p5()
+                    .rounded_lg()
+                    .bg(c(BG_CARD))
+                    .border_1()
+                    .border_color(c(BORDER_SUBTLE))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .text_size(text_caption())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .child("多轮业务迭代闭环 (Loop)"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(text_micro())
+                                    .text_color(c(TEXT_MUTED))
+                                    .child("本轮验收后可携带反馈直接开启第 N+1 轮"),
+                            ),
+                    )
+                    .child(
+                        Switch::new("wf-insp-loop-switch")
+                            .small()
+                            .checked(form.loop_enabled)
+                            .on_change(cx.listener(|this, on: &bool, _, cx| {
+                                if let Some(f) = this.extensions.workflow_studio.as_mut() {
+                                    f.loop_enabled = *on;
+                                    cx.notify();
+                                }
+                            })),
+                    );
+
+                let entry_stage_picker = {
+                    let cur_entry = form.next_round_entry_stage_id.clone();
+                    let stage_choices: Vec<(Option<String>, String)> =
+                        std::iter::once((None, "起点（编排者 / 第 1 阶段）".to_owned()))
+                            .chain(form.stages.iter().enumerate().map(|(i, s)| {
+                                let t = s.title_input.read(cx).value().trim().to_owned();
+                                let lbl = if t.is_empty() {
+                                    format!("第 {} 阶段", i + 1)
+                                } else {
+                                    format!("第 {} 阶段 · {t}", i + 1)
+                                };
+                                (Some(s.id.clone()), lbl)
+                            }))
+                            .collect();
+                    let trigger_lbl = stage_choices
+                        .iter()
+                        .find(|(id, _)| id == &cur_entry)
+                        .map(|(_, l)| l.clone())
+                        .unwrap_or_else(|| "起点（编排者 / 第 1 阶段）".to_owned());
+                    let weak = cx.entity().downgrade();
+                    matched_dropdown_menu(
+                        select_trigger_button("wf-insp-entry-stage-picker")
+                            .w_full()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(text_caption())
+                                            .text_color(c(TEXT_PRIMARY))
+                                            .child(trigger_lbl),
+                                    )
+                                    .child(
+                                        icon(IconName::ChevronDown, 13.0)
+                                            .flex_shrink_0()
+                                            .text_color(c(TEXT_MUTED)),
+                                    ),
+                            ),
+                        true,
+                        296.0,
+                        move |mut menu, _, _| {
+                            for (val, lbl) in &stage_choices {
+                                let val_c = val.clone();
+                                let weak_c = weak.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(lbl.clone())
+                                        .checked(val == &cur_entry)
+                                        .on_click(move |_, _, cx| {
+                                            let _ = weak_c.update(cx, |app, cx| {
+                                                if let Some(f) =
+                                                    app.extensions.workflow_studio.as_mut()
+                                                {
+                                                    f.next_round_entry_stage_id = val_c.clone();
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }),
+                                );
+                            }
+                            menu
+                        },
+                    )
+                    .into_any_element()
+                };
+
                 div()
                     .flex()
                     .flex_col()
@@ -1113,7 +1598,7 @@ impl AioApp {
                                     .text_size(text_ui())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c(TEXT_PRIMARY))
-                                    .child("流程与编排者"),
+                                    .child("流程与闭环配置"),
                             ),
                     )
                     .when(!is_edit, |col| {
@@ -1141,6 +1626,14 @@ impl AioApp {
                         Some("新建绑定该流程的会话时，主会话自动以此角色启动并协调阶段"),
                         orch_picker,
                     ))
+                    .child(loop_toggle)
+                    .when(form.loop_enabled, |col| {
+                        col.child(field(
+                            "下一轮迭代入口",
+                            Some("第 2 轮起自动回到指定节点，跳过前置阶段可加快小步快跑"),
+                            entry_stage_picker,
+                        ))
+                    })
                     .child(
                         div()
                             .p_3()
@@ -1163,9 +1656,14 @@ impl AioApp {
                                     .text_size(text_caption())
                                     .text_color(c(TEXT_PRIMARY))
                                     .child(format!(
-                                        "共 {} 个执行阶段 · {} 处人工确认闸门",
+                                        "共 {} 个阶段 · {} 处人工闸门 · {}",
                                         form.stages.len(),
-                                        manual_count
+                                        manual_count,
+                                        if form.loop_enabled {
+                                            "支持多轮 Loop"
+                                        } else {
+                                            "单轮交付"
+                                        }
                                     )),
                             ),
                     )
@@ -1341,6 +1839,85 @@ impl AioApp {
                     )
                     .into_any_element();
 
+                let rework_target_picker = {
+                    let cur_target = st.rework_target_stage_id.clone();
+                    let target_choices: Vec<(Option<String>, String)> =
+                        std::iter::once((None, "自动（最近开发 / 上一阶段）".to_owned()))
+                            .chain(form.stages.iter().enumerate().take(idx + 1).map(|(i, s)| {
+                                let t = s.title_input.read(cx).value().trim().to_owned();
+                                let base = if t.is_empty() {
+                                    format!("阶段 {}", i + 1)
+                                } else {
+                                    t
+                                };
+                                let lbl = if i == idx {
+                                    format!("回到本阶段重做 · {base}")
+                                } else {
+                                    format!("第 {} 阶段 · {base}", i + 1)
+                                };
+                                (Some(s.id.clone()), lbl)
+                            }))
+                            .collect();
+                    let trigger_lbl = target_choices
+                        .iter()
+                        .find(|(id, _)| id == &cur_target)
+                        .map(|(_, l)| l.clone())
+                        .unwrap_or_else(|| "自动（最近开发 / 上一阶段）".to_owned());
+                    let weak = cx.entity().downgrade();
+                    matched_dropdown_menu(
+                        select_trigger_button(SharedString::from(format!(
+                            "wf-insp-rw-target-{idx}"
+                        )))
+                        .w_full()
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(text_caption())
+                                        .text_color(c(TEXT_PRIMARY))
+                                        .child(trigger_lbl),
+                                )
+                                .child(
+                                    icon(IconName::ChevronDown, 13.0)
+                                        .flex_shrink_0()
+                                        .text_color(c(TEXT_MUTED)),
+                                ),
+                        ),
+                        true,
+                        296.0,
+                        move |mut menu, _, _| {
+                            for (val, lbl) in &target_choices {
+                                let val_c = val.clone();
+                                let weak_c = weak.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(lbl.clone())
+                                        .checked(val == &cur_target)
+                                        .on_click(move |_, _, cx| {
+                                            let _ = weak_c.update(cx, |app, cx| {
+                                                if let Some(f) =
+                                                    app.extensions.workflow_studio.as_mut()
+                                                    && let Some(s) = f.stages.get_mut(idx)
+                                                {
+                                                    s.rework_target_stage_id = val_c.clone();
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }),
+                                );
+                            }
+                            menu
+                        },
+                    )
+                    .into_any_element()
+                };
+
                 div()
                     .flex()
                     .flex_col()
@@ -1421,6 +1998,11 @@ impl AioApp {
                             "阶段通过后自动流转至下一阶段"
                         }),
                         gate_control,
+                    ))
+                    .child(field(
+                        "打回回退目标（返工 Loop）",
+                        Some("该阶段未通过或被人工打回时，自动回退到此节点重新执行"),
+                        rework_target_picker,
                     ))
                     .child(field(
                         "最大返工次数",

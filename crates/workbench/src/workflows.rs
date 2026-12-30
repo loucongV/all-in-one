@@ -36,10 +36,18 @@ pub struct WorkflowStageDef {
     pub max_reworks: u8,
     #[serde(default)]
     pub default_artifact: String,
+    /// Optional explicit stage ID to route back to when this stage requests changes / is rejected.
+    /// `None` uses the automatic default (nearest preceding implementer or previous stage).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rework_target_stage_id: Option<String>,
 }
 
 fn default_stage_max_reworks() -> u8 {
     2
+}
+
+fn default_loop_enabled() -> bool {
+    true
 }
 
 /// Persistent JSON schema stored at `<workflows-dir>/<id>.json`.
@@ -52,6 +60,12 @@ pub struct WorkflowMeta {
     #[serde(default = "default_orchestrator_role_id")]
     pub orchestrator_role_id: String,
     pub stages: Vec<WorkflowStageDef>,
+    /// Whether this workflow models a continuous multi-round business iteration Loop.
+    #[serde(default = "default_loop_enabled")]
+    pub loop_enabled: bool,
+    /// Optional stage ID where Round #2+ re-enters (`None` = re-enter at stage 0 / Orchestrator).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_round_entry_stage_id: Option<String>,
     #[serde(default)]
     pub builtin: bool,
 }
@@ -114,8 +128,11 @@ pub fn builtin_workflow_seed(workflow_id: &str) -> Option<WorkflowMeta> {
                 gate_mode: s.gate_mode,
                 max_reworks: s.max_reworks,
                 default_artifact: s.default_artifact.to_owned(),
+                rework_target_stage_id: s.rework_target_stage_id.map(str::to_owned),
             })
             .collect(),
+        loop_enabled: true,
+        next_round_entry_stage_id: None,
         builtin: true,
     })
 }
@@ -334,6 +351,31 @@ pub fn save_workflow(
         st.max_reworks = st.max_reworks.min(10);
         if st.default_artifact.trim().is_empty() {
             st.default_artifact = format!("{:02}-{}.md", idx + 1, st.id);
+        }
+    }
+    let stage_ids: Vec<String> = meta.stages.iter().map(|s| s.id.clone()).collect();
+    for (idx, st) in meta.stages.iter_mut().enumerate() {
+        if let Some(target) = st.rework_target_stage_id.as_deref() {
+            let trimmed = target.trim();
+            if trimmed.is_empty() {
+                st.rework_target_stage_id = None;
+            } else {
+                let Some(pos) = stage_ids.iter().position(|id| id == trimmed) else {
+                    bail!("第 {} 个阶段的打回目标 `{trimmed}` 不存在", idx + 1);
+                };
+                if pos > idx {
+                    bail!("第 {} 个阶段的打回目标不能指向后续阶段 `{trimmed}`", idx + 1);
+                }
+                st.rework_target_stage_id = Some(trimmed.to_owned());
+            }
+        }
+    }
+    if let Some(entry) = meta.next_round_entry_stage_id.as_deref() {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() || !stage_ids.iter().any(|id| id == trimmed) {
+            meta.next_round_entry_stage_id = None;
+        } else {
+            meta.next_round_entry_stage_id = Some(trimmed.to_owned());
         }
     }
     meta.builtin = is_builtin_workflow_id(&meta.id);

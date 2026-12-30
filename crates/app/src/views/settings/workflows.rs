@@ -51,6 +51,7 @@ pub(super) struct WorkflowStageDraft {
     pub role_id: String,
     pub gate_mode: GateMode,
     pub max_reworks: u8,
+    pub rework_target_stage_id: Option<String>,
     pub title_input: Entity<InputState>,
     pub artifact_input: Entity<InputState>,
 }
@@ -75,6 +76,8 @@ pub(super) struct WorkflowFormState {
     pub target_scope: RoleScope,
     pub file_path: Option<PathBuf>,
     pub orchestrator_role_id: String,
+    pub loop_enabled: bool,
+    pub next_round_entry_stage_id: Option<String>,
     pub stages: Vec<WorkflowStageDraft>,
     pub selection: WorkflowSelection,
     pub layout_dir: WorkflowLayoutDir,
@@ -136,6 +139,7 @@ fn new_stage_draft(
         role_id: spec.role_id,
         gate_mode: spec.gate_mode,
         max_reworks: spec.max_reworks,
+        rework_target_stage_id: spec.rework_target_stage_id,
         title_input,
         artifact_input,
     }
@@ -240,6 +244,7 @@ impl AioApp {
                     gate_mode: GateMode::AutoAdvance,
                     max_reworks: 2,
                     default_artifact: "01-dev-summary.md".into(),
+                    rework_target_stage_id: None,
                 },
                 window,
                 cx,
@@ -252,6 +257,7 @@ impl AioApp {
                     gate_mode: GateMode::ManualGate,
                     max_reworks: 2,
                     default_artifact: "02-review.md".into(),
+                    rework_target_stage_id: Some("implement".into()),
                 },
                 window,
                 cx,
@@ -263,6 +269,8 @@ impl AioApp {
             target_scope: scope,
             file_path: None,
             orchestrator_role_id: BUILTIN_ROLE_COORDINATOR.to_owned(),
+            loop_enabled: true,
+            next_round_entry_stage_id: None,
             stages: default_stages,
             selection: WorkflowSelection::Orchestrator,
             layout_dir: WorkflowLayoutDir::Horizontal,
@@ -310,6 +318,8 @@ impl AioApp {
             target_scope,
             file_path: (wf.scope == target_scope).then(|| wf.file_path.clone()),
             orchestrator_role_id: wf.meta.orchestrator_role_id.clone(),
+            loop_enabled: wf.meta.loop_enabled,
+            next_round_entry_stage_id: wf.meta.next_round_entry_stage_id.clone(),
             stages,
             selection: WorkflowSelection::Orchestrator,
             layout_dir: WorkflowLayoutDir::Horizontal,
@@ -339,6 +349,7 @@ impl AioApp {
                 gate_mode: GateMode::AutoAdvance,
                 max_reworks: 2,
                 default_artifact: format!("{next_num:02}-deliverable.md"),
+                rework_target_stage_id: None,
             },
             window,
             cx,
@@ -420,6 +431,7 @@ impl AioApp {
                 gate_mode: st.gate_mode,
                 max_reworks: st.max_reworks,
                 default_artifact: st.artifact_input.read(cx).value().trim().to_owned(),
+                rework_target_stage_id: st.rework_target_stage_id.clone(),
             })
             .collect();
         let meta = WorkflowMeta {
@@ -428,6 +440,8 @@ impl AioApp {
             description,
             orchestrator_role_id: form.orchestrator_role_id.clone(),
             stages,
+            loop_enabled: form.loop_enabled,
+            next_round_entry_stage_id: form.next_round_entry_stage_id.clone(),
             builtin: is_builtin_workflow_id(&id),
         };
         let (pid, _) = self.extensions_role_scope();

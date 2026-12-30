@@ -126,6 +126,7 @@ pub struct IterationStageSpec {
     pub gate_mode: GateMode,
     pub max_reworks: u8,
     pub default_artifact: &'static str,
+    pub rework_target_stage_id: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,6 +151,7 @@ pub fn builtin_iteration_templates() -> Vec<IterationTemplate> {
                     gate_mode: GateMode::ManualGate,
                     max_reworks: 2,
                     default_artifact: "01-spec.md",
+                    rework_target_stage_id: None,
                 },
                 IterationStageSpec {
                     id: "implement",
@@ -158,6 +160,7 @@ pub fn builtin_iteration_templates() -> Vec<IterationTemplate> {
                     gate_mode: GateMode::AutoAdvance,
                     max_reworks: 2,
                     default_artifact: "02-dev-summary.md",
+                    rework_target_stage_id: None,
                 },
                 IterationStageSpec {
                     id: "test",
@@ -166,6 +169,7 @@ pub fn builtin_iteration_templates() -> Vec<IterationTemplate> {
                     gate_mode: GateMode::AutoAdvance,
                     max_reworks: 2,
                     default_artifact: "03-test-report.md",
+                    rework_target_stage_id: Some("implement"),
                 },
                 IterationStageSpec {
                     id: "review",
@@ -174,6 +178,7 @@ pub fn builtin_iteration_templates() -> Vec<IterationTemplate> {
                     gate_mode: GateMode::ManualGate,
                     max_reworks: 2,
                     default_artifact: "04-review.md",
+                    rework_target_stage_id: Some("implement"),
                 },
             ],
         },
@@ -189,6 +194,7 @@ pub fn builtin_iteration_templates() -> Vec<IterationTemplate> {
                     gate_mode: GateMode::AutoAdvance,
                     max_reworks: 2,
                     default_artifact: "01-dev-summary.md",
+                    rework_target_stage_id: None,
                 },
                 IterationStageSpec {
                     id: "review",
@@ -197,6 +203,7 @@ pub fn builtin_iteration_templates() -> Vec<IterationTemplate> {
                     gate_mode: GateMode::ManualGate,
                     max_reworks: 2,
                     default_artifact: "02-review.md",
+                    rework_target_stage_id: Some("implement"),
                 },
             ],
         },
@@ -211,6 +218,7 @@ pub fn builtin_iteration_templates() -> Vec<IterationTemplate> {
                 gate_mode: GateMode::ManualGate,
                 max_reworks: 1,
                 default_artifact: "01-review.md",
+                rework_target_stage_id: None,
             }],
         },
     ]
@@ -239,6 +247,8 @@ pub struct IterationStageState {
     pub sub_session_id: Option<String>,
     #[serde(default)]
     pub default_artifact: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rework_target_stage_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artifact_files: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -255,6 +265,26 @@ fn default_max_reworks() -> u8 {
     2
 }
 
+fn default_round_number() -> u32 {
+    1
+}
+
+fn default_iter_loop_enabled() -> bool {
+    true
+}
+
+/// Archived summary of a completed business iteration round before looping into Round `N + 1`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IterationRoundSummary {
+    pub round: u32,
+    pub goal: String,
+    pub completed_at: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifact_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IterationState {
     pub session_id: String,
@@ -262,10 +292,81 @@ pub struct IterationState {
     pub goal: String,
     pub status: IterationStatus,
     pub active_stage_index: usize,
+    #[serde(default = "default_round_number")]
+    pub round: u32,
+    #[serde(default = "default_iter_loop_enabled")]
+    pub loop_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_round_entry_stage_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub round_history: Vec<IterationRoundSummary>,
     pub stages: Vec<IterationStageState>,
     pub artifacts_dir: String,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum PersistedStagesBlob {
+    V2 {
+        stages: Vec<IterationStageState>,
+        #[serde(default = "default_round_number")]
+        round: u32,
+        #[serde(default = "default_iter_loop_enabled")]
+        loop_enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next_round_entry_stage_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        round_history: Vec<IterationRoundSummary>,
+    },
+    LegacyArray(Vec<IterationStageState>),
+}
+
+pub(crate) fn encode_iteration_stages_blob(iter: &IterationState) -> Result<String> {
+    let blob = PersistedStagesBlob::V2 {
+        stages: iter.stages.clone(),
+        round: iter.round,
+        loop_enabled: iter.loop_enabled,
+        next_round_entry_stage_id: iter.next_round_entry_stage_id.clone(),
+        round_history: iter.round_history.clone(),
+    };
+    Ok(serde_json::to_string(&blob)?)
+}
+
+pub(crate) struct DecodedIterationStages {
+    pub stages: Vec<IterationStageState>,
+    pub round: u32,
+    pub loop_enabled: bool,
+    pub next_round_entry_stage_id: Option<String>,
+    pub round_history: Vec<IterationRoundSummary>,
+}
+
+pub(crate) fn decode_iteration_stages_blob(
+    raw: &str,
+) -> serde_json::Result<DecodedIterationStages> {
+    match serde_json::from_str::<PersistedStagesBlob>(raw)? {
+        PersistedStagesBlob::V2 {
+            stages,
+            round,
+            loop_enabled,
+            next_round_entry_stage_id,
+            round_history,
+        } => Ok(DecodedIterationStages {
+            stages,
+            round: round.max(1),
+            loop_enabled,
+            next_round_entry_stage_id,
+            round_history,
+        }),
+        PersistedStagesBlob::LegacyArray(stages) => Ok(DecodedIterationStages {
+            stages,
+            round: 1,
+            loop_enabled: true,
+            next_round_entry_stage_id: None,
+            round_history: Vec::new(),
+        }),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -315,6 +416,7 @@ impl IterationState {
                 status: StageStatus::Pending,
                 sub_session_id: None,
                 default_artifact: spec.default_artifact.clone(),
+                rework_target_stage_id: spec.rework_target_stage_id.clone(),
                 artifact_files: Vec::new(),
                 summary: None,
                 last_feedback: None,
@@ -328,6 +430,10 @@ impl IterationState {
             goal: goal.into(),
             status: IterationStatus::Active,
             active_stage_index: 0,
+            round: 1,
+            loop_enabled: workflow.loop_enabled,
+            next_round_entry_stage_id: workflow.next_round_entry_stage_id.clone(),
+            round_history: Vec::new(),
             stages,
             artifacts_dir: artifacts_dir.to_string_lossy().into_owned(),
             created_at: now.clone(),
@@ -357,6 +463,7 @@ impl IterationState {
                 status: StageStatus::Pending,
                 sub_session_id: None,
                 default_artifact: spec.default_artifact.to_owned(),
+                rework_target_stage_id: spec.rework_target_stage_id.map(str::to_owned),
                 artifact_files: Vec::new(),
                 summary: None,
                 last_feedback: None,
@@ -370,6 +477,10 @@ impl IterationState {
             goal: goal.into().trim().to_owned(),
             status: IterationStatus::Active,
             active_stage_index: 0,
+            round: 1,
+            loop_enabled: true,
+            next_round_entry_stage_id: None,
+            round_history: Vec::new(),
             stages,
             artifacts_dir: artifacts_dir.to_string_lossy().into_owned(),
             created_at: now.clone(),
@@ -621,9 +732,96 @@ impl IterationState {
         }
     }
 
-    /// Finds the best rework target before `stage_idx` (prefers the nearest preceding
-    /// `implementer` stage, otherwise the immediately preceding stage).
-    fn default_rework_target(&self, stage_idx: usize) -> Option<usize> {
+    /// Archives the current round into `round_history` and starts Round `N + 1` of the
+    /// business iteration Loop, keeping all resident role sub-sessions alive so roles retain
+    /// full prior-round context.
+    pub fn start_next_round(
+        &mut self,
+        next_goal: Option<String>,
+        feedback: Option<String>,
+        entry_stage_ref: Option<&str>,
+    ) -> Result<usize> {
+        if self.stages.is_empty() {
+            bail!("当前流程未配置任何阶段");
+        }
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut collected_artifacts = Vec::new();
+        let mut stage_summaries = Vec::new();
+        for st in &self.stages {
+            for f in &st.artifact_files {
+                if !collected_artifacts.contains(f) {
+                    collected_artifacts.push(f.clone());
+                }
+            }
+            if let Some(s) = st.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                stage_summaries.push(format!("{}: {s}", st.title));
+            }
+        }
+        self.round_history.push(IterationRoundSummary {
+            round: self.round,
+            goal: self.goal.clone(),
+            completed_at: now.clone(),
+            artifact_files: collected_artifacts,
+            summary: (!stage_summaries.is_empty()).then(|| stage_summaries.join("；")),
+        });
+
+        let entry_idx = match entry_stage_ref
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(self.next_round_entry_stage_id.as_deref())
+        {
+            Some(ref_str) => self.resolve_stage_index(Some(ref_str)).unwrap_or(0),
+            None => 0,
+        };
+
+        self.round = self.round.saturating_add(1);
+        if let Some(g) = next_goal
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+        {
+            self.goal = g;
+        }
+        let clean_feedback = feedback
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+
+        for (i, st) in self.stages.iter_mut().enumerate() {
+            st.rework_count = 0;
+            st.summary = None;
+            st.started_at = None;
+            st.finished_at = None;
+            st.last_feedback = None;
+            if i < entry_idx {
+                st.status = StageStatus::Skipped;
+            } else {
+                st.status = StageStatus::Pending;
+            }
+        }
+        if let Some(fb) = clean_feedback {
+            self.stages[entry_idx].last_feedback = Some(fb);
+        }
+        self.active_stage_index = entry_idx;
+        self.status = IterationStatus::Active;
+        self.updated_at = now;
+        Ok(entry_idx)
+    }
+
+    /// Resolves the rework target stage index for `stage_idx`, preferring an explicit
+    /// `rework_target_stage_id` (if valid and `<= stage_idx`), then the nearest preceding
+    /// `implementer` stage, and finally the immediately preceding stage.
+    pub fn default_rework_target(&self, stage_idx: usize) -> Option<usize> {
+        if let Some(explicit_id) = self
+            .stages
+            .get(stage_idx)
+            .and_then(|s| s.rework_target_stage_id.as_deref())
+            && let Some(pos) = self
+                .stages
+                .iter()
+                .position(|s| s.id.eq_ignore_ascii_case(explicit_id))
+            && pos <= stage_idx
+        {
+            return Some(pos);
+        }
         if stage_idx == 0 {
             return None;
         }
@@ -709,8 +907,10 @@ pub fn list_iteration_artifacts(artifacts_dir: &Path) -> Vec<String> {
 pub fn build_iteration_orchestrator_context(iter: &IterationState) -> String {
     let mut out = String::from("<iteration_orchestration>\n");
     out.push_str(&format!(
-        "当前会话已开启**会话级迭代编排**（模板：`{}` · 状态：{}）\n",
+        "当前会话已开启**会话级迭代编排**（流程：`{}` · 第 {} 轮{} · 状态：{}）\n",
         iter.template_id,
+        iter.round,
+        if iter.loop_enabled { " · 迭代闭环 Loop" } else { "" },
         iter.status.label_zh()
     ));
     if !iter.goal.is_empty() {
@@ -734,8 +934,13 @@ pub fn build_iteration_orchestrator_context(iter: &IterationState) -> String {
         } else {
             format!(" · 产物 [{}]", st.artifact_files.join(", "))
         };
+        let rework_note = st
+            .rework_target_stage_id
+            .as_deref()
+            .map(|t| format!(" · 打回→`{t}`"))
+            .unwrap_or_default();
         out.push_str(&format!(
-            "{marker} [{idx}] {} (`{}` · 角色 `{}` · {} · 闸门: {} · 返工 {}/{}){}{}\n",
+            "{marker} [{idx}] {} (`{}` · 角色 `{}` · {} · 闸门: {} · 返工 {}/{}{}){}{}\n",
             st.title,
             st.id,
             st.role_id,
@@ -743,6 +948,7 @@ pub fn build_iteration_orchestrator_context(iter: &IterationState) -> String {
             st.gate_mode.label_zh(),
             st.rework_count,
             st.max_reworks,
+            rework_note,
             sub_tag,
             artifacts
         ));

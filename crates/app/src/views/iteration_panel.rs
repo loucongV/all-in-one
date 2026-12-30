@@ -17,10 +17,10 @@ use gpui::{
 use crate::app_view::AioApp;
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_AMBER_BORDER, ACCENT_BLUE, ACCENT_BLUE_BG,
-    ACCENT_BLUE_BORDER, ACCENT_GREEN, ACCENT_RED, BG_CARD, BG_HOVER, BG_INPUT, BG_PANEL,
-    BORDER_STRONG, BORDER_SUBTLE, IconName, RADIUS_MD, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, c,
-    compact_button, compact_danger_button, compact_primary_button, icon, text_caption, text_micro,
-    text_ui, tip,
+    ACCENT_BLUE_BORDER, ACCENT_GREEN, ACCENT_GREEN_BG, ACCENT_GREEN_BORDER, ACCENT_RED, BG_CARD,
+    BG_HOVER, BG_INPUT, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, RADIUS_MD, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY, c, compact_button, compact_danger_button, compact_primary_button,
+    icon, text_caption, text_micro, text_ui, tip,
 };
 use crate::ui::{BadgeTone, badge};
 use crate::views::modals::form_input;
@@ -77,6 +77,10 @@ impl AioApp {
             })
             .unwrap_or_else(|| iter.template_id.clone());
         let sid_disable = iter_sid.clone();
+        let sid_next_round = iter_sid.clone();
+        let sid_finish = iter_sid.clone();
+        let show_next_round_card =
+            iter.status == IterationStatus::Completed && iter.loop_enabled;
         let waiting_stage = (iter.status == IterationStatus::WaitingGate)
             .then(|| iter.stages.get(iter.active_stage_index).cloned())
             .flatten();
@@ -122,6 +126,7 @@ impl AioApp {
                                             .text_color(c(TEXT_PRIMARY))
                                             .child(template_name),
                                     )
+                                    .child(badge(format!("第 {} 轮", iter.round), BadgeTone::Purple))
                                     .child(badge(status_label, status_tone)),
                             )
                             .child(
@@ -144,6 +149,69 @@ impl AioApp {
                             .child(iter.goal.clone()),
                     ),
             )
+            // Next-Round Business Iteration Loop Card (when current round finishes)
+            .when(show_next_round_card, |col| {
+                let next_round_num = iter.round + 1;
+                col.child(
+                    div()
+                        .p_3()
+                        .rounded_lg()
+                        .bg(c(ACCENT_GREEN_BG))
+                        .border_1()
+                        .border_color(c(ACCENT_GREEN_BORDER))
+                        .flex()
+                        .flex_col()
+                        .gap_2p5()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(icon(IconName::RefreshCw, 13.5).text_color(c(ACCENT_GREEN)))
+                                .child(
+                                    div()
+                                        .text_size(text_caption())
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(c(ACCENT_GREEN))
+                                        .child(format!(
+                                            "第 {} 轮已完成 · 可进入第 {} 轮迭代闭环",
+                                            iter.round, next_round_num
+                                        )),
+                                ),
+                        )
+                        .child(form_input(&self.iteration_next_round_input, false))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    compact_primary_button("iter-start-next-round")
+                                        .px_3()
+                                        .icon(IconName::RefreshCw)
+                                        .label(format!("开启第 {next_round_num} 轮迭代"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.start_next_iteration_round_ui(
+                                                sid_next_round.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    compact_button("iter-finish-loop")
+                                        .px_2p5()
+                                        .label("结束编排")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.disable_iteration_for_session(
+                                                sid_finish.clone(),
+                                                cx,
+                                            );
+                                        })),
+                                ),
+                        ),
+                )
+            })
             // Prominent Manual Gate Confirmation Card
             .when_some(waiting_stage, |col, stage| {
                 let sid_approve = iter_sid.clone();
@@ -264,6 +332,66 @@ impl AioApp {
                         )
                     })),
             )
+            // Prior Completed Rounds History
+            .when(!iter.round_history.is_empty(), |col| {
+                col.child(
+                    div()
+                        .p_3()
+                        .rounded_lg()
+                        .bg(c(BG_CARD))
+                        .border_1()
+                        .border_color(c(BORDER_SUBTLE))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(text_caption())
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c(TEXT_SECONDARY))
+                                .child(format!("历史迭代轮次 ({})", iter.round_history.len())),
+                        )
+                        .children(iter.round_history.iter().rev().map(|hist| {
+                            div()
+                                .px_2p5()
+                                .py_2()
+                                .rounded(px(RADIUS_MD))
+                                .bg(c(BG_INPUT))
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_size(text_caption())
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(c(TEXT_PRIMARY))
+                                                .child(format!("第 {} 轮 · {}", hist.round, hist.goal)),
+                                        )
+                                        .when(!hist.artifact_files.is_empty(), |r| {
+                                            r.child(
+                                                div()
+                                                    .text_size(text_micro())
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .child(format!("{} 份产物", hist.artifact_files.len())),
+                                            )
+                                        }),
+                                )
+                                .when_some(hist.summary.clone(), |c_box, sum| {
+                                    c_box.child(
+                                        div()
+                                            .text_size(text_micro())
+                                            .text_color(c(TEXT_MUTED))
+                                            .child(sum),
+                                    )
+                                })
+                        })),
+                )
+            })
             // All Disk Artifacts Directory Card (if any extra files exist)
             .when(!disk_artifacts.is_empty(), |col| {
                 let artifacts_dir = iter.artifacts_dir.clone();
@@ -423,7 +551,21 @@ impl AioApp {
                                     format!("返工 {}/{}", stage.rework_count, stage.max_reworks),
                                     BadgeTone::Amber,
                                 ))
-                            }),
+                            })
+                            .when_some(
+                                iter.default_rework_target(idx)
+                                    .filter(|_| stage.max_reworks > 0)
+                                    .and_then(|ti| iter.stages.get(ti))
+                                    .map(|t| t.title.clone()),
+                                |r, target_title| {
+                                    r.child(
+                                        div()
+                                            .text_size(text_micro())
+                                            .text_color(c(TEXT_MUTED))
+                                            .child(format!("↩ 打回→{target_title}")),
+                                    )
+                                },
+                            ),
                     )
                     .child(
                         div()
