@@ -11,14 +11,15 @@ use aio_workbench::{
 };
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder as _, px,
+    MouseButton, ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Sizable as _,
     button::{Button, ButtonVariants as _},
     input::{InputState, Textarea, TextareaState},
     menu::{DropdownMenu as _, PopupMenuItem},
+    scroll::ScrollableElement as _,
 };
 
 use super::extensions::{ActiveExtensionEditor, ExtensionsSubTab, PendingDelete};
@@ -70,6 +71,7 @@ pub(super) struct RoleEditorInputs {
     pub soul_input: Entity<TextareaState>,
     pub memory_input: Entity<TextareaState>,
     pub preview_cache: MarkdownTextViewCache,
+    pub scroll_handle: ScrollHandle,
 }
 
 impl RoleEditorInputs {
@@ -97,6 +99,7 @@ impl RoleEditorInputs {
                     .placeholder("# Role Memory\n\n- [2026-04-01] 记录长期约定、踩坑与架构结论…")
             }),
             preview_cache: MarkdownTextViewCache::default(),
+            scroll_handle: ScrollHandle::new(),
         }
     }
 }
@@ -188,6 +191,10 @@ impl AioApp {
                 s.set_value("# Role Memory\n", window, cx);
             });
         self.extensions.error = None;
+        self.extensions
+            .role_inputs
+            .scroll_handle
+            .set_offset(gpui::point(px(0.0), px(0.0)));
         self.extensions.editor = Some(ActiveExtensionEditor::RoleForm(RoleFormState {
             original_id: None,
             target_scope: scope,
@@ -246,6 +253,10 @@ impl AioApp {
                 s.set_value(role.memory.clone(), window, cx);
             });
         self.extensions.error = None;
+        self.extensions
+            .role_inputs
+            .scroll_handle
+            .set_offset(gpui::point(px(0.0), px(0.0)));
         self.extensions.editor = Some(ActiveExtensionEditor::RoleForm(RoleFormState {
             original_id: Some(role.meta.id.clone()),
             target_scope,
@@ -1090,203 +1101,213 @@ impl AioApp {
             ))
             .child(
                 div()
-                    .id("ext-role-modal-scroll")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .px_5()
-                    .py_4()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .when_some(error_banner, |col, b| col.child(b))
+                    .relative()
                     .child(
-                        surface_card()
-                            .when(!is_edit, |card| {
-                                card.child(setting_row(
-                                    "角色 ID",
-                                    hint("小写字母、数字、连字符，对应目录名"),
-                                    div().w(px(260.)).max_w_full().child(form_input(
-                                        &self.extensions.role_inputs.id_input,
-                                        false,
-                                    )),
-                                ))
-                                .child(row_divider())
-                            })
-                            .child(setting_row(
-                                "显示名称",
-                                None,
-                                div().w(px(260.)).max_w_full().child(form_input(
-                                    &self.extensions.role_inputs.name_input,
-                                    false,
-                                )),
-                            ))
-                            .child(row_divider())
-                            .child(setting_row(
-                                "职责简介",
-                                None,
-                                div().w(px(360.)).max_w_full().child(form_input(
-                                    &self.extensions.role_inputs.desc_input,
-                                    false,
-                                )),
-                            ))
-                            .child(row_divider())
-                            .child(setting_row("角色定位", None, kind_switcher))
-                            .child(row_divider())
-                            .child(setting_row("标识颜色", None, color_picker))
-                            .child(row_divider())
-                            .child(setting_row(
-                                "自动切换智能体",
-                                hint("切换该角色时自动切换到对应 Agent（空闲会话生效）"),
-                                agent_row,
-                            ))
-                            .child(row_divider())
-                            .child(setting_row(
-                                "自动切换权限模式",
-                                hint("自动映射到目标 Agent 的对应权限挡位"),
-                                mode_switcher,
-                            ))
-                            .child(row_divider())
-                            .child(setting_row(
-                                "推荐模型 / 思考深度",
-                                hint("可选，留空保持会话当前配置"),
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(div().w(px(200.)).child(form_input(
-                                        &self.extensions.role_inputs.model_input,
-                                        false,
-                                    )))
-                                    .child(div().w(px(130.)).child(form_input(
-                                        &self.extensions.role_inputs.thought_input,
-                                        false,
-                                    ))),
-                            ))
-                            .child(row_divider())
+                        div()
+                            .id("ext-role-modal-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.extensions.role_inputs.scroll_handle)
                             .child(
                                 div()
-                                    .px_4()
-                                    .py_3()
+                                    .w_full()
+                                    .px_5()
+                                    .py_4()
                                     .flex()
                                     .flex_col()
-                                    .gap_2()
+                                    .gap_3()
+                                    .when_some(error_banner, |col, b| col.child(b))
                                     .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_2()
-                                            .child(
-                                                segmented_track()
-                                                    .child(
-                                                        segmented_item(
-                                                            "role-doc-soul",
-                                                            is_soul_tab,
-                                                        )
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            if let Some(
-                                                                ActiveExtensionEditor::RoleForm(f),
-                                                            ) = this.extensions.editor.as_mut()
-                                                            {
-                                                                f.doc_tab = RoleDocTab::Soul;
-                                                                cx.notify();
-                                                            }
-                                                        }))
-                                                        .child("角色定义 (SOUL.md)"),
-                                                    )
-                                                    .child(
-                                                        segmented_item(
-                                                            "role-doc-memory",
-                                                            !is_soul_tab,
-                                                        )
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            if let Some(
-                                                                ActiveExtensionEditor::RoleForm(f),
-                                                            ) = this.extensions.editor.as_mut()
-                                                            {
-                                                                f.doc_tab = RoleDocTab::Memory;
-                                                                cx.notify();
-                                                            }
-                                                        }))
-                                                        .child("长期记忆 (MEMORY.md)"),
-                                                    ),
-                                            )
-                                            .child(
-                                                segmented_track()
-                                                    .child(
-                                                        segmented_item(
-                                                            "role-doc-edit",
-                                                            !is_preview,
-                                                        )
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            if let Some(
-                                                                ActiveExtensionEditor::RoleForm(f),
-                                                            ) = this.extensions.editor.as_mut()
-                                                            {
-                                                                f.preview_mode = false;
-                                                                cx.notify();
-                                                            }
-                                                        }))
-                                                        .child("编辑"),
-                                                    )
-                                                    .child(
-                                                        segmented_item(
-                                                            "role-doc-preview",
-                                                            is_preview,
-                                                        )
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            if let Some(
-                                                                ActiveExtensionEditor::RoleForm(f),
-                                                            ) = this.extensions.editor.as_mut()
-                                                            {
-                                                                f.preview_mode = true;
-                                                                cx.notify();
-                                                            }
-                                                        }))
-                                                        .child("预览"),
-                                                    ),
-                                            ),
+                                        surface_card()
+                                            .flex_shrink_0()
+                                            .when(!is_edit, |card| {
+                                                card.child(setting_row(
+                                                    "角色 ID",
+                                                    hint("小写字母、数字、连字符，对应目录名"),
+                                                    div().w(px(260.)).max_w_full().child(form_input(
+                                                        &self.extensions.role_inputs.id_input,
+                                                        false,
+                                                    )),
+                                                ))
+                                                .child(row_divider())
+                                            })
+                                            .child(setting_row(
+                                                "显示名称",
+                                                None,
+                                                div().w(px(260.)).max_w_full().child(form_input(
+                                                    &self.extensions.role_inputs.name_input,
+                                                    false,
+                                                )),
+                                            ))
+                                            .child(row_divider())
+                                            .child(setting_row(
+                                                "职责简介",
+                                                None,
+                                                div().w(px(360.)).max_w_full().child(form_input(
+                                                    &self.extensions.role_inputs.desc_input,
+                                                    false,
+                                                )),
+                                            ))
+                                            .child(row_divider())
+                                            .child(setting_row("角色定位", None, kind_switcher))
+                                            .child(row_divider())
+                                            .child(setting_row("标识颜色", None, color_picker))
+                                            .child(row_divider())
+                                            .child(setting_row(
+                                                "自动切换智能体",
+                                                hint("切换该角色时自动切换到对应 Agent（空闲会话生效）"),
+                                                agent_row,
+                                            ))
+                                            .child(row_divider())
+                                            .child(setting_row(
+                                                "自动切换权限模式",
+                                                hint("自动映射到目标 Agent 的对应权限挡位"),
+                                                mode_switcher,
+                                            ))
+                                            .child(row_divider())
+                                            .child(setting_row(
+                                                "推荐模型 / 思考深度",
+                                                hint("可选，留空保持会话当前配置"),
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(div().w(px(200.)).child(form_input(
+                                                        &self.extensions.role_inputs.model_input,
+                                                        false,
+                                                    )))
+                                                    .child(div().w(px(130.)).child(form_input(
+                                                        &self.extensions.role_inputs.thought_input,
+                                                        false,
+                                                    ))),
+                                            )),
                                     )
-                                    .child(if let Some(preview_el) = doc_preview {
-                                        div()
-                                            .min_h(px(180.0))
-                                            .max_h(px(300.0))
-                                            .id("ext-role-doc-preview-scroll")
-                                            .overflow_y_scroll()
-                                            .rounded(px(RADIUS_MD))
-                                            .bg(c(BG_PANEL))
-                                            .border_1()
-                                            .border_color(c(BORDER_SUBTLE))
+                                    .child(
+                                        surface_card()
+                                            .flex_shrink_0()
                                             .px_4()
                                             .py_3()
-                                            .typo_body()
-                                            .text_color(c(TEXT_PROSE))
-                                            .child(preview_el)
-                                            .into_any_element()
-                                    } else {
-                                        let textarea_state = if is_soul_tab {
-                                            &self.extensions.role_inputs.soul_input
-                                        } else {
-                                            &self.extensions.role_inputs.memory_input
-                                        };
-                                        div()
-                                            .rounded(px(RADIUS_MD))
-                                            .bg(c(BG_INPUT))
-                                            .border_1()
-                                            .border_color(c(BORDER_SUBTLE))
-                                            .px_3()
-                                            .py_2()
+                                            .gap_2()
                                             .child(
-                                                Textarea::new(textarea_state)
-                                                    .appearance(false)
-                                                    .bordered(false)
-                                                    .text_size(text_caption()),
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap_2()
+                                                    .child(
+                                                        segmented_track()
+                                                            .child(
+                                                                segmented_item(
+                                                                    "role-doc-soul",
+                                                                    is_soul_tab,
+                                                                )
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    if let Some(
+                                                                        ActiveExtensionEditor::RoleForm(f),
+                                                                    ) = this.extensions.editor.as_mut()
+                                                                    {
+                                                                        f.doc_tab = RoleDocTab::Soul;
+                                                                        cx.notify();
+                                                                    }
+                                                                }))
+                                                                .child("角色定义 (SOUL.md)"),
+                                                            )
+                                                            .child(
+                                                                segmented_item(
+                                                                    "role-doc-memory",
+                                                                    !is_soul_tab,
+                                                                )
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    if let Some(
+                                                                        ActiveExtensionEditor::RoleForm(f),
+                                                                    ) = this.extensions.editor.as_mut()
+                                                                    {
+                                                                        f.doc_tab = RoleDocTab::Memory;
+                                                                        cx.notify();
+                                                                    }
+                                                                }))
+                                                                .child("长期记忆 (MEMORY.md)"),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        segmented_track()
+                                                            .child(
+                                                                segmented_item(
+                                                                    "role-doc-edit",
+                                                                    !is_preview,
+                                                                )
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    if let Some(
+                                                                        ActiveExtensionEditor::RoleForm(f),
+                                                                    ) = this.extensions.editor.as_mut()
+                                                                    {
+                                                                        f.preview_mode = false;
+                                                                        cx.notify();
+                                                                    }
+                                                                }))
+                                                                .child("编辑"),
+                                                            )
+                                                            .child(
+                                                                segmented_item(
+                                                                    "role-doc-preview",
+                                                                    is_preview,
+                                                                )
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    if let Some(
+                                                                        ActiveExtensionEditor::RoleForm(f),
+                                                                    ) = this.extensions.editor.as_mut()
+                                                                    {
+                                                                        f.preview_mode = true;
+                                                                        cx.notify();
+                                                                    }
+                                                                }))
+                                                                .child("预览"),
+                                                            ),
+                                                    ),
                                             )
-                                            .into_any_element()
-                                    }),
+                                            .child(if let Some(preview_el) = doc_preview {
+                                                div()
+                                                    .min_h(px(200.0))
+                                                    .max_h(px(360.0))
+                                                    .id("ext-role-doc-preview-scroll")
+                                                    .overflow_y_scroll()
+                                                    .rounded(px(RADIUS_MD))
+                                                    .bg(c(BG_PANEL))
+                                                    .border_1()
+                                                    .border_color(c(BORDER_SUBTLE))
+                                                    .px_4()
+                                                    .py_3()
+                                                    .typo_body()
+                                                    .text_color(c(TEXT_PROSE))
+                                                    .child(preview_el)
+                                                    .into_any_element()
+                                            } else {
+                                                let textarea_state = if is_soul_tab {
+                                                    &self.extensions.role_inputs.soul_input
+                                                } else {
+                                                    &self.extensions.role_inputs.memory_input
+                                                };
+                                                div()
+                                                    .rounded(px(RADIUS_MD))
+                                                    .bg(c(BG_INPUT))
+                                                    .border_1()
+                                                    .border_color(c(BORDER_SUBTLE))
+                                                    .px_3()
+                                                    .py_2()
+                                                    .child(
+                                                        Textarea::new(textarea_state)
+                                                            .appearance(false)
+                                                            .bordered(false)
+                                                            .text_size(text_caption()),
+                                                    )
+                                                    .into_any_element()
+                                            }),
+                                    ),
                             ),
-                    ),
+                    )
+                    .vertical_scrollbar(&self.extensions.role_inputs.scroll_handle),
             )
             .child(self.render_extension_modal_footer(
                 "ext-role-cancel",

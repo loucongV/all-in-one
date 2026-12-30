@@ -1738,6 +1738,7 @@ impl AioApp {
                             .when_some(error_banner, |col, b| col.child(b))
                             .child(
                                 surface_card()
+                                    .flex_shrink_0()
                                     .child(setting_row(
                                         "名称",
                                         None,
@@ -1989,6 +1990,7 @@ impl AioApp {
                             .when_some(error_banner, |col, b| col.child(b))
                             .child(
                                 surface_card()
+                                    .flex_shrink_0()
                                     .child(setting_row(
                                         "目录标识",
                                         None,

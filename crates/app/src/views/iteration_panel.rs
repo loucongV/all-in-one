@@ -81,11 +81,14 @@ impl AioApp {
             .min_h_0()
             .id("iteration-panel-scroll")
             .overflow_y_scroll()
-            .p_3p5()
-            .flex()
-            .flex_col()
-            .gap_3()
-            // Summary Card
+            .child(
+                div()
+                    .w_full()
+                    .p_3p5()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    // Summary Card
             .child(
                 div()
                     .p_3()
@@ -310,7 +313,8 @@ impl AioApp {
                             }),
                         )),
                 )
-            })
+            }),
+            )
             .into_any_element()
     }
 
