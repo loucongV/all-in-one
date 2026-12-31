@@ -184,13 +184,34 @@ impl AioApp {
                             .flex()
                             .items_center()
                             .gap_2p5()
-                            .child(
+                            .child({
+                                let refresh_project = project_id.clone();
+                                let refresh_tip = if let Some(err) = active_quota.error.as_deref() {
+                                    format!("{err}\n点击立即重试获取配额")
+                                } else {
+                                    "点击立即刷新配额".to_owned()
+                                };
                                 subtle_chip()
+                                    .id("usage-modal-refresh-quota")
                                     .max_w(px(300.0))
                                     .h(px(24.0))
                                     .px_2p5()
                                     .gap_1p5()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(BG_HOVER)))
                                     .text_size(text_micro())
+                                    .tooltip(move |window, cx| {
+                                        gpui_component::tooltip::Tooltip::new(refresh_tip.clone())
+                                            .build(window, cx)
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.service.refresh_quota_for_scope(
+                                            active_kind,
+                                            refresh_project.as_deref(),
+                                            true,
+                                        );
+                                        cx.notify();
+                                    }))
                                     .child(
                                         div()
                                             .flex_shrink_0()
@@ -198,8 +219,8 @@ impl AioApp {
                                             .rounded_full()
                                             .bg(c(footer_dot_col)),
                                     )
-                                    .child(div().min_w_0().truncate().child(fetched_hint)),
-                            )
+                                    .child(div().min_w_0().truncate().child(fetched_hint))
+                            })
                             .child(
                                 icon_action_trigger("modal-close-usage", false)
                                     .tooltip(tip("关闭 (Esc)"))

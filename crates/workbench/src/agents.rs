@@ -1058,10 +1058,29 @@ impl WorkbenchService {
         let _ = self.events_tx.send(WorkbenchEvent::CliHealthUpdated);
 
         let initial_proxy = self.agent_resolved_proxy(kind, &env);
+        let cached_binary = self
+            .agents
+            .env_reports
+            .read()
+            .unwrap()
+            .get(&scope)
+            .and_then(|r| r.health.installed.then(|| r.health.binary_path.clone()))
+            .flatten()
+            .or_else(|| {
+                self.cached_project_report_for_env(kind, &env)
+                    .and_then(|r| r.health.installed.then_some(r.health.binary_path))
+                    .flatten()
+            });
         let this = self.clone();
         self.runtime.spawn(async move {
             let fetch = async {
-                let binary = this.binary(kind, &env).await?;
+                let binary = match this.binary(kind, &env).await {
+                    Ok(bin) => bin,
+                    Err(err) => match cached_binary {
+                        Some(bin) => bin,
+                        None => return Err(err),
+                    },
+                };
                 this.provider(kind)
                     .fetch_quota(this.agent_target(kind, &env, &binary, "."))
                     .await
@@ -1251,11 +1270,34 @@ impl WorkbenchService {
             let Some(previous) = reports.get_mut(&scope) else {
                 return;
             };
-            if report.health.installed && previous.health.binary_path == report.health.binary_path {
+            let installed = report.health.installed;
+            if installed && previous.health.binary_path == report.health.binary_path {
                 report.health.signed_in = previous.health.signed_in;
                 report.health.tier_name = previous.health.tier_name.take();
             }
             *previous = report;
+            drop(reports);
+            // If Settings just verified this CLI is installed while the quota cache still holds
+            // a stale error (e.g. from before installation/detection), clear and retry quota so
+            // Settings and Usage modal never disagree.
+            let should_retry_quota = if installed {
+                let mut quotas = this.agents.quotas.write().unwrap();
+                if let Some(slot) = quotas.get_mut(&scope)
+                    && !slot.probing
+                    && slot.snapshot.is_none()
+                    && slot.error.is_some()
+                {
+                    slot.error = None;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if should_retry_quota {
+                this.refresh_quota(kind, env, true);
+            }
             let _ = this.events_tx.send(WorkbenchEvent::CliHealthUpdated);
         });
     }
