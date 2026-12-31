@@ -7,13 +7,13 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::Hasher as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use aio_workbench::UiThemeMode;
 use gpui::{
-    AnyElement, App, ClipboardEntry, ClipboardItem, Context, CursorStyle, DispatchPhase,
+    AnyElement, App, AsyncApp, ClipboardEntry, ClipboardItem, Context, CursorStyle, DispatchPhase,
     FontWeight, Global, Image, ImageFormat, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Render, RenderImage,
     ScrollEvent, SharedString, StatefulInteractiveElement, Styled, StyledImage as _, SvgRenderer,
@@ -31,20 +31,31 @@ use crate::theme::{
     TEXT_PRIMARY, TEXT_SECONDARY, active_theme_mode, c, icon, text_caption, text_micro, tip,
 };
 
-const MAX_RENDER_CACHE_ENTRIES: usize = 64;
-const MAX_RENDER_CACHE_BYTES: usize = 128 * 1024 * 1024;
+const MAX_RENDER_CACHE_ENTRIES: usize = 48;
+const MAX_RENDER_CACHE_BYTES: usize = 96 * 1024 * 1024;
 /// Minimum diagrams kept resident regardless of byte budget so multiple large diagrams visible
 /// simultaneously in a single Markdown reply can never evict each other into a reload bounce loop.
 const MIN_RESIDENT_RENDER_ENTRIES: usize = 12;
-const MAX_TILE_CACHE_ENTRIES: usize = 16;
-const MAX_TILE_CACHE_BYTES: usize = 128 * 1024 * 1024;
-const MIN_RESIDENT_TILE_ENTRIES: usize = 4;
-const MAX_VIEW_STATE_ENTRIES: usize = 128;
-/// Overview bitmap caps: keeps Fit cards Retina-sharp (~2.5M physical px = <= 10 MiB RGBA)
+const MAX_TILE_CACHE_ENTRIES: usize = 8;
+const MAX_TILE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const MIN_RESIDENT_TILE_ENTRIES: usize = 2;
+const MAX_VIEW_STATE_ENTRIES: usize = 256;
+/// Maximum concurrent background Mermaid/SVG compile + rasterize jobs so documents containing
+/// dozens of diagrams never saturate CPU cores or starve the GPUI UI thread.
+const MAX_CONCURRENT_RENDER_JOBS: usize = 2;
+/// Maximum concurrent crisp zoom-tile rasterizations (only used for Modal / explicitly zoomed cards).
+const MAX_CONCURRENT_TILE_JOBS: usize = 1;
+/// Hysteresis viewport margins (px) for lazy diagram compilation and offscreen GPU texture culling.
+/// Enter margin triggers background compilation just before a card scrolls into view; larger leave
+/// margin prevents flicker while scrolling near the edge.
+const VIEWPORT_ENTER_OVERSCAN_PX: f32 = 360.0;
+const VIEWPORT_LEAVE_OVERSCAN_PX: f32 = 760.0;
+const PLACEHOLDER_INLINE_HEIGHT_PX: f32 = 180.0;
+/// Overview bitmap caps: keeps Fit cards Retina-sharp (~2.0M physical px = <= 8 MiB RGBA)
 /// without allocating 50-64 MiB textures per large sequence diagram; zoomed crispness is handled
 /// on demand by `TILE_CACHE`.
-const MAX_OVERVIEW_EDGE_PX: f32 = 2560.0;
-const MAX_OVERVIEW_PIXELS: f32 = 2_500_000.0;
+const MAX_OVERVIEW_EDGE_PX: f32 = 2048.0;
+const MAX_OVERVIEW_PIXELS: f32 = 2_000_000.0;
 /// `gpui::SvgRenderer::render_single_frame` internally multiplies the passed scale by 2.0
 /// (`SMOOTH_SVG_SCALE_FACTOR`). Accounting for it avoids 4x (16x area) double-rasterization.
 const GPUI_SVG_INTERNAL_SCALE: f32 = 2.0;
@@ -52,11 +63,8 @@ const GPUI_SVG_INTERNAL_SCALE: f32 = 2.0;
 const MAX_TILE_LOGICAL_EDGE_PX: f32 = 1920.0;
 const MAX_TILE_PIXELS: f32 = 4_500_000.0;
 /// Re-rasterize the visible SVG sub-viewport whenever the cached overview bitmap drops below
-/// 1.5 physical pixels per displayed CSS pixel (covers both giant diagrams at 100% and normal
-/// diagrams zoomed past ~150%).
+/// 1.5 physical pixels per displayed CSS pixel (only when zoomed or inside the Lightbox modal).
 const CRISP_TILE_DPR_THRESHOLD: f32 = 1.5;
-/// Diagrams larger than this source byte length compile & rasterize off the UI thread on cache miss.
-const ASYNC_RENDER_MIN_BYTES: usize = 1200;
 /// Debounce rapid wheel scrolling / zoom stepping into one background crisp tile rasterization.
 const TILE_DEBOUNCE_MS: u64 = 90;
 /// Generous SVG coordinate padding around the cropped `viewBox` when culling offscreen `<text>`.
@@ -182,6 +190,8 @@ struct TileJobState {
 
 #[derive(Clone)]
 enum MermaidRenderOutcome {
+    /// Offscreen or awaiting initial viewport measurement (no background job or GPU texture).
+    Deferred,
     Loading,
     Ready(RenderedMermaid),
     Failed(String),
@@ -225,6 +235,12 @@ struct MermaidViewState {
     /// Last rendered natural SVG dimensions (used by modal keyboard zoom shortcuts).
     last_natural_w: f32,
     last_natural_h: f32,
+    /// Whether `gpui::canvas` prepaint has measured this card at least once.
+    ever_measured: bool,
+    /// Whether this card currently intersects the window viewport (with hysteresis overscan).
+    is_near_viewport: bool,
+    /// Preserved inline canvas height so offscreen culled cards never cause scroll jumps.
+    last_inline_height: f32,
     /// When set on modal open for large diagrams, centers initial pan once real bounds arrive.
     pending_center_on_measure: bool,
     pending_center_y: bool,
@@ -275,7 +291,7 @@ fn image_estimated_bytes(image: &RenderImage) -> usize {
 
 fn outcome_estimated_bytes(outcome: &MermaidRenderOutcome) -> usize {
     match outcome {
-        MermaidRenderOutcome::Loading => 64,
+        MermaidRenderOutcome::Deferred | MermaidRenderOutcome::Loading => 64,
         MermaidRenderOutcome::Ready(r) => image_estimated_bytes(&r.image).saturating_add(r.svg.len()),
         MermaidRenderOutcome::Failed(_) => 256,
     }
@@ -434,11 +450,113 @@ impl BoundedTileCache {
     }
 }
 
+type AsyncNotifyFn = Box<dyn FnOnce(&mut AsyncApp) + Send>;
+
+struct RenderWaiter {
+    state_key: u64,
+    always_visible: bool,
+    notify: AsyncNotifyFn,
+}
+
+struct PendingRenderJob {
+    key: RenderCacheKey,
+    kind: VectorDiagramSourceKind,
+    code: String,
+    mode: UiThemeMode,
+    renderer: SvgRenderer,
+    waiters: Vec<RenderWaiter>,
+}
+
+/// Bounded-concurrency background render scheduler for Mermaid & SVG diagrams.
+/// Caps active rasterization threads at `MAX_CONCURRENT_RENDER_JOBS`, prioritizes the most
+/// recently visible cards (LIFO), coalesces duplicate keys across cards, supersedes stale
+/// pending edits on the same card, and drops jobs whose cards scrolled offscreen before starting.
+#[derive(Default)]
+struct RenderScheduler {
+    active_count: usize,
+    in_flight: HashSet<RenderCacheKey>,
+    pending: VecDeque<PendingRenderJob>,
+    running_waiters: HashMap<RenderCacheKey, Vec<AsyncNotifyFn>>,
+}
+
+impl RenderScheduler {
+    fn enqueue(&mut self, job: PendingRenderJob) -> bool {
+        let key = job.key;
+        if self.in_flight.contains(&key) {
+            if let Some(pos) = self.pending.iter().position(|p| p.key == key) {
+                let mut existing = self.pending.remove(pos).unwrap();
+                for waiter in job.waiters {
+                    existing
+                        .waiters
+                        .retain(|w| w.state_key != waiter.state_key);
+                    existing.waiters.push(waiter);
+                }
+                self.pending.push_front(existing);
+            } else {
+                let entry = self.running_waiters.entry(key).or_default();
+                for waiter in job.waiters {
+                    entry.push(waiter.notify);
+                }
+            }
+            return false;
+        }
+
+        // Supersede any unstarted pending jobs previously queued for the same card(s)
+        // (e.g. rapid typing in live Markdown split preview).
+        let incoming_states: Vec<u64> = job.waiters.iter().map(|w| w.state_key).collect();
+        let mut idx = 0;
+        while idx < self.pending.len() {
+            let became_empty = {
+                let pending_job = &mut self.pending[idx];
+                pending_job
+                    .waiters
+                    .retain(|w| !incoming_states.contains(&w.state_key));
+                pending_job.waiters.is_empty()
+            };
+            if became_empty {
+                let removed = self.pending.remove(idx).unwrap();
+                self.in_flight.remove(&removed.key);
+            } else {
+                idx += 1;
+            }
+        }
+
+        self.in_flight.insert(key);
+        self.pending.push_front(job);
+        if self.active_count < MAX_CONCURRENT_RENDER_JOBS {
+            self.active_count += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn pop_next_candidate(&mut self) -> Option<PendingRenderJob> {
+        match self.pending.pop_front() {
+            Some(job) => Some(job),
+            None => {
+                self.active_count = self.active_count.saturating_sub(1);
+                None
+            }
+        }
+    }
+
+    fn cancel_unstarted(&mut self, key: RenderCacheKey) {
+        self.in_flight.remove(&key);
+        self.running_waiters.remove(&key);
+    }
+
+    fn finish_job(&mut self, key: RenderCacheKey) -> Vec<AsyncNotifyFn> {
+        self.in_flight.remove(&key);
+        self.running_waiters.remove(&key).unwrap_or_default()
+    }
+}
+
 static RENDER_CACHE: LazyLock<Mutex<BoundedMermaidCache>> =
     LazyLock::new(|| Mutex::new(BoundedMermaidCache::default()));
 
-static RENDER_IN_FLIGHT: LazyLock<Mutex<HashSet<RenderCacheKey>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
+static RENDER_SCHEDULER: LazyLock<Mutex<RenderScheduler>> =
+    LazyLock::new(|| Mutex::new(RenderScheduler::default()));
 
 static TILE_CACHE: LazyLock<Mutex<BoundedTileCache>> =
     LazyLock::new(|| Mutex::new(BoundedTileCache::default()));
@@ -446,11 +564,45 @@ static TILE_CACHE: LazyLock<Mutex<BoundedTileCache>> =
 static TILE_JOBS: LazyLock<Mutex<HashMap<TileCacheKey, TileJobState>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+static ACTIVE_TILE_JOBS: AtomicUsize = AtomicUsize::new(0);
+
 static VIEW_STATES: LazyLock<Mutex<BoundedViewStates>> =
     LazyLock::new(|| Mutex::new(BoundedViewStates::default()));
 
 /// Fast-path guard for window-level drag listeners (`0` = no active Mermaid drag).
 static ACTIVE_DRAG_KEY: AtomicU64 = AtomicU64::new(0);
+
+fn compute_viewport_visibility(
+    was_visible: bool,
+    origin_y: f32,
+    height: f32,
+    viewport_h: f32,
+) -> bool {
+    if !origin_y.is_finite()
+        || !height.is_finite()
+        || !viewport_h.is_finite()
+        || viewport_h < 1.0
+    {
+        return true;
+    }
+    let overscan = if was_visible {
+        VIEWPORT_LEAVE_OVERSCAN_PX
+    } else {
+        VIEWPORT_ENTER_OVERSCAN_PX
+    };
+    let bottom = origin_y + height.max(0.0);
+    bottom >= -overscan && origin_y <= viewport_h + overscan
+}
+
+fn is_state_near_viewport(state_key: u64) -> bool {
+    VIEW_STATES
+        .lock()
+        .map(|s| {
+            let st = s.get(state_key);
+            st.is_near_viewport || st.drag.is_some()
+        })
+        .unwrap_or(true)
+}
 
 fn normalize_state_key(raw: u64) -> u64 {
     if raw == 0 { 1 } else { raw }
@@ -1030,19 +1182,20 @@ fn needs_crisp_viewport_tile(rendered: &RenderedMermaid, layout: &MermaidCanvasL
 }
 
 /// Non-blocking viewport tile lookup + debounced background SVG rasterizer.
-/// Never blocks the UI thread: returns `(best_cached_tile, exact_cover)` immediately and schedules
-/// crisp 2× Retina tile rendering on `cx.background_executor()` once dragging settles.
+/// Only runs for `CanvasMode::Modal` or explicitly zoomed inline cards so scrolling through
+/// unzoomed inline previews never locks `TILE_CACHE` or allocates 18 MiB zoom tiles.
 #[allow(clippy::too_many_arguments)]
 fn resolve_viewport_tile_async<V: 'static>(
     state_key: u64,
     render_key: RenderCacheKey,
     rendered: &RenderedMermaid,
     layout: &MermaidCanvasLayout,
+    allow_crisp_tile: bool,
     is_dragging: bool,
     svg_renderer: &SvgRenderer,
     cx: &mut Context<V>,
 ) -> (Option<CachedViewportTile>, bool) {
-    if !needs_crisp_viewport_tile(rendered, layout) {
+    if !allow_crisp_tile || !needs_crisp_viewport_tile(rendered, layout) {
         return (None, false);
     }
     let scale_bucket = tile_scale_bucket(layout.display_w, rendered.width);
@@ -1114,7 +1267,7 @@ fn resolve_viewport_tile_async<V: 'static>(
         if !debounce.is_zero() {
             cx.background_executor().timer(debounce).await;
         }
-        // Claim execution slot atomically; bail if superseded or another job started.
+        // Claim execution slot atomically and respect `MAX_CONCURRENT_TILE_JOBS`.
         let claimed = TILE_JOBS
             .lock()
             .ok()
@@ -1123,6 +1276,15 @@ fn resolve_viewport_tile_async<V: 'static>(
                     return false;
                 };
                 if job.seq != schedule_seq || job.running {
+                    return false;
+                }
+                let prev = ACTIVE_TILE_JOBS
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                        (cur < MAX_CONCURRENT_TILE_JOBS).then_some(cur + 1)
+                    });
+                if prev.is_err() {
+                    // Another tile is currently rendering; reset requested bucket so next paint retries.
+                    job.requested_scale_bucket = 0;
                     return false;
                 }
                 job.running = true;
@@ -1150,6 +1312,8 @@ fn resolve_viewport_tile_async<V: 'static>(
                     .ok()
             })
             .await;
+
+        ACTIVE_TILE_JOBS.fetch_sub(1, Ordering::AcqRel);
 
         let still_active = if let Ok(mut jobs) = TILE_JOBS.lock()
             && let Some(job) = jobs.get_mut(&tile_key)
@@ -1451,13 +1615,15 @@ fn get_cached_render(
     (key, hit)
 }
 
-/// Returns the cached diagram immediately; compiles small diagrams inline (< 10ms) and offloads
-/// large diagrams (`> ASYNC_RENDER_MIN_BYTES`, such as 200+ node Mindmaps or complex SVGs) onto
-/// the background executor so scrolling and opening modals never freeze the UI thread.
+/// Returns the cached diagram immediately; ALL cache misses compile and rasterize off the UI
+/// thread through `RENDER_SCHEDULER` (bounded to `MAX_CONCURRENT_RENDER_JOBS = 2`) so opening or
+/// scrolling documents with dozens of Mermaid/SVG blocks never freezes the UI thread.
 fn get_or_render_async<V: 'static>(
     kind: VectorDiagramSourceKind,
     code: &str,
     mode: UiThemeMode,
+    state_key: u64,
+    always_visible: bool,
     svg_renderer: &SvgRenderer,
     cx: &mut Context<V>,
 ) -> (RenderCacheKey, MermaidRenderOutcome) {
@@ -1466,49 +1632,91 @@ fn get_or_render_async<V: 'static>(
         return (key, outcome);
     }
 
-    if code.len() <= ASYNC_RENDER_MIN_BYTES {
-        let outcome = compile_and_rasterize_overview(kind, code, mode, svg_renderer);
-        let evicted = RENDER_CACHE
-            .lock()
-            .ok()
-            .map(|mut cache| cache.insert(key, outcome.clone()))
-            .unwrap_or_default();
-        for img in evicted {
-            cx.drop_image(img, None);
-        }
-        return (key, outcome);
-    }
+    let weak = cx.entity().downgrade();
+    let notify: AsyncNotifyFn = Box::new(move |cx: &mut AsyncApp| {
+        let _ = weak.update(cx, |_, cx| cx.notify());
+    });
+    let job = PendingRenderJob {
+        key,
+        kind,
+        code: code.to_owned(),
+        mode,
+        renderer: svg_renderer.clone(),
+        waiters: vec![RenderWaiter {
+            state_key,
+            always_visible,
+            notify,
+        }],
+    };
 
-    let should_spawn = RENDER_IN_FLIGHT
+    let should_spawn = RENDER_SCHEDULER
         .lock()
         .ok()
-        .is_some_and(|mut set| set.insert(key));
+        .is_some_and(|mut sched| sched.enqueue(job));
+
     if should_spawn {
-        let owned_code = code.to_owned();
-        let renderer = svg_renderer.clone();
-        cx.spawn(async move |this, cx| {
-            let outcome = cx
-                .background_executor()
-                .spawn(async move {
-                    compile_and_rasterize_overview(kind, &owned_code, mode, &renderer)
-                })
-                .await;
-            let evicted = RENDER_CACHE
-                .lock()
-                .ok()
-                .map(|mut cache| cache.insert(key, outcome))
-                .unwrap_or_default();
-            if let Ok(mut set) = RENDER_IN_FLIGHT.lock() {
-                set.remove(&key);
-            }
-            if !evicted.is_empty() {
-                cx.update(|cx| {
-                    for img in evicted {
-                        cx.drop_image(img, None);
+        cx.spawn(async move |_this, cx| {
+            loop {
+                let next_job = RENDER_SCHEDULER
+                    .lock()
+                    .ok()
+                    .and_then(|mut sched| sched.pop_next_candidate());
+                let Some(job) = next_job else {
+                    break;
+                };
+
+                // Skip unstarted jobs whose cards have all scrolled offscreen before execution.
+                let still_needed = job
+                    .waiters
+                    .iter()
+                    .any(|w| w.always_visible || is_state_near_viewport(w.state_key));
+                if !still_needed {
+                    if let Ok(mut sched) = RENDER_SCHEDULER.lock() {
+                        sched.cancel_unstarted(job.key);
                     }
-                });
+                    continue;
+                }
+
+                let job_key = job.key;
+                let job_kind = job.kind;
+                let job_code = job.code;
+                let job_mode = job.mode;
+                let job_renderer = job.renderer;
+
+                let outcome = cx
+                    .background_executor()
+                    .spawn(async move {
+                        compile_and_rasterize_overview(job_kind, &job_code, job_mode, &job_renderer)
+                    })
+                    .await;
+
+                let evicted = RENDER_CACHE
+                    .lock()
+                    .ok()
+                    .map(|mut cache| cache.insert(job_key, outcome))
+                    .unwrap_or_default();
+
+                let extra_waiters = RENDER_SCHEDULER
+                    .lock()
+                    .ok()
+                    .map(|mut sched| sched.finish_job(job_key))
+                    .unwrap_or_default();
+
+                if !evicted.is_empty() {
+                    cx.update(|cx| {
+                        for img in evicted {
+                            cx.drop_image(img, None);
+                        }
+                    });
+                }
+
+                for waiter in job.waiters {
+                    (waiter.notify)(cx);
+                }
+                for notify_fn in extra_waiters {
+                    notify_fn(cx);
+                }
             }
-            let _ = this.update(cx, |_, cx| cx.notify());
         })
         .detach();
     }
@@ -2328,6 +2536,79 @@ fn spawn_copy_svg_as_image<V: 'static>(
     .detach();
 }
 
+/// Lightweight bounds/visibility probe attached to `Deferred` / `Loading` placeholders so cards
+/// compile lazily only once they approach the viewport, and never lock `VIEW_STATES` while far offscreen.
+fn render_visibility_probe_canvas<V: 'static>(
+    state_key: u64,
+    canvas_mode: CanvasMode,
+    view_state: MermaidViewState,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    let prev_ever_measured = view_state.ever_measured;
+    let prev_near_vp = view_state.is_near_viewport;
+    let prev_w = view_state.viewport_width;
+    let prev_h = view_state.viewport_height;
+    let weak_for_probe = cx.entity().downgrade();
+
+    gpui::canvas(
+        move |bounds, window, _cx| {
+            let ox = f32::from(bounds.origin.x);
+            let oy = f32::from(bounds.origin.y);
+            let w = f32::from(bounds.size.width);
+            let h = f32::from(bounds.size.height);
+            let win_h = f32::from(window.viewport_size().height);
+            let near_vp = if canvas_mode == CanvasMode::Modal {
+                true
+            } else {
+                compute_viewport_visibility(prev_near_vp, oy, h, win_h)
+            };
+
+            // Fast-path: card was already measured offscreen and is still offscreen — zero locks!
+            if prev_ever_measured && !prev_near_vp && !near_vp {
+                return;
+            }
+
+            let visibility_changed = !prev_ever_measured || near_vp != prev_near_vp;
+            let w_changed = w > 60.0 && (w - prev_w).abs() > 1.0;
+            let h_changed =
+                canvas_mode == CanvasMode::Modal && h > 100.0 && (h - prev_h).abs() > 1.0;
+            if !visibility_changed && !w_changed && !h_changed {
+                return;
+            }
+
+            update_view_state(state_key, |st| {
+                st.ever_measured = true;
+                st.is_near_viewport = near_vp;
+                if near_vp {
+                    st.viewport_origin_x = ox;
+                    st.viewport_origin_y = oy;
+                }
+                if w_changed {
+                    st.viewport_width = w;
+                }
+                if h_changed {
+                    st.viewport_height = h;
+                }
+            });
+
+            // Only trigger re-render if card entered/left visibility (never spam notify when
+            // transitioning from unmeasured -> offscreen).
+            let should_notify =
+                (visibility_changed && (near_vp || prev_near_vp)) || (near_vp && (w_changed || h_changed));
+            if should_notify {
+                let weak = weak_for_probe.clone();
+                window.on_next_frame(move |_, cx| {
+                    let _ = weak.update(cx, |_, cx| cx.notify());
+                });
+            }
+        },
+        |_bounds, _, _window, _cx| {},
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_mermaid_canvas<V: 'static>(
     id_prefix: &SharedString,
@@ -2355,8 +2636,14 @@ fn render_mermaid_canvas<V: 'static>(
     };
 
     match (outcome, showing_source) {
-        (MermaidRenderOutcome::Loading, false) => {
-            let mut loading = div()
+        (MermaidRenderOutcome::Deferred, false) => {
+            let placeholder_h = if view_state.last_inline_height >= MIN_VIEWPORT_H_PX {
+                view_state.last_inline_height
+            } else {
+                PLACEHOLDER_INLINE_HEIGHT_PX
+            };
+            let mut deferred = div()
+                .relative()
                 .w_full()
                 .min_w_0()
                 .bg(diagram_surface_bg)
@@ -2366,21 +2653,60 @@ fn render_mermaid_canvas<V: 'static>(
                 .gap_2()
                 .text_size(text_caption())
                 .text_color(c(TEXT_MUTED))
+                .child(render_visibility_probe_canvas(
+                    state_key,
+                    canvas_mode,
+                    view_state,
+                    cx,
+                ))
+                .child(icon(IconName::GitBranch, 13.0).text_color(c(TEXT_MUTED)))
+                .child("滚动至可见区域时自动渲染图表");
+            deferred = match canvas_mode {
+                CanvasMode::Inline => deferred.h(px(placeholder_h)),
+                CanvasMode::Modal => deferred.flex_1().min_h(px(200.0)),
+            };
+            deferred.into_any_element()
+        }
+        (MermaidRenderOutcome::Loading, false) => {
+            let placeholder_h = if view_state.last_inline_height >= MIN_VIEWPORT_H_PX {
+                view_state.last_inline_height
+            } else {
+                PLACEHOLDER_INLINE_HEIGHT_PX
+            };
+            let mut loading = div()
+                .relative()
+                .w_full()
+                .min_w_0()
+                .bg(diagram_surface_bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .text_size(text_caption())
+                .text_color(c(TEXT_MUTED))
+                .child(render_visibility_probe_canvas(
+                    state_key,
+                    canvas_mode,
+                    view_state,
+                    cx,
+                ))
                 .child(icon(IconName::GitBranch, 13.0).text_color(c(ACCENT_BLUE)))
-                .child("正在后台渲染大型图表…");
+                .child("正在后台渲染图表…");
             loading = match canvas_mode {
-                CanvasMode::Inline => loading.h(px(160.0)),
+                CanvasMode::Inline => loading.h(px(placeholder_h)),
                 CanvasMode::Modal => loading.flex_1().min_h(px(200.0)),
             };
             loading.into_any_element()
         }
         (MermaidRenderOutcome::Ready(rendered), false) => {
             let is_dragging = view_state.drag.is_some();
+            let allow_crisp_tile = canvas_mode == CanvasMode::Modal || view_state.zoom.is_some();
             let (crisp_tile, tile_exact_cover) = resolve_viewport_tile_async(
                 state_key,
                 render_key,
                 rendered,
                 &canvas_layout,
+                allow_crisp_tile,
                 is_dragging,
                 svg_renderer,
                 cx,
@@ -2457,6 +2783,10 @@ fn render_mermaid_canvas<V: 'static>(
             let prev_oy = view_state.viewport_origin_y;
             let prev_w = view_state.viewport_width;
             let prev_h = view_state.viewport_height;
+            let prev_ever_measured = view_state.ever_measured;
+            let prev_near_vp = view_state.is_near_viewport;
+            let prev_inline_h = view_state.last_inline_height;
+            let rendered_inline_h = canvas_layout.viewport_h;
             let pending_center = view_state.pending_center_on_measure;
 
             // When an exact-cover crisp tile is ready, paint it alone for razor-sharp output.
@@ -2525,6 +2855,28 @@ fn render_mermaid_canvas<V: 'static>(
                             );
                         });
                         cx.notify();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |_, _, _, cx| {
+                        if ACTIVE_DRAG_KEY.load(Ordering::Relaxed) != state_key {
+                            return;
+                        }
+                        clear_active_drag_key(state_key);
+                        cx.stop_propagation();
+                        let mut changed = false;
+                        update_view_state(state_key, |st| {
+                            changed = finish_canvas_drag_for_mode(
+                                st,
+                                canvas_mode,
+                                natural_w,
+                                natural_h,
+                            );
+                        });
+                        if changed {
+                            cx.notify();
+                        }
                     }),
                 )
                 .on_scroll(cx.listener(move |_, ev: &ScrollEvent, _, cx| {
@@ -2615,8 +2967,8 @@ fn render_mermaid_canvas<V: 'static>(
                         }
                     }
                 }))
-                // Bounds probe + window-level drag tracking so panning continues smoothly
-                // even when the pointer temporarily leaves the canvas bounds.
+                // Bounds + visibility probe; window-level drag tracking is registered ONLY while
+                // this card is actively being dragged so idle diagrams register 0 global listeners.
                 .child(
                     gpui::canvas(
                         move |bounds, window, _cx| {
@@ -2624,8 +2976,20 @@ fn render_mermaid_canvas<V: 'static>(
                             let oy = f32::from(bounds.origin.y);
                             let w = f32::from(bounds.size.width);
                             let h = f32::from(bounds.size.height);
+                            let win_h = f32::from(window.viewport_size().height);
                             let height_matters = canvas_mode == CanvasMode::Modal;
+                            let near_vp = if canvas_mode == CanvasMode::Modal || is_dragging {
+                                true
+                            } else {
+                                compute_viewport_visibility(prev_near_vp, oy, h, win_h)
+                            };
+                            let visibility_changed = !prev_ever_measured || near_vp != prev_near_vp;
+                            let inline_h_changed = canvas_mode == CanvasMode::Inline
+                                && (rendered_inline_h - prev_inline_h).abs() > 1.0;
+
                             if !pending_center
+                                && !visibility_changed
+                                && !inline_h_changed
                                 && (ox - prev_ox).abs() <= 0.5
                                 && (oy - prev_oy).abs() <= 0.5
                                 && (w - prev_w).abs() <= 1.0
@@ -2635,6 +2999,11 @@ fn render_mermaid_canvas<V: 'static>(
                             }
                             let mut size_changed = false;
                             update_view_state(state_key, |st| {
+                                st.ever_measured = true;
+                                st.is_near_viewport = near_vp;
+                                if canvas_mode == CanvasMode::Inline {
+                                    st.last_inline_height = rendered_inline_h;
+                                }
                                 st.viewport_origin_x = ox;
                                 st.viewport_origin_y = oy;
                                 st.last_natural_w = natural_w;
@@ -2678,7 +3047,9 @@ fn render_mermaid_canvas<V: 'static>(
                                     size_changed = true;
                                 }
                             });
-                            if size_changed {
+                            let should_notify = size_changed
+                                || (canvas_mode == CanvasMode::Inline && !near_vp && (prev_near_vp || !prev_ever_measured));
+                            if should_notify {
                                 let weak = weak_for_probe.clone();
                                 window.on_next_frame(move |_, cx| {
                                     let _ = weak.update(cx, |_, cx| cx.notify());
@@ -2686,6 +3057,9 @@ fn render_mermaid_canvas<V: 'static>(
                             }
                         },
                         move |_bounds, _, window, _cx| {
+                            if !is_dragging {
+                                return;
+                            }
                             let weak_move = weak_for_drag.clone();
                             window.on_mouse_event(
                                 move |ev: &MouseMoveEvent, phase, _window, cx| {
@@ -2904,12 +3278,49 @@ fn render_vector_card<V: 'static>(
     let trimmed = source.trim();
     let mode = active_theme_mode();
     let svg_renderer = cx.svg_renderer();
-    let (render_key, outcome) = get_or_render_async(kind, trimmed, mode, &svg_renderer, cx);
 
     // Key view state by stable `card_id` so live edits / streaming updates preserve zoom & pan
     // instead of thrashing `VIEW_STATES`.
     let state_key = normalize_state_key(hash_value(&card_id.as_ref()));
     let view_state = read_view_state(state_key);
+    let always_visible = canvas_mode == CanvasMode::Modal;
+    let is_actively_visible = always_visible
+        || view_state.drag.is_some()
+        || (view_state.ever_measured && view_state.is_near_viewport);
+
+    // Viewport-gated lazy rendering + offscreen paint culling:
+    // - Actively visible cards (or Modal panes) hit cache or enqueue on the bounded 2-worker pool.
+    // - Unmeasured inline cards perform a zero-cost cache read only (no compile until prepaint
+    //   confirms the card is within `VIEWPORT_ENTER_OVERSCAN_PX` of the screen).
+    // - Offscreen inline cards skip cache touch, compilation, and GPU texture painting altogether,
+    //   preserving their measured height to guarantee zero scroll jumps and zero cache thrashing.
+    let (render_key, outcome) = if is_actively_visible {
+        get_or_render_async(
+            kind,
+            trimmed,
+            mode,
+            state_key,
+            always_visible,
+            &svg_renderer,
+            cx,
+        )
+    } else if !view_state.ever_measured {
+        let (key, hit) = get_cached_render(kind, trimmed, mode);
+        (key, hit.unwrap_or(MermaidRenderOutcome::Deferred))
+    } else {
+        let is_light = match kind {
+            VectorDiagramSourceKind::Mermaid => mode == UiThemeMode::Light,
+            VectorDiagramSourceKind::Svg => false,
+        };
+        let key = RenderCacheKey {
+            kind,
+            code_hash: 0,
+            code_len: trimmed.len(),
+            is_light,
+        };
+        (key, MermaidRenderOutcome::Deferred)
+    };
+
     let is_copied = view_state
         .copied_until
         .is_some_and(|until| Instant::now() < until);
@@ -2917,7 +3328,7 @@ fn render_vector_card<V: 'static>(
     let canvas_is_light = resolve_canvas_is_light(kind, mode, view_state.svg_light_canvas);
 
     let (kind_label, natural_dims, render_error) = match &outcome {
-        MermaidRenderOutcome::Loading => (None, None, None),
+        MermaidRenderOutcome::Deferred | MermaidRenderOutcome::Loading => (None, None, None),
         MermaidRenderOutcome::Ready(r) => (Some(r.kind_label), Some((r.width, r.height)), None),
         MermaidRenderOutcome::Failed(err) => (None, None, Some(err.clone())),
     };
@@ -3382,10 +3793,11 @@ fn render_vector_modal<V: 'static>(
     let trimmed = source.trim();
     let mode = active_theme_mode();
     let svg_renderer = cx.svg_renderer();
-    let (render_key, outcome) = get_or_render_async(kind, trimmed, mode, &svg_renderer, cx);
-
     let id_prefix = SharedString::from(MODAL_CARD_ID);
     let state_key = modal_state_key();
+    let (render_key, outcome) =
+        get_or_render_async(kind, trimmed, mode, state_key, true, &svg_renderer, cx);
+
     let view_state = read_view_state(state_key);
     let is_copied = view_state
         .copied_until
@@ -3393,7 +3805,7 @@ fn render_vector_modal<V: 'static>(
     let canvas_is_light = resolve_canvas_is_light(kind, mode, view_state.svg_light_canvas);
 
     let (kind_label, natural_dims, render_error) = match &outcome {
-        MermaidRenderOutcome::Loading => (None, None, None),
+        MermaidRenderOutcome::Deferred | MermaidRenderOutcome::Loading => (None, None, None),
         MermaidRenderOutcome::Ready(r) => (Some(r.kind_label), Some((r.width, r.height)), None),
         MermaidRenderOutcome::Failed(err) => (None, None, Some(err.clone())),
     };
@@ -4201,5 +4613,87 @@ mod tests {
 
         let png = encode_rgba_to_png(&rgba, 2, 1).expect("png bytes");
         assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    #[test]
+    fn viewport_visibility_applies_hysteresis_without_edge_oscillation() {
+        let win_h = 900.0;
+        // Inside viewport -> visible.
+        assert!(compute_viewport_visibility(false, 120.0, 260.0, win_h));
+        // Just inside enter overscan (900 + 360 = 1260) -> enters visibility.
+        assert!(compute_viewport_visibility(false, 1200.0, 180.0, win_h));
+        // Beyond enter overscan -> stays deferred.
+        assert!(!compute_viewport_visibility(false, 1300.0, 180.0, win_h));
+        // Already visible at 1400 (between enter 1260 and leave 1660) -> stays visible (hysteresis).
+        assert!(compute_viewport_visibility(true, 1400.0, 180.0, win_h));
+        // Far below leave overscan -> culled offscreen.
+        assert!(!compute_viewport_visibility(true, 1720.0, 180.0, win_h));
+        // Far above viewport -> culled offscreen.
+        assert!(!compute_viewport_visibility(true, -1100.0, 180.0, win_h));
+    }
+
+    #[test]
+    fn render_scheduler_caps_concurrency_dedups_and_supersedes_stale_card_edits() {
+        let mut sched = RenderScheduler::default();
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let make_job = |hash: u64, state_key: u64| PendingRenderJob {
+            key: RenderCacheKey {
+                kind: VectorDiagramSourceKind::Mermaid,
+                code_hash: hash,
+                code_len: 32,
+                is_light: false,
+            },
+            kind: VectorDiagramSourceKind::Mermaid,
+            code: format!("flowchart LR\n A{hash}-->B"),
+            mode: UiThemeMode::Dark,
+            renderer: renderer.clone(),
+            waiters: vec![RenderWaiter {
+                state_key,
+                always_visible: false,
+                notify: Box::new(|_| {}),
+            }],
+        };
+
+        // First two distinct jobs spawn workers up to MAX_CONCURRENT_RENDER_JOBS (2).
+        assert!(sched.enqueue(make_job(1, 101)));
+        assert!(sched.enqueue(make_job(2, 102)));
+        // Third & fourth queue without spawning extra workers.
+        assert!(!sched.enqueue(make_job(3, 103)));
+        assert!(!sched.enqueue(make_job(4, 104)));
+        assert_eq!(sched.active_count, MAX_CONCURRENT_RENDER_JOBS);
+
+        // Editing card 103 before its pending job starts supersedes hash 3 with hash 30.
+        assert!(!sched.enqueue(make_job(30, 103)));
+        assert!(!sched.in_flight.contains(&RenderCacheKey {
+            kind: VectorDiagramSourceKind::Mermaid,
+            code_hash: 3,
+            code_len: 32,
+            is_light: false,
+        }));
+        assert!(sched.in_flight.contains(&RenderCacheKey {
+            kind: VectorDiagramSourceKind::Mermaid,
+            code_hash: 30,
+            code_len: 32,
+            is_light: false,
+        }));
+
+        // Duplicate diagram key on another card coalesces waiters instead of duplicating jobs.
+        assert!(!sched.enqueue(make_job(30, 105)));
+        let top = sched.pop_next_candidate().expect("LIFO top job");
+        assert_eq!(top.key.code_hash, 30);
+        assert_eq!(top.waiters.len(), 2);
+
+        // Draining remaining jobs decrements active_count cleanly when empty.
+        let mut drained = vec![top.key.code_hash];
+        while let Some(j) = sched.pop_next_candidate() {
+            drained.push(j.key.code_hash);
+            sched.finish_job(j.key);
+        }
+        sched.finish_job(top.key);
+        assert_eq!(drained, vec![30, 4, 2, 1]);
+        // One worker already exited when pop_next_candidate returned None; second exits now.
+        assert!(sched.pop_next_candidate().is_none());
+        assert_eq!(sched.active_count, 0);
+        assert!(sched.in_flight.is_empty());
     }
 }
