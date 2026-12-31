@@ -3853,42 +3853,36 @@ impl AioApp {
                     .items_center()
                     .gap_1p5()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        segmented_track()
-                            .child(
-                                segmented_item(
-                                    "wf-layout-h",
-                                    layout_dir == WorkflowLayoutDir::Horizontal,
-                                )
-                                .tooltip(tip("自动整理为横向流程图并居中适配"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.auto_arrange_workflow_canvas(
-                                        WorkflowLayoutDir::Horizontal,
-                                        cx,
-                                    );
-                                }))
-                                .child("整理横向"),
-                            )
-                            .child(
-                                segmented_item(
-                                    "wf-layout-v",
-                                    layout_dir == WorkflowLayoutDir::Vertical,
-                                )
-                                .tooltip(tip("自动整理为纵向流程图并居中适配"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.auto_arrange_workflow_canvas(
-                                        WorkflowLayoutDir::Vertical,
-                                        cx,
-                                    );
-                                }))
-                                .child("整理纵向"),
+                    .child({
+                        let (next_dir, next_icon, next_label, next_tip) = match layout_dir {
+                            WorkflowLayoutDir::Horizontal => (
+                                WorkflowLayoutDir::Vertical,
+                                IconName::ArrowDown,
+                                "整理纵向",
+                                "自动整理为纵向流程图并居中适配",
                             ),
-                    )
+                            WorkflowLayoutDir::Vertical => (
+                                WorkflowLayoutDir::Horizontal,
+                                IconName::ArrowRight,
+                                "整理横向",
+                                "自动整理为横向流程图并居中适配",
+                            ),
+                        };
+                        compact_button("wf-layout-toggle")
+                            .px_2p5()
+                            .icon(next_icon)
+                            .label(next_label)
+                            .tooltip(next_tip)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.auto_arrange_workflow_canvas(next_dir, cx);
+                            }))
+                    })
                     .child(
                         compact_button("wf-canvas-fit-dock")
-                            .px_2()
+                            .px_2p5()
                             .icon(IconName::Focus)
                             .label("适应画布")
+                            .tooltip("缩放并居中适配全部节点")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.fit_workflow_canvas_view(cx);
                             })),
