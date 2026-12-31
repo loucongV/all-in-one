@@ -133,85 +133,96 @@ impl WireTracker {
 pub(crate) struct KimiSessionClient {
     inner: Arc<AcpClient>,
     tracker: Arc<WireTracker>,
+    outer_tx: mpsc::UnboundedSender<AgentEvent>,
+    /// Held until `start()` synchronously drains replay + `SessionInitialized` into `outer_tx`,
+    /// preserving `AgentClient::start`'s contract that callers can `try_recv()` immediately.
+    pending_inner_rx: AsyncMutex<Option<mpsc::UnboundedReceiver<AgentEvent>>>,
+}
+
+fn spawn_kimi_event_forwarder(
+    mut inner_events: mpsc::UnboundedReceiver<AgentEvent>,
+    outer_tx: mpsc::UnboundedSender<AgentEvent>,
+    bg_tracker: Arc<WireTracker>,
+) {
+    tokio::spawn(async move {
+        while let Some(ev) = inner_events.recv().await {
+            match ev {
+                AgentEvent::SessionInitialized { ref session_id, .. } => {
+                    let sid = session_id.clone();
+                    bg_tracker.set_active_session(&sid);
+                    if outer_tx.send(ev).is_err() {
+                        break;
+                    }
+                    if let Some(delta) = bg_tracker.poll_usage_delta(&sid, false).await {
+                        let _ = outer_tx.send(AgentEvent::UsageUpdated {
+                            context: delta.context,
+                            turn_usage: None,
+                        });
+                    }
+                }
+                AgentEvent::SessionPersisted { ref session_id } => {
+                    bg_tracker.set_active_session(session_id);
+                    if outer_tx.send(ev).is_err() {
+                        break;
+                    }
+                }
+                AgentEvent::TurnFinished {
+                    stop_reason,
+                    usage,
+                    empty_reply,
+                } => {
+                    let enriched_usage = if usage.is_some() {
+                        usage
+                    } else if let Some(sid) = bg_tracker.active_session() {
+                        if let Some(delta) = bg_tracker.poll_usage_delta(&sid, true).await {
+                            let _ = outer_tx.send(AgentEvent::UsageUpdated {
+                                context: delta.context,
+                                turn_usage: Some(delta.turn_usage),
+                            });
+                            Some(delta.turn_usage)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if outer_tx
+                        .send(AgentEvent::TurnFinished {
+                            stop_reason,
+                            usage: enriched_usage,
+                            empty_reply,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                other => {
+                    if outer_tx.send(other).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
 }
 
 impl KimiSessionClient {
     pub(crate) fn wrap(
         inner: Arc<AcpClient>,
-        mut inner_events: mpsc::UnboundedReceiver<AgentEvent>,
+        inner_events: mpsc::UnboundedReceiver<AgentEvent>,
         env: ExecutionEnv,
     ) -> Connection {
         let tracker = Arc::new(WireTracker::new(env));
         let (outer_tx, outer_rx) = mpsc::unbounded_channel();
-        let bg_tracker = Arc::clone(&tracker);
-
-        tokio::spawn(async move {
-            while let Some(ev) = inner_events.recv().await {
-                match ev {
-                    AgentEvent::SessionInitialized { ref session_id, .. } => {
-                        let sid = session_id.clone();
-                        bg_tracker.set_active_session(&sid);
-                        if outer_tx.send(ev).is_err() {
-                            break;
-                        }
-                        // Sync cursor to the end of existing wire history and hydrate current
-                        // context occupancy immediately on resumed sessions without double-counting
-                        // historical turns into `token_usage_daily`.
-                        if let Some(delta) = bg_tracker.poll_usage_delta(&sid, false).await {
-                            let _ = outer_tx.send(AgentEvent::UsageUpdated {
-                                context: delta.context,
-                                turn_usage: None,
-                            });
-                        }
-                    }
-                    AgentEvent::SessionPersisted { ref session_id } => {
-                        bg_tracker.set_active_session(session_id);
-                        if outer_tx.send(ev).is_err() {
-                            break;
-                        }
-                    }
-                    AgentEvent::TurnFinished {
-                        stop_reason,
-                        usage,
-                        empty_reply,
-                    } => {
-                        let enriched_usage = if usage.is_some() {
-                            usage
-                        } else if let Some(sid) = bg_tracker.active_session() {
-                            if let Some(delta) = bg_tracker.poll_usage_delta(&sid, true).await {
-                                let _ = outer_tx.send(AgentEvent::UsageUpdated {
-                                    context: delta.context,
-                                    turn_usage: Some(delta.turn_usage),
-                                });
-                                Some(delta.turn_usage)
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        };
-                        if outer_tx
-                            .send(AgentEvent::TurnFinished {
-                                stop_reason,
-                                usage: enriched_usage,
-                                empty_reply,
-                            })
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    other => {
-                        if outer_tx.send(other).is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-        });
 
         Connection {
-            client: Arc::new(Self { inner, tracker }),
+            client: Arc::new(Self {
+                inner,
+                tracker,
+                outer_tx,
+                pending_inner_rx: AsyncMutex::new(Some(inner_events)),
+            }),
             events: outer_rx,
         }
     }
@@ -223,7 +234,35 @@ impl AgentClient for KimiSessionClient {
         if let Some(id) = native_id {
             self.tracker.set_active_session(id);
         }
-        self.inner.start(cwd, native_id).await
+        let cfg = self.inner.start(cwd, native_id).await?;
+
+        if let Some(mut inner_rx) = self.pending_inner_rx.lock().await.take() {
+            let mut initialized_sid: Option<String> = None;
+            while let Ok(ev) = inner_rx.try_recv() {
+                match &ev {
+                    AgentEvent::SessionInitialized { session_id, .. } => {
+                        self.tracker.set_active_session(session_id);
+                        initialized_sid = Some(session_id.clone());
+                    }
+                    AgentEvent::SessionPersisted { session_id } => {
+                        self.tracker.set_active_session(session_id);
+                    }
+                    _ => {}
+                }
+                let _ = self.outer_tx.send(ev);
+            }
+            if let Some(sid) = initialized_sid
+                && let Some(delta) = self.tracker.poll_usage_delta(&sid, false).await
+            {
+                let _ = self.outer_tx.send(AgentEvent::UsageUpdated {
+                    context: delta.context,
+                    turn_usage: None,
+                });
+            }
+            spawn_kimi_event_forwarder(inner_rx, self.outer_tx.clone(), Arc::clone(&self.tracker));
+        }
+
+        Ok(cfg)
     }
 
     async fn configure(&self, session_id: &str, key: ConfigKey, value: &str) -> Result<()> {
