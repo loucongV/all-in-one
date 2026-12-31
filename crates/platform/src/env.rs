@@ -1377,6 +1377,8 @@ pub fn windows_known_binary_candidates(
     if let Some(home) = user_profile {
         out.push(home.join(".local").join("bin").join(&exe));
         out.push(home.join(".local").join("bin").join(&cmd));
+        out.push(home.join(".kimi-code").join("bin").join(&exe));
+        out.push(home.join(".kimi-code").join("bin").join(&cmd));
         out.push(
             home.join(".codex")
                 .join("packages")
@@ -1848,6 +1850,7 @@ fn posix_resolve_binary_script(bin_name: &str) -> String {
             "if [ -z \"$__aio_found\" ]; then ",
             "for p in ",
             "\"$HOME/.local/bin/\"{bin} ",
+            "\"$HOME/.kimi-code/bin/\"{bin} ",
             "\"$HOME/.codex/packages/standalone/current/bin/\"{bin} ",
             "\"$HOME/.npm-global/bin/\"{bin} ",
             "\"/opt/homebrew/bin/\"{bin} ",
@@ -2019,6 +2022,14 @@ mod tests {
                 .iter()
                 .any(|p| p.ends_with(Path::new("standalone").join("current").join("bin").join("codex.exe")))
         );
+
+        let kimi =
+            windows_known_binary_candidates("kimi", Some(local), Some(roaming), Some(home));
+        assert!(
+            kimi.iter()
+                .any(|p| p.ends_with(Path::new(".kimi-code").join("bin").join("kimi.exe")))
+        );
+        assert!(posix_resolve_binary_script("kimi").contains("$HOME/.kimi-code/bin/"));
     }
 
     #[test]

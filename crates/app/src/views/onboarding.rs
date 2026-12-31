@@ -25,15 +25,17 @@ use gpui::{
 use gpui_component::{
     ActiveTheme as _, Disableable,
     button::ButtonVariants,
+    text::TextView,
     tooltip::Tooltip,
 };
 
 use crate::app_view::AioApp;
 use crate::theme::*;
 use crate::ui::{
-    BadgeTone, badge, control_inset_shadow, modal_shadow, segmented_item, segmented_track,
-    subtle_chip, surface_shadow, tactile_shadow,
+    BadgeTone, badge, control_inset_shadow, ghost_pill_trigger, modal_shadow, segmented_item,
+    segmented_track, subtle_chip, surface_shadow, tactile_shadow,
 };
+use crate::views::agent_stage::plain_text_to_html;
 
 /// Per-Agent installation lifecycle displayed on both the Onboarding cards and Settings page.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1443,44 +1445,135 @@ impl AioApp {
             })
             // Progressive disclosure: only show error/live logs inline while installing or failed.
             .when(show_progress, |d| {
-                d.when_some(
-                    match &card.phase {
-                        InstallPhase::Failed(err) => Some(err.clone()),
-                        _ => None,
-                    },
-                    |inner, err| {
-                        inner.child(
-                            div()
-                                .px_3()
-                                .py_1p5()
-                                .rounded_md()
-                                .bg(c(ACCENT_RED_BG))
-                                .text_size(crate::theme::text_caption())
-                                .text_color(c(ACCENT_RED))
-                                .child(err),
-                        )
-                    },
-                )
+                let failed_err = match &card.phase {
+                    InstallPhase::Failed(err) => Some(err.clone()),
+                    _ => None,
+                };
+                let log_count = card.logs.len();
+                let log_text = card.logs.join("\n");
+                let log_copy_key = format!("onboarding-install-log-{}", kind.id());
+                let log_copied = self.copied_key.as_deref() == Some(log_copy_key.as_str());
+                let full_copy_text = match &failed_err {
+                    Some(err) if !log_text.is_empty() => format!("{err}\n\n{log_text}"),
+                    Some(err) => err.clone(),
+                    None => log_text.clone(),
+                };
+                d.when_some(failed_err, |inner, err| {
+                    inner.child(
+                        div()
+                            .px_3()
+                            .py_1p5()
+                            .rounded_md()
+                            .bg(c(ACCENT_RED_BG))
+                            .text_size(crate::theme::text_caption())
+                            .line_height(crate::theme::lh_caption())
+                            .text_color(c(ACCENT_RED))
+                            .child(
+                                TextView::html(
+                                    SharedString::from(format!(
+                                        "onboarding-err-msg-{}",
+                                        kind.id()
+                                    )),
+                                    plain_text_to_html(&err),
+                                )
+                                .selectable(true),
+                            ),
+                    )
+                })
                 .when(!card.logs.is_empty(), |inner| {
                     inner.child(
                         div()
-                            .id(SharedString::from(format!("onboarding-log-{}", kind.id())))
-                            .h(px(104.0))
                             .w_full()
-                            .overflow_y_scroll()
-                            .px_2p5()
-                            .py_2()
                             .rounded_md()
                             .bg(c(BG_CANVAS))
                             .border_1()
                             .border_color(c(BORDER_SUBTLE))
+                            .overflow_hidden()
                             .flex()
                             .flex_col()
-                            .gap_0p5()
-                            .font_family(mono_font)
-                            .text_size(crate::theme::text_micro())
-                            .text_color(c(TEXT_SECONDARY))
-                            .children(card.logs.iter().cloned().map(|line| div().child(line))),
+                            .child(
+                                div()
+                                    .h(px(26.0))
+                                    .px_2p5()
+                                    .bg(c(BG_PANEL))
+                                    .border_b_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_size(crate::theme::text_micro())
+                                            .text_color(c(TEXT_MUTED))
+                                            .child(format!("安装日志（{log_count} 行）")),
+                                    )
+                                    .child(
+                                        ghost_pill_trigger(
+                                            SharedString::from(format!(
+                                                "onboarding-log-copy-{}",
+                                                kind.id()
+                                            )),
+                                            false,
+                                        )
+                                        .h(px(20.0))
+                                        .px_1p5()
+                                        .rounded(px(RADIUS_SM))
+                                        .text_size(crate::theme::text_micro())
+                                        .text_color(if log_copied {
+                                            c(ACCENT_GREEN)
+                                        } else {
+                                            c(TEXT_SECONDARY)
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.copy_text_with_feedback(
+                                                log_copy_key.clone(),
+                                                full_copy_text.clone(),
+                                                Some("已复制安装日志"),
+                                                cx,
+                                            );
+                                        }))
+                                        .child(
+                                            icon(
+                                                if log_copied {
+                                                    IconName::Check
+                                                } else {
+                                                    IconName::Copy
+                                                },
+                                                11.5,
+                                            )
+                                            .text_color(if log_copied {
+                                                c(ACCENT_GREEN)
+                                            } else {
+                                                c(TEXT_SECONDARY)
+                                            }),
+                                        )
+                                        .child(if log_copied { "已复制" } else { "复制日志" }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("onboarding-log-{}", kind.id())))
+                                    .max_h(px(132.0))
+                                    .w_full()
+                                    .overflow_y_scroll()
+                                    .px_2p5()
+                                    .py_2()
+                                    .font_family(mono_font)
+                                    .text_size(crate::theme::text_micro())
+                                    .line_height(px(18.0))
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(
+                                        TextView::html(
+                                            SharedString::from(format!(
+                                                "onboarding-log-text-{}",
+                                                kind.id()
+                                            )),
+                                            plain_text_to_html(&log_text),
+                                        )
+                                        .selectable(true),
+                                    ),
+                            ),
                     )
                 })
             })

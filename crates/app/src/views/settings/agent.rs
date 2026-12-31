@@ -17,15 +17,17 @@ use gpui_component::{
     input::Input,
     menu::PopupMenuItem,
     switch::Switch,
+    text::TextView,
 };
 
 use super::{path_tooltip, row_divider, setting_row};
 use crate::app_view::AioApp;
 use crate::theme::*;
 use crate::ui::{
-    BadgeTone, badge, control_inset_shadow, form_input_frame, setting_row_with_tip, surface_card,
-    surface_shadow, tactile_shadow,
+    BadgeTone, badge, control_inset_shadow, form_input_frame, ghost_pill_trigger,
+    setting_row_with_tip, surface_card, surface_shadow, tactile_shadow,
 };
+use crate::views::agent_stage::plain_text_to_html;
 use crate::views::modals::form_input;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -832,6 +834,7 @@ impl AioApp {
             .flatten();
 
         let is_install_failed = install_failed_here.is_some();
+        let has_runtime_error = runtime_error.is_some();
         let (card_bg, card_border, badge_bg, badge_border, icon_name, icon_color, text_color, message) =
             if is_installing_here {
                 (
@@ -894,6 +897,19 @@ impl AioApp {
         let install_env = env.clone();
         let login_env = env.clone();
         let resolved_bin = report.health.binary_path.clone();
+        let is_error_banner = is_install_failed || has_runtime_error;
+        let copy_banner_key = format!("settings-agent-err-{}", kind.id());
+        let banner_copied = self.copied_key.as_deref() == Some(copy_banner_key.as_str());
+        let banner_copy_text = message.clone();
+        let log_copy_key = format!("settings-agent-log-{}", kind.id());
+        let log_copied = self.copied_key.as_deref() == Some(log_copy_key.as_str());
+        let log_line_count = live_logs.len();
+        let log_text = live_logs.join("\n");
+        let full_log_copy_text = if is_error_banner {
+            format!("{message}\n\n{log_text}")
+        } else {
+            log_text.clone()
+        };
 
         Some(
             div()
@@ -941,8 +957,18 @@ impl AioApp {
                                         .flex_1()
                                         .min_w_0()
                                         .text_size(text_caption())
+                                        .line_height(crate::theme::lh_caption())
                                         .text_color(c(text_color))
-                                        .child(message),
+                                        .child(
+                                            TextView::html(
+                                                SharedString::from(format!(
+                                                    "settings-agent-status-msg-{}",
+                                                    kind.id()
+                                                )),
+                                                plain_text_to_html(&message),
+                                            )
+                                            .selectable(true),
+                                        ),
                                 ),
                         )
                         .child(
@@ -951,6 +977,26 @@ impl AioApp {
                                 .flex()
                                 .items_center()
                                 .gap_2()
+                                .when(is_error_banner && live_logs.is_empty(), |row| {
+                                    row.child(
+                                        compact_button("settings-copy-agent-err")
+                                            .px_2p5()
+                                            .icon(if banner_copied {
+                                                IconName::Check
+                                            } else {
+                                                IconName::Copy
+                                            })
+                                            .label(if banner_copied { "已复制" } else { "复制" })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.copy_text_with_feedback(
+                                                    copy_banner_key.clone(),
+                                                    banner_copy_text.clone(),
+                                                    Some("已复制错误信息"),
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                })
                                 .when(!is_installing_here, |row| {
                                     row.child(
                                         compact_button("retry-agent")
@@ -1025,22 +1071,91 @@ impl AioApp {
                     let mono_font = cx.theme().mono_font_family.clone();
                     box_el.child(
                         div()
-                            .id("settings-install-log")
-                            .max_h(px(110.0))
-                            .overflow_y_scroll()
-                            .px_2p5()
-                            .py_2()
+                            .w_full()
                             .rounded_md()
                             .bg(c(BG_CANVAS))
                             .border_1()
                             .border_color(c(BORDER_SUBTLE))
-                            .font_family(mono_font)
-                            .text_size(crate::theme::text_micro())
-                            .text_color(c(TEXT_SECONDARY))
+                            .overflow_hidden()
                             .flex()
                             .flex_col()
-                            .gap_0p5()
-                            .children(live_logs.into_iter().map(|line| div().child(line))),
+                            .child(
+                                div()
+                                    .h(px(28.0))
+                                    .px_2p5()
+                                    .bg(c(BG_PANEL))
+                                    .border_b_1()
+                                    .border_color(c(BORDER_SUBTLE))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_size(crate::theme::text_micro())
+                                            .text_color(c(TEXT_MUTED))
+                                            .child(format!("安装日志（{log_line_count} 行）")),
+                                    )
+                                    .child(
+                                        ghost_pill_trigger("settings-install-log-copy", false)
+                                            .h(px(20.0))
+                                            .px_1p5()
+                                            .rounded(px(RADIUS_SM))
+                                            .text_size(crate::theme::text_micro())
+                                            .text_color(if log_copied {
+                                                c(ACCENT_GREEN)
+                                            } else {
+                                                c(TEXT_SECONDARY)
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.copy_text_with_feedback(
+                                                    log_copy_key.clone(),
+                                                    full_log_copy_text.clone(),
+                                                    Some("已复制安装日志"),
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(
+                                                icon(
+                                                    if log_copied {
+                                                        IconName::Check
+                                                    } else {
+                                                        IconName::Copy
+                                                    },
+                                                    11.5,
+                                                )
+                                                .text_color(if log_copied {
+                                                    c(ACCENT_GREEN)
+                                                } else {
+                                                    c(TEXT_SECONDARY)
+                                                }),
+                                            )
+                                            .child(if log_copied { "已复制" } else { "复制日志" }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("settings-install-log")
+                                    .w_full()
+                                    .max_h(px(160.0))
+                                    .overflow_y_scroll()
+                                    .px_2p5()
+                                    .py_2()
+                                    .font_family(mono_font)
+                                    .text_size(crate::theme::text_micro())
+                                    .line_height(px(18.0))
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .child(
+                                        TextView::html(
+                                            SharedString::from(format!(
+                                                "settings-install-log-text-{}",
+                                                kind.id()
+                                            )),
+                                            plain_text_to_html(&log_text),
+                                        )
+                                        .selectable(true),
+                                    ),
+                            ),
                     )
                 }),
         )

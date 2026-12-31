@@ -1640,7 +1640,7 @@ pub(super) fn single_line_preview(raw: &str, max_chars: usize) -> String {
 
 /// Escapes plain text into minimal HTML preserving line breaks so `TextView::html`
 /// renders verbatim conversation text with native drag-selection support.
-pub(super) fn plain_text_to_html(text: &str) -> String {
+pub(crate) fn plain_text_to_html(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 16);
     out.push_str("<p>");
     for ch in text.chars() {
