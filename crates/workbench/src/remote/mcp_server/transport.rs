@@ -37,7 +37,7 @@ async fn read_bounded_line(
 /// `127.0.0.1` while AIO handles every MCP call concurrently in-process on Windows (immune to
 /// NAT/Firewall and immune to head-of-line blocking when one session runs a long broker tool).
 pub(super) const WSL_MCP_RELAY_PY: &str = r#"
-import http.server, json, sys, threading
+import http.server, json, os, sys, threading
 
 MAX_BODY = 2 * 1024 * 1024
 write_lock = threading.Lock()
@@ -69,6 +69,7 @@ def stdin_reader():
             for slot in list(pending.values()):
                 slot["ev"].set()
             pending.clear()
+        os._exit(0)
 
 threading.Thread(target=stdin_reader, daemon=True).start()
 
@@ -351,4 +352,54 @@ async fn write_http_response(stream: &mut TcpStream, status: u16, body: &str) ->
     }
     stream.flush().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn wsl_mcp_relay_exits_promptly_when_stdin_closes() {
+        // Stub out TCP socket bind so the test runs deterministically even inside network-isolated
+        // sandboxes while executing the verbatim `WSL_MCP_RELAY_PY` script, its real `stdin_reader`
+        // daemon thread, and a blocking `serve_forever()` main loop.
+        let harness = r#"
+import http.server, os, threading
+
+class _StubServer:
+    def __init__(self, addr, handler):
+        self.server_address = (addr[0], 12345)
+    def serve_forever(self):
+        threading.Event().wait()
+
+http.server.ThreadingHTTPServer = _StubServer
+exec(os.environ["AIO_TEST_RELAY_PY"], {})
+"#;
+        let mut child = tokio::process::Command::new("python3")
+            .args(["-u", "-c", harness])
+            .env("AIO_TEST_RELAY_PY", WSL_MCP_RELAY_PY)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn python3 relay");
+
+        let stdin = child.stdin.take().expect("piped stdin");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let mut reader = BufReader::new(stdout);
+        let mut port_line = String::new();
+        tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut port_line))
+            .await
+            .expect("relay startup timeout")
+            .expect("read port line");
+        assert_eq!(port_line.trim(), "PORT=12345");
+
+        // Dropping stdin simulates AIO exiting or force-stopping on Windows.
+        drop(stdin);
+        let status = tokio::time::timeout(Duration::from_secs(3), child.wait())
+            .await
+            .expect("relay must exit on stdin EOF without leaking WSL sessions")
+            .expect("wait child");
+        assert!(status.success(), "expected clean exit, got {status}");
+    }
 }
