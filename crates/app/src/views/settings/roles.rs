@@ -34,7 +34,7 @@ use super::row_divider;
 use crate::app_view::{AioApp, DomainTab, SettingsSection};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_BLUE_BORDER, ACCENT_GREEN, ACCENT_PURPLE,
-    ACCENT_RED, ACCENT_RED_BG, ACCENT_RED_BORDER, ACCENT_RED_TEXT, BG_ACTIVE, BG_CANVAS, BG_HOVER,
+    ACCENT_RED, ACCENT_RED_BG, ACCENT_RED_BORDER, ACCENT_RED_TEXT, BG_ACTIVE, BG_HOVER,
     BG_INPUT, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, RADIUS_MD, RADIUS_SM,
     SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, agent_icon, c, compact_button,
     compact_danger_button, compact_primary_button, icon, matched_dropdown_menu, text_caption,
@@ -393,6 +393,7 @@ impl AioApp {
             let Some(form) = self.extensions.role_studio.as_mut() else {
                 return;
             };
+            form.active_tab = RoleStudioTab::Memory;
             form.active_memory_topic = target.clone();
             form.pending_delete_topic = None;
             match target {
@@ -436,6 +437,7 @@ impl AioApp {
             form.topic_drafts
                 .entry(slug.clone())
                 .or_insert_with(|| template.clone());
+            form.active_tab = RoleStudioTab::Memory;
             form.active_memory_topic = Some(slug.clone());
         }
         self.extensions
@@ -1188,7 +1190,6 @@ impl AioApp {
         let Some(form) = self.extensions.role_studio.as_ref() else {
             return div().into_any_element();
         };
-        let active_tab = form.active_tab;
         let is_edit = form.original_id.is_some();
         let display_name = self
             .extensions
@@ -1212,68 +1213,6 @@ impl AioApp {
         let dir_path = form.dir_path.clone();
         let error_msg = self.extensions.error.clone();
         let dot_color = role_color_token(form.color);
-
-        let content_tabs = segmented_track()
-            .child(
-                segmented_item("role-studio-tab-soul", active_tab == RoleStudioTab::Soul)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(f) = this.extensions.role_studio.as_mut() {
-                            f.active_tab = RoleStudioTab::Soul;
-                            cx.notify();
-                        }
-                    }))
-                    .child("角色定义 (SOUL.md)"),
-            )
-            .child(
-                segmented_item("role-studio-tab-memory", active_tab == RoleStudioTab::Memory)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(f) = this.extensions.role_studio.as_mut() {
-                            f.active_tab = RoleStudioTab::Memory;
-                            cx.notify();
-                        }
-                    }))
-                    .child(if form.topics.is_empty() {
-                        "长期记忆 (MEMORY.md)".to_owned()
-                    } else {
-                        format!("长期记忆 ({})", form.topics.len() + 1)
-                    }),
-            );
-
-        let mode_switcher = match active_tab {
-            RoleStudioTab::Soul => render_markdown_mode_switcher(
-                "role-soul",
-                form.soul_mode,
-                |this, next, cx| {
-                    if let Some(f) = this.extensions.role_studio.as_mut() {
-                        f.soul_mode = next;
-                        cx.notify();
-                    }
-                },
-                cx,
-            ),
-            RoleStudioTab::Memory => render_markdown_mode_switcher(
-                "role-mem",
-                form.memory_mode,
-                |this, next, cx| {
-                    if let Some(f) = this.extensions.role_studio.as_mut() {
-                        f.memory_mode = next;
-                        cx.notify();
-                    }
-                },
-                cx,
-            ),
-        };
-
-        let right_content: AnyElement = match active_tab {
-            RoleStudioTab::Soul => render_markdown_code_canvas(
-                "role-studio-soul",
-                &self.extensions.role_inputs.soul_editor,
-                form.soul_mode,
-                &self.extensions.role_inputs.soul_preview_cache,
-                cx,
-            ),
-            RoleStudioTab::Memory => self.render_role_studio_memory_tab(form, cx),
-        };
 
         div()
             .flex_1()
@@ -1404,7 +1343,7 @@ impl AioApp {
                         ),
                 )
             })
-            // Split Main Workspace: Left = Role Config Panel, Right = SOUL.md / MEMORY.md Content
+            // Split Main Workspace: Left = Role Config Panel, Right = Unified Role Files Workspace
             .child(
                 div()
                     .flex_1()
@@ -1413,31 +1352,7 @@ impl AioApp {
                     .flex()
                     .overflow_hidden()
                     .child(self.render_role_studio_config_sidebar(form, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .h(px(40.0))
-                                    .flex_shrink_0()
-                                    .px_4()
-                                    .bg(c(BG_PANEL))
-                                    .border_b_1()
-                                    .border_color(c(BORDER_SUBTLE))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(content_tabs)
-                                    .child(mode_switcher),
-                            )
-                            .child(right_content),
-                    ),
+                    .child(self.render_role_studio_files_workspace(form, cx)),
             )
             .into_any_element()
     }
@@ -1455,15 +1370,29 @@ impl AioApp {
                 .gap_1p5()
                 .child(
                     div()
-                        .text_size(text_caption())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(c(TEXT_PRIMARY))
-                        .child(label),
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(text_caption())
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c(TEXT_PRIMARY))
+                                .child(label),
+                        )
+                        .when_some(hint, |row, h| {
+                            row.child(
+                                div()
+                                    .id(SharedString::from(format!("role-field-tip-{label}")))
+                                    .flex()
+                                    .items_center()
+                                    .cursor_default()
+                                    .tooltip(tip(h))
+                                    .child(icon(IconName::Info, 12.0).text_color(c(TEXT_MUTED))),
+                            )
+                        }),
                 )
                 .child(control)
-                .when_some(hint, |col, h| {
-                    col.child(div().text_size(text_micro()).text_color(c(TEXT_MUTED)).child(h))
-                })
         };
 
         let kind_switcher = segmented_track().w_full().children(
@@ -1890,20 +1819,47 @@ impl AioApp {
             .into_any_element()
     }
 
-    fn render_role_studio_memory_tab(
+    /// Unified Role File Workspace: persistent left file rail (`SOUL.md`, `MEMORY.md`,
+    /// `memory/*.md`) paired with one consistent Markdown header + editor/split/preview canvas.
+    fn render_role_studio_files_workspace(
         &self,
         form: &RoleFormState,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let is_index_active = form.active_memory_topic.is_none();
-        let active_label = match &form.active_memory_topic {
-            None => "MEMORY.md · 主记忆索引".to_owned(),
-            Some(slug) => format!("memory/{slug}.md · 专题记忆"),
+        let is_soul_active = form.active_tab == RoleStudioTab::Soul;
+        let is_index_active =
+            form.active_tab == RoleStudioTab::Memory && form.active_memory_topic.is_none();
+        let active_mode = if is_soul_active {
+            form.soul_mode
+        } else {
+            form.memory_mode
         };
+        let active_label = if is_soul_active {
+            "SOUL.md · 角色定义".to_owned()
+        } else {
+            match &form.active_memory_topic {
+                None => "MEMORY.md · 长期记忆索引".to_owned(),
+                Some(slug) => format!("memory/{slug}.md · 专题笔记"),
+            }
+        };
+
+        let mode_switcher = render_markdown_mode_switcher(
+            "role-doc-mode",
+            active_mode,
+            |this, next, cx| {
+                if let Some(f) = this.extensions.role_studio.as_mut() {
+                    f.soul_mode = next;
+                    f.memory_mode = next;
+                    cx.notify();
+                }
+            },
+            cx,
+        );
 
         let mut topic_list = div().flex().flex_col().gap_0p5();
         for (i, slug) in form.topics.iter().enumerate() {
-            let selected = form.active_memory_topic.as_deref() == Some(slug.as_str());
+            let selected = form.active_tab == RoleStudioTab::Memory
+                && form.active_memory_topic.as_deref() == Some(slug.as_str());
             let slug_open = slug.clone();
             let slug_del = slug.clone();
             let row_group = SharedString::from(format!("role-topic-row-{i}"));
@@ -1972,16 +1928,35 @@ impl AioApp {
             );
         }
 
+        let editor_canvas = if is_soul_active {
+            render_markdown_code_canvas(
+                "role-studio-soul",
+                &self.extensions.role_inputs.soul_editor,
+                active_mode,
+                &self.extensions.role_inputs.soul_preview_cache,
+                cx,
+            )
+        } else {
+            render_markdown_code_canvas(
+                "role-studio-memory",
+                &self.extensions.role_inputs.memory_editor,
+                active_mode,
+                &self.extensions.role_inputs.memory_preview_cache,
+                cx,
+            )
+        };
+
         div()
             .flex_1()
+            .min_w_0()
             .min_h_0()
-            .w_full()
+            .h_full()
             .flex()
             .overflow_hidden()
-            // Left File Rail (`MEMORY.md` + `memory/*.md`)
+            // Unified Role File Rail (`SOUL.md`, `MEMORY.md`, `memory/*.md`)
             .child(
                 div()
-                    .w(px(228.0))
+                    .w(px(208.0))
                     .flex_shrink_0()
                     .h_full()
                     .bg(c(BG_PANEL))
@@ -1991,7 +1966,7 @@ impl AioApp {
                     .flex_col()
                     .child(
                         div()
-                            .id("role-memory-rail-scroll")
+                            .id("role-files-rail-scroll")
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
@@ -2008,55 +1983,155 @@ impl AioApp {
                                             .text_size(text_micro())
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(c(TEXT_MUTED))
-                                            .child("主记忆索引"),
+                                            .child("角色文档"),
                                     )
                                     .child(
                                         div()
-                                            .id("role-mem-index-item")
-                                            .h(px(32.0))
-                                            .px_2p5()
-                                            .rounded(px(RADIUS_SM))
-                                            .cursor_pointer()
-                                            .bg(c(if is_index_active {
-                                                BG_ACTIVE
-                                            } else {
-                                                BG_PANEL
-                                            }))
-                                            .hover(|s| {
-                                                s.bg(c(if is_index_active {
-                                                    BG_ACTIVE
-                                                } else {
-                                                    BG_HOVER
-                                                }))
-                                            })
                                             .flex()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.select_role_memory_file(None, window, cx);
-                                            }))
-                                            .child(icon(IconName::Brain, 13.0).text_color(c(
-                                                if is_index_active {
-                                                    ACCENT_BLUE
-                                                } else {
-                                                    TEXT_MUTED
-                                                },
-                                            )))
+                                            .flex_col()
+                                            .gap_0p5()
                                             .child(
                                                 div()
-                                                    .font_family("JetBrains Mono")
-                                                    .text_size(text_caption())
-                                                    .font_weight(if is_index_active {
-                                                        FontWeight::MEDIUM
+                                                    .id("role-file-soul-item")
+                                                    .h(px(32.0))
+                                                    .px_2p5()
+                                                    .rounded(px(RADIUS_SM))
+                                                    .cursor_pointer()
+                                                    .bg(c(if is_soul_active {
+                                                        BG_ACTIVE
                                                     } else {
-                                                        FontWeight::NORMAL
-                                                    })
-                                                    .text_color(c(if is_index_active {
-                                                        TEXT_PRIMARY
-                                                    } else {
-                                                        TEXT_SECONDARY
+                                                        BG_PANEL
                                                     }))
-                                                    .child("MEMORY.md"),
+                                                    .hover(|s| {
+                                                        s.bg(c(if is_soul_active {
+                                                            BG_ACTIVE
+                                                        } else {
+                                                            BG_HOVER
+                                                        }))
+                                                    })
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap_1p5()
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if let Some(f) =
+                                                            this.extensions.role_studio.as_mut()
+                                                        {
+                                                            f.active_tab = RoleStudioTab::Soul;
+                                                            cx.notify();
+                                                        }
+                                                    }))
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_1p5()
+                                                            .min_w_0()
+                                                            .child(
+                                                                icon(IconName::Sparkles, 13.0)
+                                                                    .text_color(c(
+                                                                        if is_soul_active {
+                                                                            ACCENT_BLUE
+                                                                        } else {
+                                                                            TEXT_MUTED
+                                                                        },
+                                                                    )),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .font_family("JetBrains Mono")
+                                                                    .text_size(text_caption())
+                                                                    .font_weight(if is_soul_active {
+                                                                        FontWeight::MEDIUM
+                                                                    } else {
+                                                                        FontWeight::NORMAL
+                                                                    })
+                                                                    .text_color(c(
+                                                                        if is_soul_active {
+                                                                            TEXT_PRIMARY
+                                                                        } else {
+                                                                            TEXT_SECONDARY
+                                                                        },
+                                                                    ))
+                                                                    .child("SOUL.md"),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(text_micro())
+                                                            .text_color(c(TEXT_MUTED))
+                                                            .child("定义"),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("role-mem-index-item")
+                                                    .h(px(32.0))
+                                                    .px_2p5()
+                                                    .rounded(px(RADIUS_SM))
+                                                    .cursor_pointer()
+                                                    .bg(c(if is_index_active {
+                                                        BG_ACTIVE
+                                                    } else {
+                                                        BG_PANEL
+                                                    }))
+                                                    .hover(|s| {
+                                                        s.bg(c(if is_index_active {
+                                                            BG_ACTIVE
+                                                        } else {
+                                                            BG_HOVER
+                                                        }))
+                                                    })
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap_1p5()
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.select_role_memory_file(
+                                                            None, window, cx,
+                                                        );
+                                                    }))
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_1p5()
+                                                            .min_w_0()
+                                                            .child(
+                                                                icon(IconName::Brain, 13.0)
+                                                                    .text_color(c(
+                                                                        if is_index_active {
+                                                                            ACCENT_BLUE
+                                                                        } else {
+                                                                            TEXT_MUTED
+                                                                        },
+                                                                    )),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .font_family("JetBrains Mono")
+                                                                    .text_size(text_caption())
+                                                                    .font_weight(if is_index_active {
+                                                                        FontWeight::MEDIUM
+                                                                    } else {
+                                                                        FontWeight::NORMAL
+                                                                    })
+                                                                    .text_color(c(
+                                                                        if is_index_active {
+                                                                            TEXT_PRIMARY
+                                                                        } else {
+                                                                            TEXT_SECONDARY
+                                                                        },
+                                                                    ))
+                                                                    .child("MEMORY.md"),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(text_micro())
+                                                            .text_color(c(TEXT_MUTED))
+                                                            .child("记忆"),
+                                                    ),
                                             ),
                                     )
                                     .child(div().h(px(1.0)).bg(c(BORDER_SUBTLE)))
@@ -2103,7 +2178,7 @@ impl AioApp {
                             ),
                     ),
             )
-            // Right Full-Bleed Markdown Editor Canvas
+            // Unified Full-Bleed Markdown Editor Canvas
             .child(
                 div()
                     .flex_1()
@@ -2114,36 +2189,26 @@ impl AioApp {
                     .overflow_hidden()
                     .child(
                         div()
-                            .h(px(32.0))
+                            .h(px(38.0))
                             .flex_shrink_0()
                             .px_4()
-                            .bg(c(BG_CANVAS))
+                            .bg(c(BG_PANEL))
                             .border_b_1()
                             .border_color(c(BORDER_SUBTLE))
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap_2()
                             .child(
                                 div()
                                     .font_family("JetBrains Mono")
                                     .text_size(text_micro())
-                                    .text_color(c(TEXT_MUTED))
+                                    .text_color(c(TEXT_SECONDARY))
                                     .child(active_label),
                             )
-                            .child(
-                                div()
-                                    .text_size(text_micro())
-                                    .text_color(c(TEXT_MUTED))
-                                    .child("严禁写入明文密钥或 Token · Ctrl+F 搜索"),
-                            ),
+                            .child(mode_switcher),
                     )
-                    .child(render_markdown_code_canvas(
-                        "role-studio-memory",
-                        &self.extensions.role_inputs.memory_editor,
-                        form.memory_mode,
-                        &self.extensions.role_inputs.memory_preview_cache,
-                        cx,
-                    )),
+                    .child(editor_canvas),
             )
             .into_any_element()
     }

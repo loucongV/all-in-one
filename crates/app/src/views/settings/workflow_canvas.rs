@@ -4010,15 +4010,29 @@ impl AioApp {
                 .gap_1p5()
                 .child(
                     div()
-                        .text_size(text_caption())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(c(TEXT_PRIMARY))
-                        .child(label),
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(text_caption())
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c(TEXT_PRIMARY))
+                                .child(label),
+                        )
+                        .when_some(hint, |row, h| {
+                            row.child(
+                                div()
+                                    .id(SharedString::from(format!("wf-field-tip-{label}")))
+                                    .flex()
+                                    .items_center()
+                                    .cursor_default()
+                                    .tooltip(tip(h))
+                                    .child(icon(IconName::Info, 12.0).text_color(c(TEXT_MUTED))),
+                            )
+                        }),
                 )
                 .child(control)
-                .when_some(hint, |col, h| {
-                    col.child(div().text_size(text_micro()).text_color(c(TEXT_MUTED)).child(h))
-                })
         };
 
         let body: AnyElement = match form.selection {
