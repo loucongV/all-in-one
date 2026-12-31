@@ -24,7 +24,7 @@ use gpui_base::input::InputHighlighterFactory;
 use gpui_component::{
     Sizable as _,
     button::{Button, ButtonVariants as _},
-    input::{EditorState, InputEvent, InputState},
+    input::{EditorState, InputEvent, InputState, TextareaState},
     menu::{DropdownMenu as _, PopupMenuItem},
 };
 
@@ -33,12 +33,11 @@ use super::workflows::TeamSubTab;
 use super::row_divider;
 use crate::app_view::{AioApp, DomainTab, SettingsSection};
 use crate::theme::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_BLUE_BG, ACCENT_BLUE_BORDER, ACCENT_GREEN, ACCENT_PURPLE,
-    ACCENT_RED, ACCENT_RED_BG, ACCENT_RED_BORDER, ACCENT_RED_TEXT, BG_ACTIVE, BG_HOVER,
-    BG_INPUT, BG_PANEL, BORDER_STRONG, BORDER_SUBTLE, IconName, RADIUS_MD, RADIUS_SM,
-    SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY, agent_icon, c, compact_button,
-    compact_danger_button, compact_primary_button, icon, matched_dropdown_menu, text_caption,
-    text_micro, text_ui, tip,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_PURPLE, ACCENT_RED, ACCENT_RED_BG,
+    ACCENT_RED_BORDER, ACCENT_RED_TEXT, BG_ACTIVE, BG_CANVAS, BG_HOVER, BG_INPUT, BG_PANEL,
+    BORDER_SUBTLE, IconName, RADIUS_MD, RADIUS_SM, SUBBAR_HEIGHT, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY, agent_icon, c, compact_button, compact_danger_button, compact_primary_button,
+    icon, matched_dropdown_menu, text_caption, text_micro, text_ui, tip,
 };
 use crate::ui::{
     BadgeTone, badge, control_inset_shadow, icon_action_trigger, segmented_item, segmented_track,
@@ -49,7 +48,14 @@ use crate::views::markdown_editor::{
     MarkdownEditorMode, new_markdown_editor_state, render_markdown_code_canvas,
     render_markdown_mode_switcher,
 };
-use crate::views::modals::form_input;
+use crate::views::modals::{form_input, form_textarea};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum RoleStudioView {
+    #[default]
+    Docs,
+    Config,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum RoleStudioTab {
@@ -63,6 +69,7 @@ pub(super) struct RoleFormState {
     pub original_id: Option<String>,
     pub target_scope: RoleScope,
     pub dir_path: Option<PathBuf>,
+    pub view: RoleStudioView,
     pub active_tab: RoleStudioTab,
     pub kind: RoleKind,
     pub color: RoleColor,
@@ -72,8 +79,7 @@ pub(super) struct RoleFormState {
     pub mode: Option<String>,
     pub existing_skills: Vec<String>,
     pub existing_tags: Vec<String>,
-    pub soul_mode: MarkdownEditorMode,
-    pub memory_mode: MarkdownEditorMode,
+    pub doc_mode: MarkdownEditorMode,
     /// `None` edits `MEMORY.md`; `Some(slug)` edits `memory/<slug>.md`.
     pub active_memory_topic: Option<String>,
     /// Cached draft of `MEMORY.md` when currently viewing a topic file.
@@ -82,6 +88,8 @@ pub(super) struct RoleFormState {
     pub topic_drafts: BTreeMap<String, String>,
     /// Topics known to exist on disk or newly created in this studio session.
     pub topics: Vec<String>,
+    /// Whether the inline new-topic creator under `专题笔记` is currently expanded.
+    pub creating_topic: bool,
     /// Topics marked for deletion on save (or deleted immediately when already persisted).
     pub pending_delete_topic: Option<String>,
 }
@@ -89,7 +97,7 @@ pub(super) struct RoleFormState {
 pub(super) struct RoleEditorInputs {
     pub id_input: Entity<InputState>,
     pub name_input: Entity<InputState>,
-    pub desc_input: Entity<InputState>,
+    pub desc_input: Entity<TextareaState>,
     pub custom_model_input: Entity<InputState>,
     pub new_topic_input: Entity<InputState>,
     pub soul_editor: Entity<EditorState>,
@@ -123,13 +131,15 @@ impl RoleEditorInputs {
                 cx,
             )
         });
+        let new_topic_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("专题名，如 api-rules"));
         let sub_soul = cx.subscribe(&soul_editor, |this, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change)
                 && this
                     .extensions
                     .role_studio
                     .as_ref()
-                    .is_some_and(|f| f.soul_mode != MarkdownEditorMode::Edit)
+                    .is_some_and(|f| f.doc_mode != MarkdownEditorMode::Edit)
             {
                 cx.notify();
             }
@@ -140,28 +150,34 @@ impl RoleEditorInputs {
                     .extensions
                     .role_studio
                     .as_ref()
-                    .is_some_and(|f| f.memory_mode != MarkdownEditorMode::Edit)
+                    .is_some_and(|f| f.doc_mode != MarkdownEditorMode::Edit)
             {
                 cx.notify();
             }
         });
+        let sub_topic_enter =
+            cx.subscribe_in(&new_topic_input, window, |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.create_role_memory_topic(window, cx);
+                }
+            });
         Self {
             id_input: cx.new(|cx| InputState::new(window, cx).placeholder("例如 backend-dev")),
             name_input: cx.new(|cx| InputState::new(window, cx).placeholder("例如 后端工程师")),
             desc_input: cx.new(|cx| {
-                InputState::new(window, cx).placeholder("一句话描述该角色的职责边界与专长")
+                TextareaState::new(window, cx)
+                    .rows(2)
+                    .placeholder("描述该角色的职责边界、专长与交付要求")
             }),
             custom_model_input: cx.new(|cx| {
                 InputState::new(window, cx).placeholder("可选，留空沿用当前会话模型")
             }),
-            new_topic_input: cx.new(|cx| {
-                InputState::new(window, cx).placeholder("新专题名，如 api-rules")
-            }),
+            new_topic_input,
             soul_editor,
             memory_editor,
             soul_preview_cache: MarkdownTextViewCache::default(),
             memory_preview_cache: MarkdownTextViewCache::default(),
-            _editor_subs: vec![sub_soul, sub_mem],
+            _editor_subs: vec![sub_soul, sub_mem, sub_topic_enter],
         }
     }
 }
@@ -267,6 +283,7 @@ impl AioApp {
             original_id: None,
             target_scope: scope,
             dir_path: None,
+            view: RoleStudioView::Config,
             active_tab: RoleStudioTab::Soul,
             kind: RoleKind::Worker,
             color: RoleColor::Blue,
@@ -276,12 +293,12 @@ impl AioApp {
             mode: None,
             existing_skills: Vec::new(),
             existing_tags: Vec::new(),
-            soul_mode: MarkdownEditorMode::Split,
-            memory_mode: MarkdownEditorMode::Split,
+            doc_mode: MarkdownEditorMode::Edit,
             active_memory_topic: None,
             memory_index_draft: initial_mem.to_owned(),
             topic_drafts: BTreeMap::new(),
             topics: Vec::new(),
+            creating_topic: false,
             pending_delete_topic: None,
         });
         self.extensions.role_inputs.id_input.update(cx, |s, cx| {
@@ -294,6 +311,7 @@ impl AioApp {
         &mut self,
         role: &RoleDefinition,
         target_scope: RoleScope,
+        initial_view: RoleStudioView,
         initial_tab: RoleStudioTab,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -342,6 +360,7 @@ impl AioApp {
             original_id: Some(role.meta.id.clone()),
             target_scope,
             dir_path: (role.scope == target_scope).then(|| role.dir_path.clone()),
+            view: initial_view,
             active_tab: initial_tab,
             kind: role.meta.kind,
             color: role.meta.color,
@@ -351,12 +370,12 @@ impl AioApp {
             mode: role.meta.mode.clone(),
             existing_skills: role.meta.skills.clone(),
             existing_tags: role.meta.tags.clone(),
-            soul_mode: MarkdownEditorMode::Split,
-            memory_mode: MarkdownEditorMode::Split,
+            doc_mode: MarkdownEditorMode::Edit,
             active_memory_topic: None,
             memory_index_draft: role.memory.clone(),
             topic_drafts,
             topics: role.memory_topics.clone(),
+            creating_topic: false,
             pending_delete_topic: None,
         });
         cx.notify();
@@ -439,6 +458,7 @@ impl AioApp {
                 .or_insert_with(|| template.clone());
             form.active_tab = RoleStudioTab::Memory;
             form.active_memory_topic = Some(slug.clone());
+            form.creating_topic = false;
         }
         self.extensions
             .role_inputs
@@ -890,6 +910,7 @@ impl AioApp {
                 this.open_edit_role_form(
                     &role_for_row,
                     role_for_row.scope,
+                    RoleStudioView::Docs,
                     RoleStudioTab::Soul,
                     window,
                     cx,
@@ -1018,6 +1039,7 @@ impl AioApp {
                                             this.open_edit_role_form(
                                                 &role_for_clone,
                                                 RoleScope::Project,
+                                                RoleStudioView::Docs,
                                                 RoleStudioTab::Soul,
                                                 window,
                                                 cx,
@@ -1032,11 +1054,12 @@ impl AioApp {
                                 )))
                                 .px_2()
                                 .label("SOUL")
-                                .tooltip("直接打开全屏编辑 SOUL.md 角色定义")
+                                .tooltip("直接打开编辑 SOUL.md 角色定义")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.open_edit_role_form(
                                         &role_for_soul,
                                         role_for_soul.scope,
+                                        RoleStudioView::Docs,
                                         RoleStudioTab::Soul,
                                         window,
                                         cx,
@@ -1054,6 +1077,7 @@ impl AioApp {
                                     this.open_edit_role_form(
                                         &role_for_mem,
                                         role_for_mem.scope,
+                                        RoleStudioView::Docs,
                                         RoleStudioTab::Memory,
                                         window,
                                         cx,
@@ -1070,6 +1094,7 @@ impl AioApp {
                                     this.open_edit_role_form(
                                         &role_for_edit,
                                         role_for_edit.scope,
+                                        RoleStudioView::Config,
                                         RoleStudioTab::Soul,
                                         window,
                                         cx,
@@ -1183,9 +1208,9 @@ impl AioApp {
             })
     }
 
-    /// Full-canvas in-page Role Studio filling the Settings island (no cramped modal,
-    /// no nested scrollbars): top navigation bar + 3 dedicated workspaces (`基本配置`,
-    /// `SOUL.md` split/code editor, `MEMORY.md` + `memory/*.md` topic studio).
+    /// Full-canvas in-page Role Studio filling the Settings island with a clean 2-tab
+    /// architecture (`角色文档` | `角色配置`) so writing docs/memory and editing metadata
+    /// never crowd into 4 cramped columns.
     pub(super) fn render_role_studio_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(form) = self.extensions.role_studio.as_ref() else {
             return div().into_any_element();
@@ -1214,6 +1239,42 @@ impl AioApp {
         let error_msg = self.extensions.error.clone();
         let dot_color = role_color_token(form.color);
 
+        let view_switcher = segmented_track()
+            .child(
+                segmented_item("role-studio-view-docs", form.view == RoleStudioView::Docs)
+                    .px_3()
+                    .gap_1p5()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(f) = this.extensions.role_studio.as_mut() {
+                            f.view = RoleStudioView::Docs;
+                            cx.notify();
+                        }
+                    }))
+                    .child(icon(IconName::FileText, 12.5))
+                    .child("角色文档"),
+            )
+            .child(
+                segmented_item(
+                    "role-studio-view-config",
+                    form.view == RoleStudioView::Config,
+                )
+                .px_3()
+                .gap_1p5()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(f) = this.extensions.role_studio.as_mut() {
+                        f.view = RoleStudioView::Config;
+                        cx.notify();
+                    }
+                }))
+                .child(icon(IconName::SlidersHorizontal, 12.5))
+                .child("角色配置"),
+            );
+
+        let active_workspace = match form.view {
+            RoleStudioView::Docs => self.render_role_studio_files_workspace(form, cx),
+            RoleStudioView::Config => self.render_role_studio_config_page(form, cx),
+        };
+
         div()
             .flex_1()
             .min_h_0()
@@ -1237,10 +1298,11 @@ impl AioApp {
                     .gap_3()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .min_w_0()
                             .child(
                                 compact_button("role-studio-back")
                                     .px_2()
@@ -1280,11 +1342,14 @@ impl AioApp {
                             })
                             .child(badge(scope_badge.0, scope_badge.1)),
                     )
+                    .child(div().flex_shrink_0().child(view_switcher))
                     .child(
                         div()
-                            .flex_shrink_0()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
+                            .justify_end()
                             .gap_2()
                             .when_some(dir_path, |row, path| {
                                 row.child(
@@ -1343,21 +1408,12 @@ impl AioApp {
                         ),
                 )
             })
-            // Split Main Workspace: Left = Role Config Panel, Right = Unified Role Files Workspace
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .overflow_hidden()
-                    .child(self.render_role_studio_config_sidebar(form, cx))
-                    .child(self.render_role_studio_files_workspace(form, cx)),
-            )
+            // Active Workspace (`角色文档` or `角色配置`)
+            .child(active_workspace)
             .into_any_element()
     }
 
-    fn render_role_studio_config_sidebar(
+    fn render_role_studio_config_page(
         &self,
         form: &RoleFormState,
         cx: &mut Context<Self>,
@@ -1413,14 +1469,15 @@ impl AioApp {
         );
 
         let color_picker = div()
+            .h(px(30.0))
             .flex()
             .items_center()
-            .gap_2()
+            .gap_2p5()
             .children(RoleColor::ALL.into_iter().map(|col| {
                 let selected = form.color == col;
                 div()
                     .id(SharedString::from(format!("role-color-{col:?}")))
-                    .size(px(22.0))
+                    .size(px(24.0))
                     .rounded_full()
                     .cursor_pointer()
                     .border_2()
@@ -1440,39 +1497,16 @@ impl AioApp {
                     }))
                     .child(
                         div()
-                            .size(px(12.0))
+                            .size(px(13.0))
                             .rounded_full()
                             .bg(c(role_color_token(col))),
                     )
             }));
 
-        let mut agent_row = div().flex().flex_wrap().items_center().gap_1p5();
-        agent_row = agent_row.child(
-            div()
-                .id("role-agent-none")
-                .h(px(26.0))
-                .px_2p5()
-                .rounded(px(RADIUS_MD))
-                .border_1()
-                .border_color(c(if form.agent.is_none() {
-                    ACCENT_BLUE_BORDER
-                } else {
-                    BORDER_SUBTLE
-                }))
-                .bg(c(if form.agent.is_none() {
-                    ACCENT_BLUE_BG
-                } else {
-                    BG_INPUT
-                }))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .text_size(text_caption())
-                .text_color(c(if form.agent.is_none() {
-                    ACCENT_BLUE
-                } else {
-                    TEXT_SECONDARY
-                }))
+        let mut agent_switcher = segmented_track().w_full().child(
+            segmented_item("role-agent-none", form.agent.is_none())
+                .flex_1()
+                .justify_center()
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some(f) = this.extensions.role_studio.as_mut() {
                         f.agent = None;
@@ -1483,51 +1517,35 @@ impl AioApp {
         );
         for kind in AgentKind::ALL {
             let selected = form.agent == Some(kind);
-            agent_row = agent_row.child(
-                div()
-                    .id(SharedString::from(format!("role-agent-{}", kind.id())))
-                    .h(px(26.0))
-                    .px_2p5()
-                    .rounded(px(RADIUS_MD))
-                    .border_1()
-                    .border_color(c(if selected {
-                        ACCENT_BLUE_BORDER
-                    } else {
-                        BORDER_SUBTLE
-                    }))
-                    .bg(c(if selected { ACCENT_BLUE_BG } else { BG_INPUT }))
-                    .cursor_pointer()
-                    .hover(|s| s.border_color(c(BORDER_STRONG)))
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_size(text_caption())
-                    .text_color(c(if selected {
-                        ACCENT_BLUE
-                    } else {
-                        TEXT_SECONDARY
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(f) = this.extensions.role_studio.as_mut() {
-                            if f.agent != Some(kind) {
-                                f.agent = Some(kind);
-                                f.model = None;
-                                // Clear thought level if switching to Claude Code (no effort knob).
-                                if this
-                                    .service
-                                    .provider(kind)
-                                    .options()
-                                    .available_thought_levels
-                                    .is_empty()
-                                {
-                                    f.thought_level = None;
-                                }
+            agent_switcher = agent_switcher.child(
+                segmented_item(
+                    SharedString::from(format!("role-agent-{}", kind.id())),
+                    selected,
+                )
+                .flex_1()
+                .justify_center()
+                .gap_1p5()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(f) = this.extensions.role_studio.as_mut() {
+                        if f.agent != Some(kind) {
+                            f.agent = Some(kind);
+                            f.model = None;
+                            // Clear thought level if switching to Claude Code (no effort knob).
+                            if this
+                                .service
+                                .provider(kind)
+                                .options()
+                                .available_thought_levels
+                                .is_empty()
+                            {
+                                f.thought_level = None;
                             }
-                            cx.notify();
                         }
-                    }))
-                    .child(agent_icon(kind, 12.5))
-                    .child(kind.name()),
+                        cx.notify();
+                    }
+                }))
+                .child(agent_icon(kind, 13.0))
+                .child(kind.name()),
             );
         }
 
@@ -1729,98 +1747,147 @@ impl AioApp {
             )
         };
 
+        let section_header = |ic: IconName, title: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(icon(ic, 13.5).text_color(c(TEXT_SECONDARY)))
+                .child(
+                    div()
+                        .text_size(text_ui())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(TEXT_PRIMARY))
+                        .child(title),
+                )
+        };
+
         div()
-            .w(px(360.0))
-            .flex_shrink_0()
-            .h_full()
-            .bg(c(BG_PANEL))
-            .border_r_1()
-            .border_color(c(BORDER_SUBTLE))
-            .flex()
-            .flex_col()
+            .id("role-studio-config-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .bg(c(BG_CANVAS))
+            .overflow_y_scroll()
             .child(
                 div()
-                    .id("role-studio-general-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
+                    .w_full()
+                    .max_w(px(720.0))
+                    .mx_auto()
+                    .px_6()
+                    .py_6()
+                    .flex()
+                    .flex_col()
+                    .gap_5()
                     .child(
-                        div()
-                            .w_full()
-                            .p_4()
+                        surface_card()
+                            .p_5()
                             .flex()
                             .flex_col()
                             .gap_4()
-                            .child(
+                            .child(section_header(IconName::Sparkles, "基础信息"))
+                            .child(if !is_edit {
                                 div()
                                     .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(icon(IconName::SlidersHorizontal, 13.5).text_color(c(TEXT_SECONDARY)))
-                                    .child(
-                                        div()
-                                            .text_size(text_ui())
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(c(TEXT_PRIMARY))
-                                            .child("角色配置"),
-                                    ),
-                            )
-                            .when(!is_edit, |col| {
-                                col.child(field(
-                                    "角色 ID",
-                                    Some("小写字母、数字、连字符，对应角色目录名"),
-                                    form_input(&self.extensions.role_inputs.id_input, false)
+                                    .items_start()
+                                    .gap_4()
+                                    .child(div().flex_1().min_w_0().child(field(
+                                        "角色 ID",
+                                        Some("小写字母、数字、连字符，对应角色目录名"),
+                                        form_input(&self.extensions.role_inputs.id_input, false)
+                                            .into_any_element(),
+                                    )))
+                                    .child(div().flex_1().min_w_0().child(field(
+                                        "显示名称",
+                                        None,
+                                        form_input(&self.extensions.role_inputs.name_input, false)
+                                            .into_any_element(),
+                                    )))
+                                    .into_any_element()
+                            } else {
+                                field(
+                                    "显示名称",
+                                    None,
+                                    form_input(&self.extensions.role_inputs.name_input, false)
                                         .into_any_element(),
-                                ))
+                                )
+                                .into_any_element()
                             })
-                            .child(field(
-                                "显示名称",
-                                None,
-                                form_input(&self.extensions.role_inputs.name_input, false)
-                                    .into_any_element(),
-                            ))
                             .child(field(
                                 "职责简介",
                                 None,
-                                form_input(&self.extensions.role_inputs.desc_input, false)
-                                    .into_any_element(),
+                                form_textarea(
+                                    &self.extensions.role_inputs.desc_input,
+                                    74.0,
+                                    false,
+                                    false,
+                                )
+                                .into_any_element(),
                             ))
-                            .child(field("角色定位", None, kind_switcher.into_any_element()))
-                            .child(field("标识颜色", None, color_picker.into_any_element()))
-                            .child(div().w_full().h(px(1.0)).bg(c(BORDER_SUBTLE)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_start()
+                                    .gap_5()
+                                    .child(div().flex_1().min_w_0().child(field(
+                                        "角色定位",
+                                        None,
+                                        kind_switcher.into_any_element(),
+                                    )))
+                                    .child(div().flex_shrink_0().child(field(
+                                        "标识颜色",
+                                        None,
+                                        color_picker.into_any_element(),
+                                    ))),
+                            ),
+                    )
+                    .child(
+                        surface_card()
+                            .p_5()
+                            .flex()
+                            .flex_col()
+                            .gap_4()
+                            .child(section_header(IconName::SlidersHorizontal, "执行环境与模型"))
                             .child(field(
                                 "自动切换智能体",
                                 Some("切换该角色时自动切换到对应 Agent（空闲会话生效）"),
-                                agent_row.into_any_element(),
+                                agent_switcher.into_any_element(),
                             ))
                             .child(field(
                                 "自动切换权限模式",
                                 Some("自动映射到目标 Agent 对应的权限挡位"),
                                 mode_switcher.into_any_element(),
                             ))
-                            .child(field(
-                                "推荐模型",
-                                Some(if form.agent.is_some() {
-                                    "从目标智能体可用模型中选择，留空沿用会话当前模型"
-                                } else {
-                                    "选择智能体后可下拉选择；不限定时也可手动填写模型名"
-                                }),
-                                model_control,
-                            ))
-                            .when(show_thought_row, |col| {
-                                col.child(field(
-                                    "思考深度",
-                                    Some("切换角色时自动同步推理强度"),
-                                    thought_control.into_any_element(),
-                                ))
-                            }),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_start()
+                                    .gap_4()
+                                    .child(div().flex_1().min_w_0().child(field(
+                                        "推荐模型",
+                                        Some(if form.agent.is_some() {
+                                            "从目标智能体可用模型中选择，留空沿用会话当前模型"
+                                        } else {
+                                            "选择智能体后可下拉选择；不限定时也可手动填写模型名"
+                                        }),
+                                        model_control,
+                                    )))
+                                    .when(show_thought_row, |row| {
+                                        row.child(div().flex_1().min_w_0().child(field(
+                                            "思考深度",
+                                            Some("切换角色时自动同步推理强度"),
+                                            thought_control.into_any_element(),
+                                        )))
+                                    }),
+                            ),
                     ),
             )
             .into_any_element()
     }
 
-    /// Unified Role File Workspace: persistent left file rail (`SOUL.md`, `MEMORY.md`,
-    /// `memory/*.md`) paired with one consistent Markdown header + editor/split/preview canvas.
+    /// Unified 2-Pane Role File Workspace: left file rail (`SOUL.md`, `MEMORY.md`,
+    /// `memory/*.md` with inline `+` topic creation) paired with a spacious single-column
+    /// Markdown canvas (default `Edit`, toggleable to `Split` or `Preview` on demand).
     fn render_role_studio_files_workspace(
         &self,
         form: &RoleFormState,
@@ -1829,11 +1896,7 @@ impl AioApp {
         let is_soul_active = form.active_tab == RoleStudioTab::Soul;
         let is_index_active =
             form.active_tab == RoleStudioTab::Memory && form.active_memory_topic.is_none();
-        let active_mode = if is_soul_active {
-            form.soul_mode
-        } else {
-            form.memory_mode
-        };
+        let active_mode = form.doc_mode;
         let active_label = if is_soul_active {
             "SOUL.md · 角色定义".to_owned()
         } else {
@@ -1848,8 +1911,7 @@ impl AioApp {
             active_mode,
             |this, next, cx| {
                 if let Some(f) = this.extensions.role_studio.as_mut() {
-                    f.soul_mode = next;
-                    f.memory_mode = next;
+                    f.doc_mode = next;
                     cx.notify();
                 }
             },
@@ -1956,7 +2018,7 @@ impl AioApp {
             // Unified Role File Rail (`SOUL.md`, `MEMORY.md`, `memory/*.md`)
             .child(
                 div()
-                    .w(px(208.0))
+                    .w(px(220.0))
                     .flex_shrink_0()
                     .h_full()
                     .bg(c(BG_PANEL))
@@ -2137,44 +2199,126 @@ impl AioApp {
                                     .child(div().h(px(1.0)).bg(c(BORDER_SUBTLE)))
                                     .child(
                                         div()
-                                            .px_2()
-                                            .text_size(text_micro())
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(c(TEXT_MUTED))
-                                            .child(format!("专题笔记 (memory/ · {})", form.topics.len())),
+                                            .pl_2()
+                                            .pr_0p5()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_size(text_micro())
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(c(TEXT_MUTED))
+                                                    .child(format!(
+                                                        "专题笔记 (memory/ · {})",
+                                                        form.topics.len()
+                                                    )),
+                                            )
+                                            .child(
+                                                icon_action_trigger(
+                                                    "role-topic-add-toggle",
+                                                    form.creating_topic,
+                                                )
+                                                .tooltip(tip(if form.creating_topic {
+                                                    "收起新建专题"
+                                                } else {
+                                                    "新建专题笔记"
+                                                }))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    let next = this
+                                                        .extensions
+                                                        .role_studio
+                                                        .as_mut()
+                                                        .map(|f| {
+                                                            f.creating_topic = !f.creating_topic;
+                                                            f.creating_topic
+                                                        })
+                                                        .unwrap_or(false);
+                                                    if next {
+                                                        this.extensions
+                                                            .role_inputs
+                                                            .new_topic_input
+                                                            .update(cx, |s, cx| {
+                                                                s.set_value("", window, cx);
+                                                                s.focus(window, cx);
+                                                            });
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child(icon(IconName::Plus, 12.5)),
+                                            ),
                                     )
-                                    .when(form.topics.is_empty(), |col| {
+                                    .when(form.creating_topic, |col| {
+                                        col.child(
+                                            div()
+                                                .p_2()
+                                                .rounded(px(RADIUS_MD))
+                                                .bg(c(BG_CANVAS))
+                                                .border_1()
+                                                .border_color(c(BORDER_SUBTLE))
+                                                .flex()
+                                                .flex_col()
+                                                .gap_1p5()
+                                                .child(form_input(
+                                                    &self.extensions.role_inputs.new_topic_input,
+                                                    false,
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_end()
+                                                        .gap_1()
+                                                        .child(
+                                                            compact_button(
+                                                                "role-topic-create-cancel",
+                                                            )
+                                                            .px_2()
+                                                            .label("取消")
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    if let Some(f) = this
+                                                                        .extensions
+                                                                        .role_studio
+                                                                        .as_mut()
+                                                                    {
+                                                                        f.creating_topic = false;
+                                                                    }
+                                                                    cx.notify();
+                                                                },
+                                                            )),
+                                                        )
+                                                        .child(
+                                                            compact_primary_button(
+                                                                "role-topic-create-confirm",
+                                                            )
+                                                            .px_2p5()
+                                                            .label("创建")
+                                                            .on_click(cx.listener(
+                                                                |this, _, window, cx| {
+                                                                    this.create_role_memory_topic(
+                                                                        window, cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                        ),
+                                                ),
+                                        )
+                                    })
+                                    .when(form.topics.is_empty() && !form.creating_topic, |col| {
                                         col.child(
                                             div()
                                                 .px_2()
                                                 .py_1()
                                                 .text_size(text_micro())
                                                 .text_color(c(TEXT_MUTED))
-                                                .child("暂无专题文件，可在下方新建或由 Agent 自动沉淀。"),
+                                                .child(
+                                                    "暂无专题，点击右上角 + 新建或由 Agent 自动沉淀。",
+                                                ),
                                         )
                                     })
                                     .child(topic_list),
-                            ),
-                    )
-                    // Inline new topic creator
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .p_2p5()
-                            .border_t_1()
-                            .border_color(c(BORDER_SUBTLE))
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .child(form_input(&self.extensions.role_inputs.new_topic_input, false))
-                            .child(
-                                compact_button("role-topic-create-btn")
-                                    .w_full()
-                                    .icon(IconName::Plus)
-                                    .label("新建专题笔记")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.create_role_memory_topic(window, cx);
-                                    })),
                             ),
                     ),
             )
