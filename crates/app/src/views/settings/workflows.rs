@@ -16,9 +16,9 @@ use aio_workbench::{
     sanitize_workflow_id,
 };
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FocusHandle, FontWeight, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Sizable as _,
@@ -33,7 +33,8 @@ use super::row_divider;
 use crate::app_view::{AioApp, DomainTab, SettingsSection};
 use crate::theme::{
     ACCENT_AMBER, ACCENT_AMBER_BG, ACCENT_AMBER_BORDER, ACCENT_RED, ACCENT_RED_BG,
-    ACCENT_RED_BORDER, ACCENT_RED_TEXT, BG_INPUT, BORDER_SUBTLE, IconName, RADIUS_MD, TEXT_MUTED,
+    ACCENT_RED_BORDER, ACCENT_RED_TEXT, BG_HOVER, BG_INPUT, BORDER_SUBTLE, IconName, RADIUS_MD,
+    TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY, c, compact_button, compact_danger_button, compact_primary_button,
     icon, text_caption, text_micro, text_title, text_ui, tip,
 };
@@ -1190,6 +1191,7 @@ impl AioApp {
                 .map(|r| role_badge_tone(r.meta.color))
                 .unwrap_or(BadgeTone::Purple);
 
+            let wf_for_row = wf.clone();
             let wf_for_edit = wf.clone();
             let wf_for_clone = wf.clone();
             let id_for_reset = wf_id.clone();
@@ -1236,8 +1238,14 @@ impl AioApp {
 
             card = card.child(
                 div()
+                    .id(SharedString::from(format!("team-wf-row-{idx}")))
                     .px_4()
                     .py_3p5()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c(BG_HOVER)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_edit_workflow_form(&wf_for_row, wf_for_row.scope, window, cx);
+                    }))
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -1302,10 +1310,15 @@ impl AioApp {
                             )
                             .child(
                                 div()
+                                    .id(SharedString::from(format!("team-wf-actions-{idx}")))
                                     .flex_shrink_0()
                                     .flex()
                                     .items_center()
                                     .gap_1()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(|_, _, cx| cx.stop_propagation())
                                     .when_some(pid_opt.clone(), |row, pid| {
                                         let wf_bind = wf_id.clone();
                                         row.child(
@@ -1421,6 +1434,7 @@ impl AioApp {
                     .when(is_confirming, |col| {
                         col.child(
                             div()
+                                .id(SharedString::from(format!("team-wf-confirm-{idx}")))
                                 .px_3()
                                 .py_2()
                                 .rounded(px(RADIUS_MD))
@@ -1431,6 +1445,10 @@ impl AioApp {
                                 .items_center()
                                 .justify_between()
                                 .gap_2()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(|_, _, cx| cx.stop_propagation())
                                 .child(
                                     div()
                                         .text_size(text_caption())

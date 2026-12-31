@@ -848,7 +848,7 @@ impl AioApp {
         role: &RoleDefinition,
         view_scope: RoleScope,
         cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    ) -> impl IntoElement + use<> {
         let dot_color = role_color_token(role.meta.color);
         let role_id = role.meta.id.clone();
         let is_builtin = is_builtin_role_id(&role.meta.id);
@@ -868,6 +868,7 @@ impl AioApp {
             .count();
         let topic_count = role.memory_topics.len();
 
+        let role_for_row = role.clone();
         let role_for_edit = role.clone();
         let role_for_soul = role.clone();
         let role_for_mem = role.clone();
@@ -878,8 +879,20 @@ impl AioApp {
         let del_scope = role.scope;
 
         div()
+            .id(SharedString::from(format!("ext-role-row-{idx}")))
             .px_4()
             .py_3()
+            .cursor_pointer()
+            .hover(|s| s.bg(c(BG_HOVER)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_edit_role_form(
+                    &role_for_row,
+                    role_for_row.scope,
+                    RoleStudioTab::Soul,
+                    window,
+                    cx,
+                );
+            }))
             .flex()
             .flex_col()
             .gap_2()
@@ -982,10 +995,13 @@ impl AioApp {
                     )
                     .child(
                         div()
+                            .id(SharedString::from(format!("ext-role-actions-{idx}")))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
                             .gap_1()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(|_, _, cx| cx.stop_propagation())
                             .when(
                                 view_scope == RoleScope::Project && role.scope == RoleScope::Global,
                                 |row| {
@@ -1105,6 +1121,7 @@ impl AioApp {
             .when(is_confirming, |col| {
                 col.child(
                     div()
+                        .id(SharedString::from(format!("ext-role-confirm-{idx}")))
                         .px_3()
                         .py_2()
                         .rounded(px(RADIUS_MD))
@@ -1115,6 +1132,8 @@ impl AioApp {
                         .items_center()
                         .justify_between()
                         .gap_2()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
                             div()
                                 .text_size(text_caption())
