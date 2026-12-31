@@ -1,5 +1,6 @@
 //! Kimi Code CLI (`kimi acp`) adapter over the shared ACP stdio client.
 mod discovery;
+mod usage;
 
 use aio_agent::*;
 use aio_agent_acp::AcpSpawn;
@@ -7,7 +8,7 @@ use anyhow::{Result, ensure};
 use async_trait::async_trait;
 
 pub use aio_agent_acp::AcpClient as KimiAcpClient;
-pub use discovery::KNOWN_MODELS;
+pub use discovery::{KNOWN_MODELS, parse_kimi_usages_json};
 
 pub struct Kimi;
 
@@ -71,6 +72,10 @@ impl AgentProvider for Kimi {
         discovery::probe(target, report).await
     }
 
+    async fn fetch_quota(&self, target: Target<'_>) -> Result<Option<QuotaSnapshot>> {
+        discovery::fetch_quota(target).await
+    }
+
     async fn list_sessions(&self, target: Target<'_>) -> Result<Vec<NativeSessionSummary>> {
         let (client, _, _) = KimiAcpClient::connect_with_options(
             target.env,
@@ -110,7 +115,11 @@ impl AgentProvider for Kimi {
             &target.env_overlay,
         )
         .await?;
-        Ok(Connection { client, events })
+        Ok(usage::KimiSessionClient::wrap(
+            client,
+            events,
+            target.env.clone(),
+        ))
     }
 }
 

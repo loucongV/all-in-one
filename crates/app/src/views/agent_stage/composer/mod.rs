@@ -988,10 +988,14 @@ fn short_quota_window_name(raw: &str) -> (u8, String) {
         || trimmed.contains("每周")
     {
         (2, "周".to_owned())
+    } else if trimmed == "月度总计" {
+        (3, "月".to_owned())
+    } else if trimmed == "月度代码" {
+        (4, "月代码".to_owned())
     } else if lower.contains("month") || lower == "30d" || trimmed.contains("30 天") {
         (3, "月".to_owned())
     } else {
-        (4, trimmed.to_owned())
+        (5, trimmed.to_owned())
     }
 }
 

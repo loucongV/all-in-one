@@ -252,7 +252,11 @@ dependencies = [
  "aio-platform",
  "anyhow",
  "async-trait",
+ "chrono",
+ "reqwest 0.12.28",
  "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

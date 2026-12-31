@@ -10,4 +10,8 @@ aio-agent-acp.workspace = true
 aio-platform.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
+chrono.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots", "socks"] }
 serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
